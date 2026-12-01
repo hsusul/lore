@@ -1,7 +1,6 @@
-use super::Reserve;
 pub(super) use crate::learn::apply::consolidate as change;
 use lore_memory::anchor::{Freshness, WorkTree};
-use lore_memory::note::{Anchor, Scope, Status};
+use lore_memory::note::{Anchor, RepoKey, Scope, Status};
 use lore_memory::repo::RepoContext;
 use lore_memory::vault::Vault;
 use rusqlite::{Connection, OpenFlags};
@@ -70,16 +69,31 @@ fn deleted_at(root: &Path, tree: &WorkTree, anchor: &Anchor) -> Option<i64> {
     std::str::from_utf8(&deleted).ok()?.trim().parse().ok()
 }
 
-pub(super) fn run(vault: &Vault, _: &mut Reserve<'_>) -> Result<(), String> {
+pub(super) fn run_due(vault: &Vault) -> Result<(), String> {
+    let cwd = match std::env::var_os("LORE_CONSOLIDATE_CWD") {
+        Some(path) if path.is_empty() => return Ok(()),
+        Some(path) => std::path::PathBuf::from(path),
+        None => std::env::current_dir().map_err(|e| e.to_string())?,
+    };
+    let RepoContext::Repo { root, key, .. } = RepoContext::discover(&cwd) else {
+        return Ok(());
+    };
+    let dir = vault.lore_dir().join("consolidation").join(key.as_str());
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    super::scheduled(
+        &dir,
+        || time::OffsetDateTime::now_utc().unix_timestamp(),
+        0,
+        |_| run(vault, &root, key),
+    )
+}
+
+fn run(vault: &Vault, root: &Path, key: RepoKey) -> Result<(), String> {
     {
         let lock = vault.lock().map_err(|e| e.to_string())?;
         crate::learn::apply::finish_pending(vault, &lock)?;
     }
-    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-    let RepoContext::Repo { root, key, .. } = RepoContext::discover(&cwd) else {
-        return Ok(());
-    };
-    let tree = WorkTree::new(&root);
+    let tree = WorkTree::new(root);
     // A synced vault may have positive use on a machine this collector cannot see.
     let local = git(
         vault.root(),
@@ -120,7 +134,7 @@ pub(super) fn run(vault: &Vault, _: &mut Reserve<'_>) -> Result<(), String> {
         let Some(dates) = note
             .anchors
             .iter()
-            .map(|a| deleted_at(&root, &tree, a))
+            .map(|a| deleted_at(root, &tree, a))
             .collect::<Option<Vec<_>>>()
         else {
             continue;

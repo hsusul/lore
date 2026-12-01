@@ -18,7 +18,11 @@ type Reserve<'a> = dyn FnMut() -> Result<(), String> + 'a;
 type Pass = fn(&Vault, &mut Reserve<'_>) -> Result<(), String>;
 
 pub(crate) fn run_due(vault: &Vault) -> Result<(), String> {
-    run_passes(vault, &[retire::run])
+    if crate::pause::Pauses::load(vault)?.paused() {
+        return Ok(());
+    }
+    let local = retire::run_due(vault);
+    local.and(run_passes(vault, &[]))
 }
 
 fn run_passes(vault: &Vault, passes: &[Pass]) -> Result<(), String> {

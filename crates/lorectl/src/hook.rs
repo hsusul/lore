@@ -146,7 +146,7 @@ const WORKTREE_LIMIT: Duration = Duration::from_secs(1);
     clippy::zombie_processes,
     reason = "the hook exits and init reaps its detached worker"
 )]
-fn wake_learner(file: Option<&Path>, cwd: Option<&str>, active: Option<&str>) {
+fn wake_learner(file: Option<&Path>, cwd: Option<&Path>, active: Option<&str>) {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
 
@@ -157,7 +157,14 @@ fn wake_learner(file: Option<&Path>, cwd: Option<&str>, active: Option<&str>) {
         return;
     };
     let mut worker = Command::new(exe);
-    if let Some(repo) = cwd.map(Path::new) {
+    if file.is_none() {
+        // A detached hook may be launched outside the agent's repository.
+        worker.env(
+            "LORE_CONSOLIDATE_CWD",
+            cwd.filter(|path| path.is_absolute())
+                .unwrap_or(Path::new("")),
+        );
+    } else if let Some(repo) = cwd {
         if !repo.is_absolute() {
             return;
         }
@@ -205,7 +212,7 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
         }
         let _ = stdout.flush();
         drop(stdout);
-        wake_learner(None, None, input.session_id.as_deref());
+        wake_learner(None, cwd.as_deref(), input.session_id.as_deref());
     } else if event == SESSION_END {
         let json = stdin_json().unwrap_or_default();
         let transcript = json
@@ -216,7 +223,9 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
         if let Some(file) = transcript.as_deref().filter(|file| file.is_absolute()) {
             wake_learner(
                 Some(file),
-                json.get("cwd").and_then(serde_json::Value::as_str),
+                json.get("cwd")
+                    .and_then(serde_json::Value::as_str)
+                    .map(Path::new),
                 None,
             );
         }

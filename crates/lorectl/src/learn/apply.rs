@@ -221,9 +221,7 @@ pub(crate) fn consolidate(
     if events.iter().any(|event| event["key"] == key) {
         return Ok(false);
     }
-    let date = time::OffsetDateTime::now_utc()
-        .format(&time::format_description::well_known::Rfc3339)
-        .map_err(err)?;
+    let date = NoteDate::today().to_string();
     let event = json!({"op":op,"key":key,"id":note.id.as_str(),"title":note.title,
         "scope":note.scope.as_str(),"repo":parent["repo"],"agent":"consolidation",
         "session":key,"date":date,"reason":reason,"after_hash":hash(&after),
