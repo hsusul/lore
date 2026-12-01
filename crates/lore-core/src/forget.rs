@@ -54,7 +54,7 @@ pub fn forget_session(
         // scan skips them instead of restoring the session, after a parser
         // version bump and after the agent appends to or rewrites them.
         tx.execute(
-            "UPDATE ingest_state SET state = ?2, updated_at = unixepoch('now')*1000
+            "UPDATE ingest_state SET state = ?2, resume_json = NULL, updated_at = unixepoch('now')*1000
              WHERE source_artifact_id IN
                  (SELECT source_artifact_id FROM session_source WHERE session_id = ?1)",
             [session_id, crate::ingest::FORGOTTEN],
@@ -104,6 +104,18 @@ pub fn forget_session(
 /// merge happens to reach them, and VACUUM copies them as live pages.
 fn merge_search_index(conn: &Connection) -> Result<()> {
     conn.execute_batch("INSERT INTO search_fts(search_fts) VALUES ('optimize');")?;
+    Ok(())
+}
+
+/// Older single-session forgets kept the parser checkpoint, including the
+/// session title. Repair only explicit tombstones when maintaining the archive.
+pub(crate) fn clear_forgotten_checkpoints(conn: &Connection) -> Result<()> {
+    let _write = crate::storage::write_lock();
+    conn.pragma_update(None, "secure_delete", true)?;
+    conn.execute(
+        "UPDATE ingest_state SET resume_json = NULL WHERE state = ?1 AND resume_json IS NOT NULL",
+        [crate::ingest::FORGOTTEN],
+    )?;
     Ok(())
 }
 

@@ -1205,6 +1205,7 @@ fn compact_stages(
     conn: &Connection,
     stop: &AtomicBool,
 ) -> std::result::Result<CompactReport, (&'static str, StorageError)> {
+    crate::forget::clear_forgotten_checkpoints(conn).map_err(|e| ("forget", e))?;
     back_up_before_converting(conn).map_err(|e| ("backup", e))?;
     let dedupe = dedupe_attachments(conn, DEDUPE_BATCH, stop).map_err(|e| ("dedupe", e))?;
     crate::settings::set(conn, DEDUPE_FAILED_SETTING, &dedupe.failed.to_string())
