@@ -1,0 +1,44 @@
+//! Source blocks in native transcript records. Byte offsets refer to the
+//! decoded text in one block, not the JSON serialization of that record.
+
+mod claude;
+mod codex;
+mod excerpts;
+
+use serde_json::Value;
+use std::ops::Range;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Agent {
+    Claude,
+    Codex,
+}
+
+/// A block attributed to an owner submission by the host adapter. Its text
+/// may still contain material the owner quoted, pasted or later retracted.
+#[derive(Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct OwnerBlock<'a> {
+    /// Zero-based index into the caller's record slice.
+    pub line: usize,
+    /// Zero-based native content-block index (zero for a scalar string).
+    pub block: usize,
+    pub text: &'a str,
+}
+
+impl OwnerBlock<'_> {
+    /// Find the first literal occurrence in eligible prose. This establishes
+    /// a source location; the caller must still judge what the quote supports.
+    #[must_use]
+    pub fn exact_range(&self, quote: &str) -> Option<Range<usize>> {
+        excerpts::exact_range(self.text, quote)
+    }
+}
+
+#[must_use]
+pub fn owner_blocks(agent: Agent, entries: &[Value]) -> Vec<OwnerBlock<'_>> {
+    match agent {
+        Agent::Claude => claude::owner_blocks(entries),
+        Agent::Codex => codex::owner_blocks(entries),
+    }
+}

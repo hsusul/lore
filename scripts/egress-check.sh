@@ -32,7 +32,7 @@ export CLAUDE_CONFIG_DIR="$LORE_EGRESS_HOMES/claude"
 export CODEX_HOME="$LORE_EGRESS_HOMES/codex"
 
 # Every package that must be network-incapable. Both checks run for each.
-PACKAGES=(lore-core lore-memory lore-skills lore-lessons lorectl)
+PACKAGES=(lore-transcripts lore-core lore-memory lore-skills lore-lessons lorectl)
 
 # Crates that can open an outbound connection and have no local-only purpose:
 # HTTP/WebSocket clients and servers, TLS-for-transport, DNS resolvers, QUIC.

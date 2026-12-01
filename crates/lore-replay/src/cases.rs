@@ -12,13 +12,14 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use lore_memory::mine::{self, Candidate};
+use lore_transcripts::{owner_blocks, Agent as SourceAgent, OwnerBlock};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
 
 use crate::codex;
 use crate::error::Result;
 use crate::session;
-use crate::types::{Action, Agent, Case};
+use crate::types::{Action, Agent, Case, CorrectionSpan};
 
 /// How many characters of the mined text must appear in the session line.
 /// The miner stores text redacted and cut short, so the head is what survives.
@@ -144,18 +145,21 @@ struct Files<'a> {
 /// How one agent's session file reads: which lines a person typed, and the
 /// text, place, and actions around them.
 struct Format {
+    source: SourceAgent,
     is_human: fn(&Value) -> bool,
     text: fn(&Value) -> String,
     actions: fn(&[Value]) -> Vec<Action>,
 }
 
 const CLAUDE: Format = Format {
+    source: SourceAgent::Claude,
     is_human: session::is_human,
     text: session::content_text,
     actions: session::assistant_actions,
 };
 
 const CODEX: Format = Format {
+    source: SourceAgent::Codex,
     is_human: codex::is_human,
     text: codex::content_text,
     actions: codex::assistant_actions,
@@ -216,7 +220,8 @@ fn case_for(
         Agent::ClaudeCode => None,
         Agent::Codex => codex::branch(&entries),
     };
-    Ok(locate(&entries, receipt, format).map(|found| Case {
+    let location = locate(&entries, receipt, format, &native);
+    Ok(location.map(|found| Case {
         id: format!("{}:{}", receipt.session, found.correction_line),
         agent,
         lesson: lesson.to_owned(),
@@ -226,6 +231,7 @@ fn case_for(
         file,
         prompt_line: found.prompt_line,
         correction_line: found.correction_line,
+        correction_span: found.correction_span,
         correction_ms: found.correction_ms,
         cwd: match agent {
             Agent::ClaudeCode => session::cwd(found.prompt).map(PathBuf::from),
@@ -236,13 +242,13 @@ fn case_for(
             Agent::Codex => codex_branch.clone(),
         },
         prompt_ms: found.prompt_ms,
-        prompt: (format.text)(found.prompt),
+        prompt: found.prompt_text,
         actions: (format.actions)(
             entries
                 .get(found.prompt_line + 1..found.correction_line)
                 .unwrap_or_default(),
         ),
-        correction: (format.text)(found.correction),
+        correction: found.correction_text,
         repo: receipt.repo.clone(),
         signal: receipt.signal.into(),
     }))
@@ -266,7 +272,9 @@ struct Located<'a> {
     prompt_line: usize,
     correction_line: usize,
     prompt: &'a Value,
-    correction: &'a Value,
+    prompt_text: String,
+    correction_text: String,
+    correction_span: Option<CorrectionSpan>,
     prompt_ms: i64,
     correction_ms: i64,
 }
@@ -278,37 +286,130 @@ fn locate<'a>(
     entries: &'a [Value],
     receipt: &Candidate,
     format: &Format,
+    native: &str,
 ) -> std::result::Result<Located<'a>, Skip> {
     let needle: String = squash(&receipt.text).chars().take(MATCH_CHARS).collect();
     if needle.is_empty() {
         return Err(Skip::EmptyCorrection);
     }
-    let hits = entries
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| (format.is_human)(e) && squash(&(format.text)(e)).contains(&needle));
-    let distance = |e: &Value| match (receipt.at_ms, session::timestamp_ms(e)) {
+    // A session path can be replaced after archival. Only the original record
+    // identity can bind an exact quote to this archived session.
+    let blocks = match format.source {
+        SourceAgent::Claude if !native.is_empty() => {
+            let mut blocks = owner_blocks(format.source, entries);
+            blocks.retain(|b| entries[b.line]["sessionId"].as_str() == Some(native));
+            blocks
+        }
+        SourceAgent::Codex
+            if entries.first().and_then(|e| e["payload"]["id"].as_str()) == Some(native) =>
+        {
+            owner_blocks(format.source, entries)
+        }
+        _ => Vec::new(),
+    };
+    let distance = |i: usize| match (receipt.at_ms, session::timestamp_ms(&entries[i])) {
         (Some(want), Some(at)) => want.abs_diff(at),
         _ => u64::MAX,
     };
-    let (correction_line, correction) = hits
-        .min_by_key(|(i, e)| (distance(e), *i))
-        .ok_or(Skip::CorrectionLineNotFound)?;
-    let (prompt_line, prompt) = entries
-        .get(..correction_line)
-        .unwrap_or_default()
+    let (correction_line, correction_span) = match sourced_hit(&blocks, &receipt.text, distance) {
+        Some(hit) => hit,
+        None => {
+            let line = entries
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| {
+                    (format.is_human)(e) && squash(&(format.text)(e)).contains(&needle)
+                })
+                .map(|(i, _)| i)
+                .min_by_key(|i| (distance(*i), *i))
+                .ok_or(Skip::CorrectionLineNotFound)?;
+            (line, None)
+        }
+    };
+    let ordinary_prompt = entries[..correction_line].iter().rposition(format.is_human);
+    // A human message submitted while Claude was busy is delivered as an attachment.
+    let queued_prompt = blocks
         .iter()
-        .enumerate()
-        .rev()
-        .find(|(_, e)| (format.is_human)(e))
+        .filter(|b| b.line < correction_line && entries[b.line]["type"] == "attachment")
+        .map(|b| b.line)
+        .max();
+    let prompt_line = ordinary_prompt
+        .max(queued_prompt)
         .ok_or(Skip::NoPromptBeforeCorrection)?;
+    let prompt_text = if Some(prompt_line) == queued_prompt {
+        blocks
+            .iter()
+            .filter(|b| b.line == prompt_line)
+            .map(|b| b.text)
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        (format.text)(&entries[prompt_line])
+    };
+    let mut correction_text = (format.text)(&entries[correction_line]);
+    // The legacy display reader has no text for Claude's queued human delivery.
+    if correction_text.is_empty() {
+        correction_text.clone_from(&receipt.text);
+    }
     Ok(Located {
         prompt_line,
         correction_line,
-        prompt,
-        correction,
-        prompt_ms: session::timestamp_ms(prompt).ok_or(Skip::PromptUndated)?,
-        correction_ms: session::timestamp_ms(correction).ok_or(Skip::CorrectionUndated)?,
+        prompt: &entries[prompt_line],
+        prompt_text,
+        correction_text,
+        correction_span,
+        prompt_ms: session::timestamp_ms(&entries[prompt_line]).ok_or(Skip::PromptUndated)?,
+        correction_ms: session::timestamp_ms(&entries[correction_line])
+            .ok_or(Skip::CorrectionUndated)?,
+    })
+}
+
+/// A full literal match takes priority over prefix matches. Whitespace-equivalent
+/// repetitions of the full quote retain their timestamp order but carry no byte proof.
+fn sourced_hit(
+    blocks: &[OwnerBlock<'_>],
+    quote: &str,
+    distance: impl Fn(usize) -> u64,
+) -> Option<(usize, Option<CorrectionSpan>)> {
+    let hits = blocks.iter().filter_map(|b| {
+        b.exact_range(quote).map(|r| {
+            (
+                b.line,
+                CorrectionSpan {
+                    block: b.block,
+                    start: r.start,
+                    end: r.end,
+                },
+            )
+        })
+    });
+    let (line, span) = hits.min_by_key(|(i, span)| (distance(*i), *i, span.block))?;
+    let best = (distance(line), line);
+    let words: Vec<_> = quote.split_whitespace().map(regex::escape).collect();
+    let equivalent = regex::Regex::new(&words.join(r"\s+")).ok();
+    let earlier = equivalent.and_then(|pattern| {
+        blocks
+            .iter()
+            .filter(|b| {
+                if (distance(b.line), b.line) >= best {
+                    return false;
+                }
+                let mut checked = BTreeSet::new();
+                pattern
+                    .find_iter(b.text)
+                    .map(|m| m.as_str())
+                    .any(|variant| {
+                        variant != quote
+                            && checked.insert(variant)
+                            && b.exact_range(variant).is_some()
+                    })
+            })
+            .map(|b| b.line)
+            .min_by_key(|i| (distance(*i), *i))
+    });
+    Some(match earlier {
+        Some(i) => (i, None),
+        None => (line, Some(span)),
     })
 }
 
@@ -351,14 +452,133 @@ mod tests {
             human("no, not like that", "2026-01-01T00:03:00Z"),
         ];
         let late = 1_767_225_780_000; // 00:03:00
-        let found = locate(&entries, &receipt("no, not like that", Some(late)), &CLAUDE)
-            .ok()
-            .unwrap();
+        let found = locate(
+            &entries,
+            &receipt("no, not like that", Some(late)),
+            &CLAUDE,
+            "r",
+        )
+        .ok()
+        .unwrap();
         assert_eq!((found.prompt_line, found.correction_line), (2, 3));
-        let early = locate(&entries, &receipt("no, not like that", None), &CLAUDE)
+        let early = locate(&entries, &receipt("no, not like that", None), &CLAUDE, "r")
             .ok()
             .unwrap();
         assert_eq!((early.prompt_line, early.correction_line), (0, 1));
+    }
+
+    fn owner(text: &str, ts: &str) -> Value {
+        json!({"type":"user","sessionId":"r","timestamp":ts,"userType":"external",
+               "message":{"role":"user","content":text}})
+    }
+
+    #[test]
+    fn normalized_owner_repetitions_keep_their_tie_break_without_claiming_exactness() {
+        let entries = vec![
+            owner("Draft a heading", "2026-01-01T00:00:00Z"),
+            owner("Use sentence\ncase.", "2026-01-01T00:01:00Z"),
+            owner("Use sentence case.", "2026-01-01T00:02:00Z"),
+        ];
+        let earlier = locate(&entries, &receipt("Use sentence case.", None), &CLAUDE, "r").unwrap();
+        assert_eq!(earlier.correction_line, 1);
+        assert_eq!(earlier.correction_span, None);
+        let later = locate(
+            &entries,
+            &receipt("Use sentence case.", Some(1_767_225_720_000)),
+            &CLAUDE,
+            "r",
+        )
+        .unwrap();
+        assert_eq!(later.correction_line, 2);
+        assert!(later.correction_span.is_some());
+    }
+
+    #[test]
+    fn approximate_quotes_and_unattributed_turns_never_gain_an_exact_span() {
+        let entries = vec![
+            owner("Draft a heading", "2026-01-01T00:00:00Z"),
+            owner(
+                "The guide says “Use sentence case.”",
+                "2026-01-01T00:01:00Z",
+            ),
+            human("Use sentence case.", "2026-01-01T00:02:00Z"),
+        ];
+        for (when, line) in [(None, 1), (Some(1_767_225_720_000), 2)] {
+            let found =
+                locate(&entries, &receipt("Use sentence case.", when), &CLAUDE, "r").unwrap();
+            assert_eq!(found.correction_line, line);
+            assert_eq!(found.correction_span, None);
+        }
+    }
+
+    #[test]
+    fn a_truncated_or_redacted_legacy_receipt_still_locates_its_prefix_without_proof() {
+        let prefix = "Keep a consistent tone in every public heading and use a single form of ";
+        let entries = [
+            human("Draft a heading", "2026-01-01T00:00:00Z"),
+            human(&format!("{prefix}punctuation."), "2026-01-01T00:01:00Z"),
+        ];
+        let candidate = receipt(&format!("{prefix}[redacted]"), None);
+        let found = locate(&entries, &candidate, &CLAUDE, "r").unwrap();
+        assert_eq!(found.correction_line, 1);
+        assert_eq!(found.correction_span, None);
+    }
+
+    #[test]
+    fn a_queued_claude_correction_displays_its_mined_text() {
+        let quote = "Use sentence case.";
+        let entries = [
+            owner("Draft a heading", "2026-01-01T00:00:00Z"),
+            json!({"type":"attachment","sessionId":"r","timestamp":"2026-01-01T00:01:00Z",
+                   "attachment":{"type":"queued_command","origin":{"kind":"human"},
+                                 "delivery_id":"q1","prompt":quote}}),
+        ];
+        let found = locate(&entries, &receipt(quote, None), &CLAUDE, "r").unwrap();
+        assert_eq!(found.correction_text, quote);
+        assert_eq!(
+            found.correction_span,
+            Some(CorrectionSpan {
+                block: 0,
+                start: 0,
+                end: quote.len()
+            })
+        );
+    }
+
+    #[test]
+    fn a_queued_correction_replays_from_the_latest_queued_human_prompt() {
+        let queued = |id: &str, origin: &str, prompt: Value, ts: &str| {
+            json!({"type":"attachment","sessionId":"r","timestamp":ts,"attachment":{
+                "type":"queued_command","delivery_id":id,"origin":{"kind":origin},"prompt":prompt}})
+        };
+        let quote = "Use sentence case.";
+        let entries = [
+            owner("Draft release notes", "2026-01-01T00:00:00Z"),
+            queued(
+                "item-1",
+                "human",
+                json!([
+                {"type":"text","text":"Edit the style guide."},
+                {"type":"image", "source":{}},
+                {"type":"text","text":"Check the headings."}]),
+                "2026-01-01T00:00:01Z",
+            ),
+            queued(
+                "item-2",
+                "peer",
+                json!("Feedback from another agent."),
+                "2026-01-01T00:00:02Z",
+            ),
+            queued("item-3", "human", json!(quote), "2026-01-01T00:00:03Z"),
+        ];
+        let found = locate(&entries, &receipt(quote, None), &CLAUDE, "r").unwrap();
+        assert_eq!(found.prompt_line, 1);
+        assert_eq!(found.prompt_ms, 1_767_225_601_000);
+        assert_eq!(
+            found.prompt_text,
+            "Edit the style guide.\nCheck the headings."
+        );
+        assert_eq!(found.correction_line, 3);
     }
 
     #[test]
@@ -430,12 +650,56 @@ mod tests {
         );
         let json = serde_json::to_value(&case).unwrap();
         assert_eq!(json["agent"], "codex");
+        assert!(!json.as_object().unwrap().contains_key("correction_span"));
+        assert!(serde_json::from_value::<Case>(json)
+            .unwrap()
+            .correction_span
+            .is_none());
+
+        let mut modern = lines;
+        modern[0]["payload"]["source"] = json!("cli");
+        modern[5]["payload"]["internal_chat_message_metadata_passthrough"] =
+            json!({"content_item_metadata":[{"provenance":{"type":"user"}}]});
+        for id in [Some(native), Some("replacement"), None] {
+            modern[0]["payload"]["id"] = json!(id);
+            let body: String = modern.iter().map(|row| format!("{row}\n")).collect();
+            std::fs::write(&case.file, body).unwrap();
+            let reopened = case_for(&conn, &files, "l", &mined).unwrap().unwrap();
+            assert_eq!(reopened.native, native);
+            assert_eq!(reopened.correction_span.is_some(), id == Some(native));
+        }
 
         mined.agent = "gemini".into();
         assert!(matches!(
             case_for(&conn, &files, "l", &mined).unwrap(),
             Err(Skip::UnsupportedAgent)
         ));
+    }
+
+    #[test]
+    fn codex_uses_only_the_attributed_input_block_of_a_modern_message() {
+        let entries = [
+            json!({"type":"session_meta","payload":{"id":"r","source":"cli"}}),
+            json!({"type":"response_item","timestamp":"2026-01-01T00:00:00Z","payload":{
+                "type":"message","role":"user","content":[{"type":"input_text","text":"Draft notes"}]}}),
+            json!({"type":"response_item","timestamp":"2026-01-01T00:00:01Z","payload":{
+                "type":"message","role":"user","content":[
+                    {"type":"input_text","text":"Use sentence case."},
+                    {"type":"input_text","text":"Résumé. Use sentence case."}],
+                "internal_chat_message_metadata_passthrough":{
+                    "content_item_metadata":[{"provenance":{"type":"injected"}},{"provenance":{"type":"user"}}],
+                    "content_item_kinds":["harness.context","user.text"]}}}),
+        ];
+        let found = locate(&entries, &receipt("Use sentence case.", None), &CODEX, "r").unwrap();
+        assert_eq!(found.correction_line, 2);
+        assert_eq!(
+            found.correction_span,
+            Some(CorrectionSpan {
+                block: 1,
+                start: "Résumé. ".len(),
+                end: "Résumé. Use sentence case.".len()
+            })
+        );
     }
 
     #[test]
@@ -497,15 +761,15 @@ mod tests {
     fn misses_carry_their_reason() {
         let entries = vec![human("only turn", "2026-01-01T00:00:00Z")];
         assert!(matches!(
-            locate(&entries, &receipt("absent", None), &CLAUDE),
+            locate(&entries, &receipt("absent", None), &CLAUDE, "r"),
             Err(Skip::CorrectionLineNotFound)
         ));
         assert!(matches!(
-            locate(&entries, &receipt("only turn", None), &CLAUDE),
+            locate(&entries, &receipt("only turn", None), &CLAUDE, "r"),
             Err(Skip::NoPromptBeforeCorrection)
         ));
         assert!(matches!(
-            locate(&entries, &receipt("   ", None), &CLAUDE),
+            locate(&entries, &receipt("   ", None), &CLAUDE, "r"),
             Err(Skip::EmptyCorrection)
         ));
     }
@@ -519,9 +783,14 @@ mod tests {
             human("", "2026-01-01T00:00:02Z"),
             human("no, fix the test first", "2026-01-01T00:00:03Z"),
         ];
-        let found = locate(&entries, &receipt("no, fix the test first", None), &CLAUDE)
-            .ok()
-            .unwrap();
+        let found = locate(
+            &entries,
+            &receipt("no, fix the test first", None),
+            &CLAUDE,
+            "r",
+        )
+        .ok()
+        .unwrap();
         assert_eq!((found.prompt_line, found.correction_line), (0, 3));
         assert_eq!(found.prompt["message"]["content"], "fix the bug");
     }

@@ -188,6 +188,7 @@ mod tests {
             file: PathBuf::from("/nonexistent"),
             prompt_line: 0,
             correction_line: 1,
+            correction_span: None,
             correction_ms: prompt_ms,
             cwd,
             branch: None,
