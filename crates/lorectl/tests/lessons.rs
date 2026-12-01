@@ -44,10 +44,26 @@ else:
     env={k:json.loads(v) for k,v in re.findall(r'(\w+)=("(?:\\.|[^"\\])*")',props["mcp_servers.lore.env"])}
     cfg={"command":json.loads(props["mcp_servers.lore.command"]), "args":json.loads(props["mcp_servers.lore.args"]), "env":env}
 assert json.loads(pathlib.Path(cfg["env"]["LORE_CANDIDATES_FILE"]).read_text().splitlines()[0])["id"].startswith("cr-")
-def call(name,args,expected_error=None):
+def call(name,args,expected_error=None,limit_write=True):
+    limit_file=root/"stage-file-limit"
+    size=None
+    if name=="propose_memory" and limit_write and limit_file.is_file():
+        staged=pathlib.Path(cfg["env"]["LORE_CANDIDATES_FILE"]).parent/"staged"
+        requested=limit_file.read_text()
+        size=next(staged.glob("*.jsonl")).stat().st_size if requested=="existing" else int(requested)
+    def short_write():
+        import resource, signal
+        signal.signal(signal.SIGXFSZ,signal.SIG_IGN)
+        resource.setrlimit(resource.RLIMIT_FSIZE,(size,size))
     rpc = {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}}
-    o=subprocess.run([cfg["command"],*cfg["args"]],input=json.dumps(rpc)+"\n",text=True,capture_output=True,env={**os.environ,**cfg["env"]},check=True)
+    o=subprocess.run([cfg["command"],*cfg["args"]],input=json.dumps(rpc)+"\n",text=True,capture_output=True,env={**os.environ,**cfg["env"]},preexec_fn=short_write if size is not None else None,check=True)
     result=json.loads(o.stdout)["result"]
+    if size is not None:
+        assert result.get("isError") and result["structuredContent"]["code"]=="internal",result
+        entry,=staged.glob("*.jsonl")
+        assert entry.stat().st_size==size,entry.read_bytes()
+        (root/"observed-short-write").touch()
+        return
     if expected_error:
         assert result.get("isError") and result["structuredContent"]["code"] == expected_error, result
         return
@@ -65,8 +81,13 @@ if (root/"verbatim").exists():
     if (root/"also-held").exists():
         call("propose_memory",{**args,"title":"Document provenance for release artifacts","body":"The assistant should document why the build tool was chosen."})
 elif claude:
+    session="test-session"
+    if (root/"valid-sibling").exists():
+        session="unarchived-fixture-session"
+        call("propose_memory",{"title":"Verify binary signatures before release","body":"Verify binary signatures before release.",
+            "scope":"global","type":"convention","session_id":session},limit_write=False)
     call("propose_memory",{"title":"Use pnpm to install workspace dependencies","body":"Use pnpm to install JS dependencies.",
-        "scope":"global","type":"convention","session_id":"test-session"})
+        "scope":"global","type":"convention","session_id":session})
 if not claude:
     pathlib.Path(sys.argv[sys.argv.index("-o")+1]).write_text("finished")
     sys.exit(0)
@@ -441,6 +462,143 @@ fn recovery_replays_a_completed_batch_and_ledger_once_without_another_provider()
                 .count(),
             1
         );
+    }
+}
+
+#[test]
+fn recovering_a_legacy_ready_batch_validates_the_proposals_before_advancing() {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    for point in ["ready", "copied", "published", "considered"] {
+        for bound in [false, true] {
+            let f = Fixture::new();
+            f.transcript();
+            if bound {
+                lore_memory::policy_store::relocate(&f.vault, &f.archive).unwrap();
+            }
+            let crashed = f
+                .cmd(&["ingest", "--catch-up", "--json"])
+                .env("LORE_TEST_LESSON_FAULT", point)
+                .output()
+                .unwrap();
+            assert_eq!(crashed.status.code(), Some(86));
+            let log = f.log();
+            let id = log[0]["id"].as_str().unwrap();
+            let staged = f.archive.join("lesson-runs").join(id).join("staged");
+            let entry = fs::read_dir(&staged).unwrap().next().unwrap().unwrap();
+            let original = fs::read(entry.path()).unwrap();
+            let damaged: &[u8] = if bound { b" \n " } else { b"{\"id\":" };
+            fs::write(entry.path(), damaged).unwrap();
+            let inbox = f.vault.root().join(inbox::INBOX_DIR);
+            let published = inbox.join(format!("lessons-{id}"));
+            let copied = inbox.join(format!(".lessons-{id}"));
+            let visible = published.join(entry.file_name());
+            if visible.exists() {
+                fs::write(&visible, damaged).unwrap();
+            }
+            let recovery = f.cmd(&["ingest", "--catch-up", "--json"]).output().unwrap();
+            assert!(recovery.status.success());
+            if visible.exists() {
+                let diagnostic = String::from_utf8(recovery.stderr).unwrap();
+                assert!(diagnostic.contains(published.to_str().unwrap()));
+                assert!(diagnostic.contains("rerun ingest --catch-up"));
+            }
+            f.ok(&["ingest", "--catch-up", "--json"]);
+            assert_eq!(f.calls(), 1);
+            assert_eq!(
+                considered::considered(&f.vault).unwrap().len(),
+                usize::from(point == "considered"),
+                "{point} bound={bound}"
+            );
+            if matches!(point, "ready" | "copied") {
+                assert_eq!(f.log()[0]["status"], "failed");
+                assert!(!copied.exists() && !published.exists());
+                let db = rusqlite::Connection::open(f.archive.join("lesson-runs.db")).unwrap();
+                db.execute(
+                    "UPDATE run SET started=started-3600001, ended=ended-3600001",
+                    [],
+                )
+                .unwrap();
+                drop(db);
+                f.ok(&["ingest", "--catch-up", "--json"]);
+                assert_eq!(f.calls(), 2);
+            } else {
+                assert_eq!(f.log()[0]["status"], "ready");
+                assert_eq!(fs::read(&visible).unwrap(), damaged);
+                fs::write(visible, original).unwrap();
+                f.ok(&["ingest", "--catch-up", "--json"]);
+                assert_eq!(f.calls(), 1);
+            }
+            assert_eq!(f.log()[0]["status"], "finished");
+            assert_eq!(considered::considered(&f.vault).unwrap().len(), 1);
+            let (proposals, skipped) = inbox::proposals(&f.vault).unwrap();
+            assert_eq!((proposals.len(), skipped.len()), (1, 0));
+        }
+    }
+}
+
+#[test]
+fn a_short_mcp_write_cannot_consume_the_correction_or_publish_a_partial_batch() {
+    for limit in ["128", "0", "existing"] {
+        let f = Fixture::new();
+        f.transcript();
+        if limit == "0" {
+            lore_memory::policy_store::relocate(&f.vault, &f.archive).unwrap();
+        }
+        if limit == "existing" {
+            fs::write(f.root().join("valid-sibling"), "").unwrap();
+        }
+        fs::write(f.root().join("stage-file-limit"), limit).unwrap();
+        f.ok(&["ingest", "--catch-up", "--json"]);
+        assert!(
+            f.root().join("observed-short-write").exists(),
+            "{:?}",
+            fs::read_to_string(f.root().join("provider-error"))
+        );
+        let log = f.log();
+        let (proposals, skipped) = inbox::proposals(&f.vault).unwrap();
+        let seen = considered::considered(&f.vault).unwrap();
+        assert_eq!(
+            (
+                log[0]["status"].as_str(),
+                proposals.len(),
+                skipped.len(),
+                seen.len()
+            ),
+            (Some("failed"), 0, 0, 0),
+            "file size limit {limit}"
+        );
+        assert_eq!(f.calls(), 1);
+        f.ok(&["ingest", "--catch-up", "--json"]);
+        assert_eq!(f.calls(), 1);
+        fs::remove_file(f.root().join("stage-file-limit")).unwrap();
+        let journal = rusqlite::Connection::open(f.archive.join("lesson-runs.db")).unwrap();
+        journal
+            .execute(
+                "UPDATE run SET started=started-3600001,ended=ended-3600001",
+                [],
+            )
+            .unwrap();
+        drop(journal);
+        if cfg!(debug_assertions) {
+            let published = f
+                .cmd(&["ingest", "--catch-up", "--json"])
+                .env("LORE_TEST_LESSON_FAULT", "published")
+                .output()
+                .unwrap();
+            assert_eq!(published.status.code(), Some(86));
+            assert_eq!(f.log()[0]["status"], "ready");
+            assert!(considered::considered(&f.vault).unwrap().is_empty());
+        }
+        f.ok(&["ingest", "--catch-up", "--json"]);
+        f.ok(&["ingest", "--catch-up", "--json"]);
+        assert_eq!(f.calls(), 2);
+        let (proposals, skipped) = inbox::proposals(&f.vault).unwrap();
+        let expected = if limit == "existing" { 2 } else { 1 };
+        assert_eq!((proposals.len(), skipped.len()), (expected, 0));
+        assert_eq!(considered::considered(&f.vault).unwrap().len(), 1);
+        assert_eq!(f.log()[0]["status"], "finished");
     }
 }
 
