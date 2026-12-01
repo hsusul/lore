@@ -89,3 +89,52 @@ fn missing_then_edited_index_converges_after_the_prompt_exits() {
     );
     assert!(prompt(&vault, home.path(), "shown", "vacuum checkpoints").is_empty());
 }
+
+#[test]
+fn a_reindex_between_the_query_and_worker_preserves_the_coverage_gap() {
+    let home = tempfile::tempdir().unwrap();
+    let (vault, _) = Vault::init(&home.path().join("vault")).unwrap();
+    let (note, _) = vault
+        .add("---\ntype: fact\ntitle: Retry migrations\n---\nRetry migrations once.\n")
+        .unwrap();
+    let before = vault.index().unwrap().fingerprint().unwrap().unwrap();
+    let path = vault.root().join(note.rel_path());
+    let old = fs::read_to_string(&path).unwrap();
+    fs::write(path, old.replace("Retry migrations", "Celadon zephyr")).unwrap();
+
+    let dir = vault.lore_dir();
+    let lease_path = dir.join(lore_memory::usage::PROMPT_REFRESH_LOCK);
+    let lease = fs::File::create(&lease_path).unwrap();
+    lease.lock().unwrap();
+    assert!(prompt(&vault, home.path(), "filtered", "celadon zephyr").is_empty());
+    let gap = dir.join("usage-gap");
+    assert!(
+        gap.is_file(),
+        "a coalesced query cannot verify its own generation"
+    );
+    fs::remove_file(&gap).unwrap();
+    drop(lease);
+
+    vault.reindex().unwrap();
+    let after = vault.index().unwrap().fingerprint().unwrap().unwrap();
+    assert_ne!(before, after);
+    for (fingerprint, expected_gap) in [(before, true), (after, false)] {
+        let lease = fs::File::open(&lease_path).unwrap();
+        lease.lock().unwrap();
+        let worker = Command::new(env!("CARGO_BIN_EXE_lorectl"))
+            .args(["hook", "refresh-prompt-index"])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", home.path())
+            .env("LORE_VAULT_DIR", vault.root())
+            .env("LORE_PROMPT_REFRESH_WORKER", fingerprint)
+            .stdin(lease)
+            .status()
+            .unwrap();
+        assert!(worker.success());
+        assert_eq!(gap.exists(), expected_gap);
+        if expected_gap {
+            fs::remove_file(&gap).unwrap();
+        }
+    }
+}

@@ -408,6 +408,8 @@ fn potion_candidates(
 /// from matches observed before the session's exclusions and output cap.
 #[derive(Default)]
 pub struct PromptRecall {
+    /// Fingerprint of the index used to select candidates before detached refresh.
+    pub fingerprint: Option<String>,
     pub notes: Vec<(Note, Freshness)>,
     pub matched: HashSet<String>,
     pub incomplete: bool,
@@ -426,6 +428,7 @@ pub fn for_prompt(
         return Ok(PromptRecall::default());
     }
     let index = vault.cached_index()?;
+    let fingerprint = index.fingerprint()?;
     #[cfg(feature = "recall-experiment")]
     if std::env::var_os("LORE_RECALL_EXPERIMENT").is_some() {
         let found = recall_by(
@@ -451,7 +454,8 @@ pub fn for_prompt(
         return Ok(PromptRecall {
             matched,
             notes,
-            incomplete,
+            incomplete: incomplete || fingerprint.is_none(),
+            fingerprint,
         });
     }
     let mut matched = PromptMatches::default();
@@ -490,7 +494,8 @@ pub fn for_prompt(
     Ok(PromptRecall {
         notes,
         matched: matched.ids,
-        incomplete: matched.incomplete,
+        incomplete: matched.incomplete || fingerprint.is_none(),
+        fingerprint,
     })
 }
 

@@ -454,7 +454,7 @@ fn write_prompt_notes(input: &HookInput) -> Option<()> {
 }
 
 fn prompt_notes_in(vault: &Vault, input: &HookInput, prompt: &str) -> Option<()> {
-    let notes = if vault
+    let fingerprint = if vault
         .lore_dir()
         .join(lore_memory::index::INDEX_FILE)
         .is_file()
@@ -464,13 +464,13 @@ fn prompt_notes_in(vault: &Vault, input: &HookInput, prompt: &str) -> Option<()>
         usage::record_gap(vault);
         None
     };
-    if wake_prompt_index(vault).is_none() {
+    if wake_prompt_index(vault, fingerprint.as_deref()).is_none() {
         usage::record_gap(vault);
     }
-    notes
+    fingerprint.map(|_| ())
 }
 
-fn cached_prompt_notes(vault: &Vault, input: &HookInput, prompt: &str) -> Option<()> {
+fn cached_prompt_notes(vault: &Vault, input: &HookInput, prompt: &str) -> Option<String> {
     let cwd = input.cwd.clone().or_else(|| std::env::current_dir().ok())?;
     let context = match worktree::discover(&cwd, WORKTREE_LIMIT) {
         Ok(context) => context,
@@ -509,7 +509,7 @@ fn cached_prompt_notes(vault: &Vault, input: &HookInput, prompt: &str) -> Option
         found.matched.iter().map(String::as_str),
         ids.into_iter().filter(|_| delivered),
     );
-    Some(())
+    found.fingerprint
 }
 
 /// Only one worker per vault scans Markdown. Passing the lock as stdin keeps
@@ -518,7 +518,7 @@ fn cached_prompt_notes(vault: &Vault, input: &HookInput, prompt: &str) -> Option
     clippy::zombie_processes,
     reason = "the detached worker outlives the hook"
 )]
-fn wake_prompt_index(vault: &Vault) -> Option<()> {
+fn wake_prompt_index(vault: &Vault, fingerprint: Option<&str>) -> Option<()> {
     use std::fs::{self, OpenOptions};
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
@@ -541,7 +541,13 @@ fn wake_prompt_index(vault: &Vault) -> Option<()> {
             options.open(dir.join(PENDING_REFRESH)).ok()?;
             match lock.try_lock() {
                 Ok(()) => {}
-                Err(fs::TryLockError::WouldBlock) => return Some(()),
+                Err(fs::TryLockError::WouldBlock) => {
+                    // The existing worker has a different request's fingerprint.
+                    if fingerprint.is_some() {
+                        usage::record_gap(vault);
+                    }
+                    return Some(());
+                }
                 Err(fs::TryLockError::Error(_)) => return None,
             }
         }
@@ -550,7 +556,7 @@ fn wake_prompt_index(vault: &Vault) -> Option<()> {
     Command::new(std::env::current_exe().ok()?)
         .args(["hook", REFRESH_PROMPT_INDEX])
         .env(vault::VAULT_ENV, vault.root())
-        .env(PROMPT_REFRESH_WORKER, "1")
+        .env(PROMPT_REFRESH_WORKER, fingerprint.unwrap_or_default())
         .stdin(Stdio::from(lock))
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -566,17 +572,14 @@ fn run_prompt_refresh() -> Option<()> {
     let vault = Vault::open(&vault::resolve_dir(None).ok()?).ok()?;
     let lock = std::fs::File::from(std::io::stdin().as_fd().try_clone_to_owned().ok()?);
     let pending = vault.lore_dir().join(PENDING_REFRESH);
+    let observed = std::env::var(PROMPT_REFRESH_WORKER).ok()?;
     loop {
         let _ = std::fs::remove_file(&pending);
-        let before = lore_memory::index::Index::try_open(&vault.lore_dir())
-            .ok()
-            .flatten()
-            .and_then(|index| index.fingerprint().ok().flatten());
         let after = vault
             .index()
             .ok()
             .and_then(|index| index.fingerprint().ok().flatten());
-        if before.is_none() || after != before {
+        if after.is_none() || (!observed.is_empty() && after.as_deref() != Some(&observed)) {
             usage::record_gap(&vault);
         }
         lock.unlock().ok()?;
