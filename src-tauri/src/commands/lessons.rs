@@ -31,7 +31,7 @@ pub async fn find_lessons(state: State<'_, AppState>, agent: String) -> Result<S
         // No vault means no ledger: every correction is new, and none is
         // recorded, as the agent cannot file a proposal without one either.
         let vault = open_vault();
-        let _cross_process = vault
+        let cross_process = vault
             .as_ref()
             .map(|v| {
                 try_guard(v)
@@ -40,7 +40,9 @@ pub async fn find_lessons(state: State<'_, AppState>, agent: String) -> Result<S
             })
             .transpose()?;
         let pending = pending(&archive, vault.as_ref(), lore_core::now_ms())?;
-        prepared.run_on(&pending, vault.as_ref(), &run_id)
+        prepared
+            .with_guard(cross_process.as_ref())?
+            .run_on(&pending, vault.as_ref(), &run_id)
     })
     .await
     .map_err(|e| e.to_string())?

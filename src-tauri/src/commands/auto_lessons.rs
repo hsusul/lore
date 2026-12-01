@@ -526,7 +526,7 @@ fn look(app: &AppHandle) -> Result<AutoLessons, String> {
     let state = app.state::<AppState>();
     let archive = state.archive_dir.clone();
     let vault = lessons::open_vault();
-    let _cross_process = vault
+    let cross_process = vault
         .as_ref()
         .map(|v| {
             lessons::try_guard(v)
@@ -542,7 +542,7 @@ fn look(app: &AppHandle) -> Result<AutoLessons, String> {
         |agent, pending| {
             let run_id = lessons::run_id(agent, lore_core::now_ms());
             run_auto(agent, pending, vault.as_ref(), &run_id, |agent, model| {
-                Prepared::locate(agent, &archive, model)
+                Prepared::locate(agent, &archive, model)?.with_guard(cross_process.as_ref())
             })
         },
         |settings, running| {

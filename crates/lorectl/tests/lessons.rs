@@ -173,11 +173,22 @@ fn catch_up_only_launches_after_a_commit_and_single_flights_concurrent_calls() {
     let writer = lore_core::lock::ScanLock::acquire(&f.archive).unwrap();
     assert_eq!(f.run()["status"], "busy");
     assert_eq!(f.calls(), 1);
+    drop(writer);
+    let transcript = f.root().join("claude/projects/-repo/test-session.jsonl");
+    let mut body = fs::read_to_string(&transcript).unwrap();
+    for (i, role, text) in [
+        (3, "assistant", "I will use yarn next time."),
+        (4, "user", "No, use the pnpm workspace lockfile."),
+    ] {
+        body.push_str(&format!("{}\n",json!({"type":role,"uuid":format!("msg-{i}"),"sessionId":"test-session","cwd":"/repo",
+            "timestamp":format!("2026-11-30T10:00:0{i}.000Z"),"message":{"role":role,"content":text}})));
+    }
+    fs::write(&transcript, body).unwrap();
+    f.ok(&["ingest", "--file", transcript.to_str().unwrap(), "--json"]);
     assert!(inbox::proposals(&f.vault).unwrap().0.is_empty());
     assert!(considered::considered(&f.vault).unwrap().is_empty());
     fs::remove_file(f.root().join("hold")).unwrap();
     assert!(ingest.wait().unwrap().success());
-    drop(writer);
     assert_eq!(f.run()["status"], "not_due");
     let log = f.log();
     assert_eq!(log[0]["status"], "finished");
@@ -185,6 +196,12 @@ fn catch_up_only_launches_after_a_commit_and_single_flights_concurrent_calls() {
     assert_eq!(log[0]["candidates"], 1);
     assert_eq!(inbox::proposals(&f.vault).unwrap().0.len(), 1);
     assert_eq!(considered::considered(&f.vault).unwrap().len(), 1);
+    assert_eq!(
+        lore_lessons::pending(&f.archive, Some(&f.vault), lore_core::now_ms())
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[test]
@@ -237,6 +254,7 @@ fn killing_the_runner_cannot_launch_a_second_provider_while_the_first_lives() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(f.log()[0]["status"], "interrupted");
+    assert_eq!(f.log()[0]["possibly_charged"], true);
     assert_eq!(f.calls(), 1);
     assert!(inbox::proposals(&f.vault).unwrap().0.is_empty());
     assert!(considered::considered(&f.vault).unwrap().is_empty());

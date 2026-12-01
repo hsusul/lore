@@ -486,6 +486,7 @@ pub struct Prepared {
     prompt: String,
     last: PathBuf,
     pinned: PathBuf,
+    guard: Option<std::fs::File>,
 }
 
 impl Prepared {
@@ -524,7 +525,18 @@ impl Prepared {
             prompt: agent.prompt(),
             last: scratch.join("find-lessons.last.txt"),
             pinned,
+            guard: None,
         })
+    }
+
+    /// Keep the desktop's cross-process claim alive through the provider,
+    /// even when the application that launched it exits abruptly.
+    pub fn with_guard(mut self, guard: Option<&std::fs::File>) -> Result<Self, String> {
+        self.guard = guard
+            .map(std::fs::File::try_clone)
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        Ok(self)
     }
 
     /// Configure a private run with an explicit vault and this executable as
@@ -622,7 +634,7 @@ impl Prepared {
         run_id: &str,
     ) -> Result<String, String> {
         run_pinned(pending, &self.pinned, vault, run_id, || {
-            run(
+            execute(
                 self.agent,
                 &self.binary,
                 &self.args,
@@ -630,6 +642,8 @@ impl Prepared {
                 &self.home,
                 &self.path,
                 &self.last,
+                LIMIT,
+                self.guard.as_ref(),
             )
         })
     }

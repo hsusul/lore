@@ -98,7 +98,7 @@ fn log(vault: &Vault) -> Result<Value> {
             Ok(json!({
                 "id":r.get::<_,String>(0)?, "agent":r.get::<_,Option<String>>(1)?,
                 "started_ms":r.get::<_,i64>(2)?, "ended_ms":r.get::<_,Option<i64>>(3)?,
-                "status":r.get::<_,String>(4)?, "candidates":r.get::<_,usize>(5)?,
+                "status":r.get::<_,String>(4)?, "possibly_charged":r.get::<_,String>(4)? == "interrupted", "candidates":r.get::<_,usize>(5)?,
                 "cost_usd":r.get::<_,Option<f64>>(6)?
             }))
         })?
