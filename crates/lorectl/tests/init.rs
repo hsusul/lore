@@ -43,19 +43,16 @@ fn person(home: &Path, args: &[&str], answers: &str) -> Output {
 
 /// `lorectl args` with `stdin` as its piped input.
 fn lorectl_in(home: &Path, args: &[&str], stdin: &str) -> Output {
-    let mut child = command(home, args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
+    // Fixture input fits in the POSIX minimum pipe buffer. Fill it before
+    // spawning so a child that refuses piped input can exit immediately.
+    assert!(stdin.len() <= 512);
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    writer.write_all(stdin.as_bytes()).unwrap();
+    drop(writer);
+    command(home, args)
+        .stdin(Stdio::from(reader))
+        .output()
         .unwrap()
-        .write_all(stdin.as_bytes())
-        .unwrap();
-    child.wait_with_output().unwrap()
 }
 
 /// Stdout of a run that exited 0, with the elapsed seconds masked as `N`.
