@@ -113,6 +113,8 @@ fn help_mcp_prints_the_mcp_page() {
             "    read_note ",
             "    mine_candidates ",
             "    propose_memory ",
+            "    remember ",
+            "    forget ",
             "LORE_VAULT_DIR",
             "LORE_AGENT",
             "LORE_ARCHIVE_DIR",
