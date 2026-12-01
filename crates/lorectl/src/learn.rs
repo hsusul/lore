@@ -1,5 +1,6 @@
 //! Read a native transcript in place and file only operations supported by a new owner turn.
 mod apply;
+mod budget;
 pub(crate) mod catch_up;
 mod context;
 mod provider;
@@ -353,8 +354,7 @@ fn process(
                 json!({"owner_turns":input,"existing_notes":existing})
             );
             pauses.check_current(vault)?;
-            seen.charge(vault)?;
-            let ops = provider::ask(&prompt)?;
+            let ops = budget::ask(&mut seen, vault, &prompt)?;
             let verified = verify(ops, &batch, &rows, &existing)?;
             if !verified.is_empty() {
                 ensure_unchanged(&transcript, &snapshot)?;
