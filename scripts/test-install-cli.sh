@@ -25,3 +25,21 @@ test "$("$dest/lorectl")" = new
 test "$("$fixture/old")" = old
 install_cli "$fixture/old"
 test "$("$dest/lorectl")" = old
+
+# An interruption between the two replacements left the new executable in
+# place and agents still using the old standalone launcher.
+dest="$fixture/interrupted"
+mkdir "$dest"
+cp "$fixture/new" "$dest/lore"
+ln -s "$fixture/old" "$dest/lorectl"
+install_cli "$fixture/new"
+test "$(readlink "$dest/lorectl")" = lore
+test "$("$dest/lorectl")" = new
+test "$("$fixture/old")" = old
+
+dest="$fixture/symlink"
+mkdir "$dest"
+ln -s "$fixture/new" "$dest/lore"
+if install_cli "$fixture/new"; then exit 1; fi
+test "$(readlink "$dest/lore")" = "$fixture/new"
+test ! -e "$dest/lorectl"
