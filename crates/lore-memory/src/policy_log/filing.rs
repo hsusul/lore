@@ -450,7 +450,7 @@ fn undo_locked(vault: &Vault, entry: &Value, now: OffsetDateTime) -> Result<Valu
                 message.push_str(&format!("\nLore-Policy-Overlap: {overlap}"));
             }
             review::commit_renamed(vault, &rel, old.as_deref(), &message)?;
-            row["undo_commit"] = vault.git(&["rev-parse", "HEAD"])?.trim().into();
+            row["undo_commit"] = verified_undo_revision(vault, entry, id)?;
         }
         row["current_path"] = rel.into();
     } else {
@@ -458,6 +458,12 @@ fn undo_locked(vault: &Vault, entry: &Value, now: OffsetDateTime) -> Result<Valu
     }
     row["at"] = stamp(now)?.into();
     finish_undo(vault, id, row)
+}
+
+fn verified_undo_revision(vault: &Vault, entry: &Value, id: &str) -> Result<Value> {
+    let committed = super::committed_undo::recovered(vault, entry, id)?
+        .ok_or_else(|| error("cannot verify committed withdrawal"))?;
+    Ok(committed["undo_commit"].clone())
 }
 
 fn finish_undo(vault: &Vault, id: &str, mut row: Value) -> Result<Value> {
