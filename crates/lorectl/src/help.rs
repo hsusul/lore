@@ -23,6 +23,8 @@ pub fn usage_for(topic: Option<Command>) -> String {
         Some(Command::Hook) => HOOK_USAGE.to_string(),
         Some(Command::Install) => "lore install\nConnect detected Claude Code and Codex profiles to Lore hooks and MCP. Changed configuration files are backed up beside the original. Review new Codex hooks with /hooks.\n".into(),
         Some(Command::Learn) => "Usage: lorectl learn TRANSCRIPT [--vault DIR]\nRead a Claude Code or Codex transcript and learn notes for the current repository.\n".to_owned(),
+        Some(Command::Pause) => "Usage: lorectl pause [--vault DIR]\nPause learning for this vault. Recall remains available.\n".into(),
+        Some(Command::Resume) => "Usage: lorectl resume [--vault DIR]\nResume learning. Turns recorded during the pause stay excluded.\n".into(),
         Some(Command::Connect) => CONNECT_USAGE.to_string(),
         Some(Command::Report) => crate::report::USAGE.to_string(),
         _ => usage(),
@@ -210,7 +212,7 @@ Options:
     --review          With `init`: offer each lesson to keep, skip, or edit.
                       Opt in at a terminal with `--review`. `--no-review`
                       turns it off. Refused without a terminal.
-    --vault <DIR>     With `init`, `mem`, `learn`, and `report`: the vault directory.
+    --vault <DIR>     With `init`, `mem`, `learn`, `pause`, `resume`, and `report`: the vault directory.
     -h, --help        Print this help.
     -V, --version     Print the version.
 

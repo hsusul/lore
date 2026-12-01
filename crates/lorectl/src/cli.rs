@@ -31,6 +31,8 @@ pub enum Command {
     Ingest,
     /// Learn from a completed native transcript in the current repository.
     Learn,
+    Pause,
+    Resume,
     /// Summarize archived agent work against the current repository.
     Status,
     /// Show one archived session in detail.
@@ -59,6 +61,8 @@ pub const COMMANDS: &[Command] = &[
     Command::Scan,
     Command::Ingest,
     Command::Learn,
+    Command::Pause,
+    Command::Resume,
     Command::Status,
     Command::Inspect,
     Command::Search,
@@ -81,6 +85,8 @@ impl Command {
             Command::Scan => "scan",
             Command::Ingest => "ingest",
             Command::Learn => "learn",
+            Command::Pause => "pause",
+            Command::Resume => "resume",
             Command::Status => "status",
             Command::Inspect => "inspect",
             Command::Search => "search",
@@ -103,6 +109,8 @@ impl Command {
             Command::Scan => "Ingest new agent sessions into the archive",
             Command::Ingest => "Ingest one transcript (--file) or catch up (--catch-up)",
             Command::Learn => "Learn repository notes from one completed agent transcript",
+            Command::Pause => "Pause learning for this vault while continuing recall",
+            Command::Resume => "Resume learning and skip turns recorded during the pause",
             Command::Status => "Summarize archived work against the current repository",
             Command::Inspect => "Show one archived session in detail",
             Command::Search => "Full-text search across archived sessions",
@@ -126,6 +134,8 @@ impl Command {
             | Command::Scan
             | Command::Ingest
             | Command::Learn
+            | Command::Pause
+            | Command::Resume
             | Command::Search
             | Command::Inspect
             | Command::Status
@@ -156,6 +166,8 @@ impl Command {
             Command::Init
             | Command::Scan
             | Command::Ingest
+            | Command::Pause
+            | Command::Resume
             | Command::Status
             | Command::Report
             | Command::Mcp
@@ -377,11 +389,16 @@ where
                 if vault.is_some()
                     && !matches!(
                         command,
-                        Command::Init | Command::Mem | Command::Learn | Command::Report
+                        Command::Init
+                            | Command::Mem
+                            | Command::Learn
+                            | Command::Pause
+                            | Command::Resume
+                            | Command::Report
                     )
                 {
                     return Err(CliError::Usage(
-                        "--vault works only with `lorectl init`, `lorectl mem`, `lorectl learn`, and \
+                        "--vault works only with `lorectl init`, `lorectl mem`, `lorectl learn`, `lorectl pause`, `lorectl resume`, and \
                          `lorectl report`"
                             .into(),
                     ));
@@ -511,8 +528,9 @@ mod tests {
         assert_eq!(
             implemented,
             [
-                "archive", "init", "scan", "ingest", "learn", "status", "inspect", "search",
-                "hook", "mcp", "skills", "mem", "connect", "install", "report"
+                "archive", "init", "scan", "ingest", "learn", "pause", "resume", "status",
+                "inspect", "search", "hook", "mcp", "skills", "mem", "connect", "install",
+                "report"
             ]
         );
     }
@@ -655,7 +673,7 @@ mod tests {
         assert_eq!(exit::exit_code(&err), USAGE);
         assert_eq!(
             err.to_string(),
-            "--vault works only with `lorectl init`, `lorectl mem`, `lorectl learn`, and `lorectl report`"
+            "--vault works only with `lorectl init`, `lorectl mem`, `lorectl learn`, `lorectl pause`, `lorectl resume`, and `lorectl report`"
         );
     }
 
