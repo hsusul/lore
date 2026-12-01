@@ -68,7 +68,7 @@ pub fn apply_verified(vault: &Vault, db: &Connection) -> Result<usize, ReviewErr
                 // A randomly generated ULID can trigger the entropy scanner.
                 // Compare known note IDs inside SQLite; never return raw text.
                 let mut target = None;
-                let mut check=db.prepare_cached("SELECT EXISTS(SELECT 1 FROM message_part WHERE message_id=?1 AND kind='text' AND trim(text)=?2)").map_err(sql)?;
+                let mut check=db.prepare_cached("SELECT EXISTS(SELECT 1 FROM message_part_full WHERE message_id=?1 AND kind='text' AND trim(text)=?2)").map_err(sql)?;
                 for (_, note) in &notes {
                     let exact = format!(
                         "Stop applying Lore note {} in this repository.",
