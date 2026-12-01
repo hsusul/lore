@@ -99,6 +99,19 @@ impl Index {
     /// Open the index in `lore_dir`. `None` when there is no index, or it was
     /// written by a build with another schema; either way, rebuild it.
     pub fn open(lore_dir: &Path) -> Result<Option<Self>, IndexError> {
+        Self::open_with_timeout(lore_dir, std::time::Duration::from_secs(5))
+    }
+
+    /// Open the index without waiting for SQLite locks, including the schema
+    /// check. Reads and writes on the returned connection also return busy immediately.
+    pub fn try_open(lore_dir: &Path) -> Result<Option<Self>, IndexError> {
+        Self::open_with_timeout(lore_dir, std::time::Duration::ZERO)
+    }
+
+    pub(crate) fn open_with_timeout(
+        lore_dir: &Path,
+        timeout: std::time::Duration,
+    ) -> Result<Option<Self>, IndexError> {
         let path = lore_dir.join(INDEX_FILE);
         if !path.exists() {
             return Ok(None);
@@ -107,7 +120,7 @@ impl Index {
             &path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.busy_timeout(timeout)?;
         let schema = conn
             .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
             .and_then(|version| {
