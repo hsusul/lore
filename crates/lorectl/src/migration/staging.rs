@@ -2,13 +2,49 @@
 use std::{
     error::Error,
     fs::{self, File},
-    io,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const MARKER: &str = ".lore/migrated-v1";
 const FORMAT: &[u8] = b"Lore v1 migration\n";
+
+const ROLLBACK: &[u8] = b"Lore v1 rollback requested\n";
+
+fn entry(path: &Path) -> io::Result<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn standalone(vault: &Path) -> Result<()> {
+    let git = vault.join(".git");
+    if !fs::symlink_metadata(vault)?.is_dir()
+        || !fs::symlink_metadata(&git)?.is_dir()
+        || entry(&git.join("commondir"))?.is_some()
+        || entry(&git.join("worktrees"))?.is_some()
+    {
+        return Err("migration requires a standalone Git vault directory".into());
+    }
+    Ok(())
+}
+
+fn has_intent(path: &Path) -> Result<bool> {
+    match entry(path)? {
+        None => Ok(false),
+        Some(meta)
+            if meta.is_file()
+                && meta.len() == ROLLBACK.len() as u64
+                && fs::read(path)? == ROLLBACK =>
+        {
+            Ok(true)
+        }
+        Some(_) => Err("rollback intent path is already occupied".into()),
+    }
+}
 
 struct Slot {
     root: PathBuf,
@@ -18,11 +54,7 @@ struct Slot {
 
 impl Slot {
     fn open(vault: &Path, create: bool) -> Result<Self> {
-        if !fs::symlink_metadata(vault)?.is_dir()
-            || !fs::symlink_metadata(vault.join(".git"))?.is_dir()
-        {
-            return Err("migration requires a standalone Git vault directory".into());
-        }
+        standalone(vault)?;
         let mut name = vault.file_name().ok_or("missing vault name")?.to_owned();
         name.push(".lore-migration");
         let root = vault.with_file_name(name);
@@ -108,16 +140,20 @@ fn exchange(_: &Path, _: &Path) -> io::Result<()> {
 /// Run the builder on a complete private copy. Exchange directories only after it succeeds.
 pub fn publish(vault: &Path, build: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
     let slot = Slot::open(vault, true)?;
-    if slot.root.join("rollback").try_exists()? {
+    if entry(&slot.root.join("rollback"))?.is_some() {
         return Err("a rollback was requested; the retained v2 vault is preserved".into());
     }
+    let occupied = entry(&slot.alternate)?.is_some();
+    if occupied {
+        standalone(&slot.alternate)?;
+    }
     if migrated(vault)? {
-        if !slot.alternate.is_dir() || migrated(&slot.alternate)? {
+        if !occupied || migrated(&slot.alternate)? {
             return Err("missing original v1 vault".into());
         }
         return Ok(());
     }
-    if slot.alternate.try_exists()? {
+    if occupied {
         if !migrated(&slot.alternate)? {
             return Err("migration destination is already occupied".into());
         }
@@ -138,11 +174,17 @@ pub fn publish(vault: &Path, build: impl FnOnce(&Path) -> Result<()>) -> Result<
 pub fn rollback(vault: &Path) -> Result<PathBuf> {
     let slot = Slot::open(vault, false)?;
     let requested = slot.root.join("rollback");
-    if migrated(vault)? && slot.alternate.is_dir() && !migrated(&slot.alternate)? {
-        File::create(&requested)?;
-        exchange(vault, &slot.alternate)?;
-    } else if !(requested.try_exists()? && migrated(&slot.alternate)? && !migrated(vault)?) {
-        return Err("no published migration to roll back".into());
+    standalone(&slot.alternate)?;
+    let intent = has_intent(&requested)?;
+    match (migrated(vault)?, migrated(&slot.alternate)?) {
+        (true, false) => {
+            if !intent {
+                File::create_new(requested)?.write_all(ROLLBACK)?;
+            }
+            exchange(vault, &slot.alternate)?;
+        }
+        (false, true) if intent => {}
+        _ => return Err("no published migration to roll back".into()),
     }
     Ok(slot.alternate.clone())
 }
