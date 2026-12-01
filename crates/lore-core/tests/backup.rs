@@ -142,6 +142,38 @@ fn backup_includes_uncheckpointed_wal_content() {
 }
 
 #[test]
+fn portable_snapshot_recovers_wal_sessions_and_all_external_blobs_in_a_new_archive() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    let (conn, blobs) = archive(&source);
+    populate(&conn, &blobs);
+    assert!(source.join("lore.db-wal").metadata().unwrap().len() > 0);
+    let refs: Vec<String> = conn
+        .prepare("SELECT storage_relpath FROM blob")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(!refs.is_empty());
+    let expected = counts(&conn);
+    let dest = dir.path().join("restored");
+    lore_core::snapshot::create(&conn, &source, &dest).unwrap();
+    let (copy, files) = archive(&dest);
+    assert_eq!(counts(&copy), expected);
+    for rel in &refs {
+        assert_eq!(files.read(rel).unwrap(), blobs.read(rel).unwrap());
+    }
+    assert!(lore_core::snapshot::create(&conn, &source, &dest).is_err());
+    assert!(lore_core::snapshot::create(&conn, &source, &source.join("nested")).is_err());
+    let bad = dir.path().join("incomplete");
+    blobs.remove(&refs[0]).unwrap();
+    assert!(lore_core::snapshot::create(&conn, &source, &bad).is_err());
+    assert!(!bad.exists());
+}
+
+#[test]
 fn retention_keeps_only_the_newest_backups() {
     let dir = tempfile::tempdir().unwrap();
     let (conn, _blobs) = archive(dir.path());

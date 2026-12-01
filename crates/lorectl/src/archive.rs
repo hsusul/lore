@@ -17,6 +17,7 @@ Archive maintenance (lorectl archive <SUBCOMMAND> [--archive <DIR>]):
     add-root AGENT PATH         Add a custom transcript root
     remove-root AGENT PATH      Remove a custom transcript root
     backup                      Back up the database using the saved retention
+    snapshot NEW_DIR            Copy database and referenced blobs to a new archive
     maintain                    Run a due backup and compact the archive
     forget SESSION_ID           Forget one session (terminal required)
 Database backups require a separate copy of blobs/ for external attachments.
@@ -42,7 +43,9 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
         ("forget", [_]) if !std::io::stdin().is_terminal() => {
             return Err(CliError::NotATerminal("archive forget"));
         }
-        ("add-root" | "remove-root", [_, _]) | ("backup" | "maintain", []) | ("forget", [_]) => {}
+        ("add-root" | "remove-root", [_, _])
+        | ("backup" | "maintain", [])
+        | ("snapshot" | "forget", [_]) => {}
         _ => return Err(CliError::Usage(USAGE.into())),
     }
 
@@ -50,6 +53,11 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
     // or opening a connection that could create or migrate a database.
     drop(storage::open_read_only(&db)?);
     let _writer = ScanLock::acquire(&dir)?;
+    if let ("snapshot", [dest]) = (command, args.as_slice()) {
+        let conn = storage::open_read_only(&db)?;
+        lore_core::snapshot::create(&conn, &dir, std::path::Path::new(dest))?;
+        return Ok(exit::OK);
+    }
     let conn = storage::open(&db)?;
     match (command, args.as_slice()) {
         ("add-root", [agent, path]) => {
