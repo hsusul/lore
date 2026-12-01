@@ -113,7 +113,7 @@ pub(crate) fn recover(vault: &Vault, lock: &WriteLock) -> Result<(), String> {
     Ok(())
 }
 
-fn undo(vault: &Vault, target: Option<&str>) -> Result<Value, String> {
+pub(crate) fn undo(vault: &Vault, target: Option<&str>) -> Result<Value, String> {
     let lock = vault.lock().map_err(|e| e.to_string())?;
     apply::finish_pending(vault, &lock)?;
     let (_, events) = apply::log(vault)?;

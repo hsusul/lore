@@ -61,8 +61,10 @@ MCP server (lorectl mcp [--archive <DIR>]):
     read_note         One note in full
     mine_candidates   Corrections and rules the person gave agents, newest
                       first, with receipts, for the agent to group and propose
-    propose_memory    File a proposal in the vault's inbox, the only tool that
-                      writes; review it with `lorectl mem inbox`
+    propose_memory    File a proposal for review in the vault's inbox
+    remember          File a repository note with an exact quote from the
+                      person's current Claude Code or Codex session
+    forget            Undo a learned change by ID and suppress its receipt
     Environment:
     LORE_VAULT_DIR    Vault directory (absolute); otherwise ~/Lore
     LORE_AGENT        claude-code or codex; names the agent behind a proposal

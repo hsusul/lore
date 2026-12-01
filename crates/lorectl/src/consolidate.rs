@@ -1,6 +1,7 @@
 //! Daily maintenance runs in the detached session-start catch-up worker.
 mod merge;
 mod retire;
+mod rewrite;
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
@@ -23,7 +24,7 @@ pub(crate) fn run_due(vault: &Vault) -> Result<(), String> {
         return Ok(());
     }
     let local = retire::run_due(vault);
-    local.and(run_passes(vault, &[merge::run]))
+    local.and(run_passes(vault, &[merge::run, rewrite::run]))
 }
 
 fn run_passes(vault: &Vault, passes: &[Pass]) -> Result<(), String> {
