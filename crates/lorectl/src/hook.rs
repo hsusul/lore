@@ -192,6 +192,7 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
     let event = invocation.operand.as_deref().unwrap_or_default();
     if event == SESSION_START {
         let input = hook_input();
+        let supplied_cwd = input.cwd.is_some();
         let cwd = input.cwd.or_else(|| std::env::current_dir().ok());
         let cwd = cwd.filter(|cwd| worktree::discover(cwd, WORKTREE_LIMIT).is_ok());
         // Errors are swallowed on purpose: see the module docs.
@@ -212,7 +213,8 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
         }
         let _ = stdout.flush();
         drop(stdout);
-        wake_learner(None, cwd.as_deref(), input.session_id.as_deref());
+        let worker_cwd = cwd.as_deref().filter(|_| supplied_cwd);
+        wake_learner(None, worker_cwd, input.session_id.as_deref());
     } else if event == SESSION_END {
         let json = stdin_json().unwrap_or_default();
         let transcript = json
