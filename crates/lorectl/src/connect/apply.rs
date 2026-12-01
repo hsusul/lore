@@ -67,6 +67,15 @@ fn attempt(exe: &str, invocation: &crate::cli::Invocation) -> Result<bool> {
             }
             archive.as_path()
         }
+        Err(_)
+            if invocation.archive.is_some()
+                || env_dir("LORE_ARCHIVE_DIR").is_some()
+                || fs::symlink_metadata(&archive).is_ok_and(|m| m.is_symlink()) =>
+        {
+            return Err(
+                "Preview only: the configured archive volume is unavailable for backup".into(),
+            );
+        }
         _ => parent,
     };
     let mut staged = NamedTempFile::new_in(parent).map_err(|_| "Cannot stage Codex config")?;
