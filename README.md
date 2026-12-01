@@ -101,6 +101,16 @@ It offers each proposal to accept, reject, or skip, then each lesson it mined it
 
 Without the plugin, or for Codex, run `lorectl connect`. It says whether each agent runs the MCP server and the three hooks, and prints the exact command or config to add for each one missing. A piece an enabled plugin runs reads as `connected (plugin <name>)`, with nothing to add. Codex runs a hook only after you approve it, so a Codex hook that is configured but not yet approved reads as `configured but not approved (Codex skips it)`; approve it by starting `codex` and choosing "Trust all and continue" (or "Review hooks") at the "Hooks need review" prompt, or with `/hooks` in a running session. It reads the agents' config files and writes none. `lorectl help mem` prints the memory commands alone.
 
+### Moving existing agent launchers
+
+Install the standalone binary first. Check that the executable on the agents' `PATH` and the binary you pass below both resolve outside `Lore.app`. Use Python 3.11 or later from the source checkout (release archives place the helper beside the binary) to preview one existing config file at a time.
+
+```sh
+python3 scripts/migrate-bundle-launcher.py ~/.codex/config.toml --binary /absolute/path/to/lorectl
+```
+
+Check Claude Code's `~/.claude.json` and `~/.claude/settings.json` and Codex's `config.toml` and `hooks.json` under its configured home. The helper replaces direct bundle commands in MCP servers and hook entries. Use the same invocation with `--apply --backup-dir /absolute/path/on/your/backup-volume` to apply a preview. It saves the original file with private permissions. Custom shell wrappers require a manual edit. Restart both agents, review changed hooks in Codex, and run `lorectl connect`. Keep the old app until both agents work on the standalone installation.
+
 ### The desktop app
 
 The desktop app is a second front end over the same archive. The release has it as `Lore_<version>_aarch64.dmg`, for Apple Silicon only, and `SHA256SUMS` does not list it. It is not signed: drag Lore to Applications, then right-click it and choose Open the first time, or run `xattr -dr com.apple.quarantine /Applications/Lore.app`. To run it from source you need Node.js 20, the Xcode command-line tools, and the Tauri 2 prerequisites for macOS. Then run `npm run tauri dev`.
