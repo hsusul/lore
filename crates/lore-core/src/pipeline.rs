@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{params, Connection, ErrorCode, OptionalExtension};
 use serde_json::Value;
 
-use crate::adapters::{AdapterRegistry, SessionRef};
+use crate::adapters::{AdapterRegistry, FileRevision, SessionRef};
 use crate::discovery::{discover, owner_of, DiscoveryConfig};
 use crate::ingest::{ingest_file, ChangeClass, IngestFailureKind, IngestOutcome};
 use crate::jobs::{self, FinishOutcome, NewJob, SourceSchedule};
@@ -160,6 +160,7 @@ impl<'a> Pipeline<'a> {
                     &source.path,
                     source.size,
                     source.mtime,
+                    source.revision,
                 )? == SourceSchedule::Enqueued
             {
                 enqueued += 1;
@@ -315,7 +316,14 @@ impl<'a> Pipeline<'a> {
     ) -> jobs::Result<SourceSchedule> {
         let size = metadata.map_or(0, std::fs::Metadata::len);
         let mtime = metadata.and_then(|meta| meta.modified().ok());
-        self.schedule_with_info(conn, agent_id, path, size, mtime)
+        self.schedule_with_info(
+            conn,
+            agent_id,
+            path,
+            size,
+            mtime,
+            metadata.and_then(FileRevision::from_metadata),
+        )
     }
 
     fn schedule_with_info(
@@ -325,6 +333,7 @@ impl<'a> Pipeline<'a> {
         path: &Path,
         size: u64,
         mtime: Option<std::time::SystemTime>,
+        revision: Option<FileRevision>,
     ) -> jobs::Result<SourceSchedule> {
         let id = job_id(agent_id, path);
         // Prefer recent sessions during a large first scan so the archive
@@ -339,7 +348,7 @@ impl<'a> Pipeline<'a> {
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|elapsed| elapsed.as_nanos().to_string())
             .unwrap_or_default();
-        let payload = encode_payload(agent_id, path, size, &mtime_ns);
+        let payload = encode_payload(agent_id, path, size, &mtime_ns, revision);
         jobs::schedule_source(
             conn,
             &NewJob {
@@ -568,16 +577,30 @@ fn job_id(agent_id: &str, path: &Path) -> String {
     crate::hash::det_id("ingest", &[agent_id, &path_str])
 }
 
-fn encode_payload(agent_id: &str, path: &Path, size: u64, mtime_ns: &str) -> String {
+fn encode_payload(
+    agent_id: &str,
+    path: &Path,
+    size: u64,
+    mtime_ns: &str,
+    revision: Option<FileRevision>,
+) -> String {
     use std::fmt::Write as _;
     let path_str = path.to_string_lossy();
     let escaped_path = serde_json::to_string(&path_str).unwrap_or_else(|_| "\"\"".into());
     let mut out = String::with_capacity(64 + agent_id.len() + mtime_ns.len() + escaped_path.len());
     let _ = write!(
         out,
-        "{{\"agent_id\":\"{agent_id}\",\"mtime_ns\":\"{mtime_ns}\",\"parser_version\":\"{}\",\"path\":{escaped_path},\"size\":{size}}}",
+        "{{\"agent_id\":\"{agent_id}\",\"mtime_ns\":\"{mtime_ns}\",\"parser_version\":\"{}\",\"path\":{escaped_path},\"size\":{size}",
         crate::ingest::PARSER_VERSION
     );
+    if let Some(stamp) = revision {
+        let _ = write!(out, ",\"revision\":\"{stamp}\"");
+    }
+    // Old oversized jobs fingerprinted only the first 4 KiB of the indexed records.
+    if size > crate::ingest::MAX_SOURCE_BYTES {
+        out.push_str(",\"bounded_version\":2");
+    }
+    out.push('}');
     out
 }
 
@@ -627,7 +650,7 @@ mod tests {
 
     #[test]
     fn payload_round_trips() {
-        let encoded = encode_payload("codex", Path::new("/x/rollout.jsonl"), 42, "1234");
+        let encoded = encode_payload("codex", Path::new("/x/rollout.jsonl"), 42, "1234", None);
         let (agent, path) = decode_payload(&encoded).unwrap();
         assert_eq!(agent, "codex");
         assert_eq!(path, PathBuf::from("/x/rollout.jsonl"));
@@ -637,7 +660,7 @@ mod tests {
     #[test]
     fn payload_round_trips_non_ascii_and_special_characters() {
         let path = Path::new("/x/プロジェクト/セッション-\"日本語\".jsonl");
-        let encoded = encode_payload("claude-code", path, 1024, "987654321");
+        let encoded = encode_payload("claude-code", path, 1024, "987654321", None);
         let (agent, decoded_path) = decode_payload(&encoded).unwrap();
         assert_eq!(agent, "claude-code");
         assert_eq!(decoded_path, path);

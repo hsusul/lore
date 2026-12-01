@@ -473,7 +473,14 @@ pub fn propose(vault: &Vault, proposal: Proposal) -> Result<Proposal, InboxError
 pub fn append_in(dir: &std::path::Path, proposal: Proposal) -> Result<Proposal, InboxError> {
     let proposal = proposal.redacted()?;
     proposal.validate()?;
-    append_valid(dir, proposal)
+    // A provider may finish successfully after its MCP child has failed.
+    // Leave a per-proposal marker until the append succeeds, even if the
+    // filesystem ran out of space before it wrote any bytes to a valid file.
+    let pending = dir.join(format!(".{}.pending", proposal.id.as_str()));
+    fs::File::create_new(&pending).map_err(io_error("start staged proposal"))?;
+    let proposal = append_valid(dir, proposal)?;
+    fs::remove_file(pending).map_err(io_error("complete staged proposal"))?;
+    Ok(proposal)
 }
 
 fn append_valid(dir: &std::path::Path, proposal: Proposal) -> Result<Proposal, InboxError> {

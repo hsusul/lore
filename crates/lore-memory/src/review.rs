@@ -342,7 +342,19 @@ pub(crate) fn change_contest(
         // is exactly the requested change to the committed file.
         let base = committed_text(vault, &rel)?.ok_or_else(|| ReviewError::Dirty(rel.clone()))?;
         let base = Note::parse(&base).map_err(|_| ReviewError::Dirty(rel.clone()))?;
-        if base.contested_scopes.contains(scope) == suspend
+        // An earlier receipt may replay after the owner edited the body.
+        // When both copies already have the requested state, leave the edit
+        // untouched and continue with later withdrawals.
+        let already_committed = base.contested_scopes.contains(scope) == suspend;
+        if already_committed
+            && current.contested_scopes.contains(scope) == suspend
+            && base.id == current.id
+            && base.scope == current.scope
+            && base.status == current.status
+        {
+            return Ok((rel, Added::Unchanged));
+        }
+        if already_committed
             || apply(
                 base,
                 last_timeline_date(&text, NoteDate::today()),
@@ -586,8 +598,20 @@ fn commit_message(verb: &str, rel: &str, proposal: &Proposal) -> String {
 }
 
 pub(crate) fn commit(vault: &Vault, rel: &str, message: &str) -> Result<(), VaultError> {
+    commit_renamed(vault, rel, None, message)
+}
+
+/// Commit only the changed note and the optional deleted side of its rename.
+pub(crate) fn commit_renamed(
+    vault: &Vault,
+    rel: &str,
+    old: Option<&str>,
+    message: &str,
+) -> Result<(), VaultError> {
     vault.git(&["add", "--", rel])?;
-    vault.git(&["commit", "-q", "-m", message, "--", rel])?;
+    let mut args = vec!["commit", "-q", "-m", message, "--", rel];
+    args.extend(old);
+    vault.git(&args)?;
     Ok(())
 }
 

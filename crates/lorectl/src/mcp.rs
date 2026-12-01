@@ -601,10 +601,9 @@ fn read_session(ctx: &Ctx, arguments: &Value) -> Result<Value, Value> {
     let owner = query::find_session(&conn, session_id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("no session `{session_id}` in the archive"))?;
-    let summary = query::get_session(&conn, &owner.archive_id)
+    let (summary, _) = query::session_summary(&conn, &owner.archive_id)
         .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("no session `{session_id}` in the archive"))?
-        .summary;
+        .ok_or_else(|| format!("no session `{session_id}` in the archive"))?;
     let documents =
         search::session_documents_page(&conn, &owner.archive_id, after_id, READ_PAGE_DOCUMENTS)
             .map_err(|e| e.to_string())?;
@@ -618,13 +617,13 @@ fn read_session(ctx: &Ctx, arguments: &Value) -> Result<Value, Value> {
         if budget == 0 {
             break;
         }
-        let rest: Vec<char> = document.text.chars().skip(skip).collect();
-        let taken = rest.len().min(budget);
-        let text: String = rest[..taken].iter().collect();
+        let mut rest = document.text.chars().skip(skip);
+        let text: String = rest.by_ref().take(budget).collect();
+        let taken = text.chars().count();
         budget -= taken;
         last_id = Some(document.id);
         let mut entry = json!({ "label": document.label, "text": text });
-        if taken < rest.len() {
+        if rest.next().is_some() {
             entry["truncated"] = json!(true);
             cut = Some((document.id, skip + taken));
         }

@@ -146,6 +146,34 @@ fn home_scan_emitted(sink: &RecordingSink) -> bool {
 }
 
 #[test]
+fn legacy_completed_jobs_recheck_only_oversized_sources_once() {
+    let home = fixture_home();
+    let path = home.claude_root.join("encoded-repo/claude.jsonl");
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_len(lore_core::ingest::MAX_SOURCE_BYTES + 1)
+        .unwrap();
+    let registry = AdapterRegistry::v0();
+    let conn = lore_core::storage::open_in_memory().unwrap();
+    let pipeline = Pipeline::new(&conn, &registry, &home.blobs, &home.config, 128);
+    let sink = RecordingSink::default();
+    assert_eq!(pipeline.enqueue_scan(&sink).unwrap(), 2);
+    assert_eq!(pipeline.drain(&sink, 10).unwrap().ingested, 2);
+
+    // Both paths have a completed job with the previous scheduler metadata.
+    conn.execute(
+        "UPDATE job SET payload_json=json_remove(payload_json,'$.bounded_version')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(pipeline.enqueue_scan(&sink).unwrap(), 1);
+    assert_eq!(pipeline.drain(&sink, 10).unwrap().skipped, 1);
+    assert_eq!(pipeline.enqueue_scan(&sink).unwrap(), 0);
+}
+
+#[test]
 fn archive_move_and_repeated_events_do_not_duplicate_sessions() {
     let home = fixture_home();
     let registry = AdapterRegistry::v0();
