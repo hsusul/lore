@@ -55,8 +55,8 @@ sha2 = "0.10"
 # `ingest` flushes a queued transcript path with a plain fsync(2). std's
 # `sync_all` is F_FULLFSYNC on macOS, about 20 ms a call on an external SSD,
 # which a session-end hook cannot afford twice. Already in the graph through
-# lore-core at this version, with the same feature.
-rustix = { version = "1", features = ["fs"] }
+# lore-core at this version. The learner kills timed-out provider process groups.
+rustix = { version = "1", features = ["fs", "process"] }
 
 tempfile = "3"
 
