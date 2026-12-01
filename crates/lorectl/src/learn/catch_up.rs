@@ -46,7 +46,8 @@ pub(crate) fn run(path: &Path) -> Result<(), String> {
     } else {
         crate::sync::at_session_start(&vault);
     }
-    result
+    let consolidation = crate::consolidate::run_due(&vault);
+    result.and(consolidation)
 }
 
 fn scan(vault: &Vault, wrote: &mut bool) -> Result<(), String> {
