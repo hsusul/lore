@@ -907,6 +907,39 @@ fn a_proposal_line_keeps_whether_its_session_was_verified() {
 }
 
 #[test]
+fn update_labels_compare_the_body_that_review_actually_applies() {
+    for edit_body in [false, true] {
+        let (_dir, vault) = new_vault();
+        inbox::propose(&vault, proposal(P1, AgentKind::Codex, "s1", BODY)).unwrap();
+        let target = review::accept(&vault, P1, None).unwrap();
+        let mut update = proposal(P2, AgentKind::Codex, "s2", "Fetch once in any worktree.");
+        update.title = "A different title".into();
+        update.note_type = NoteType::Fact;
+        update.relation = Some(Relation::Updates(target.id));
+        inbox::propose(&vault, update).unwrap();
+        let edits = review::Edits {
+            title: None,
+            body: edit_body.then(|| "Fetch once after reviewing the remote.".into()),
+        };
+        review::accept_edited(&vault, P2, None, &edits).unwrap();
+
+        let cases = lore_memory::shadow::human_cases(&vault, eval::cases(&vault).unwrap()).unwrap();
+        let (case, _) = cases
+            .iter()
+            .find(|(case, _)| case.proposal.id.as_str() == P2)
+            .unwrap();
+        assert_eq!(
+            case.label,
+            if edit_body {
+                eval::Label::Reject
+            } else {
+                eval::Label::Accept
+            }
+        );
+    }
+}
+
+#[test]
 fn an_edited_accept_writes_the_edited_text_and_keeps_the_inbox_line() {
     let (dir, vault) = new_vault();
     inbox::propose(&vault, proposal(P1, AgentKind::ClaudeCode, "s1", BODY)).unwrap();
