@@ -641,3 +641,190 @@ fn empty_env_config_roots_fall_back_to_home_directories() {
         "reported agents missing when installed in home:\n{out}"
     );
 }
+
+fn apply(tmp: &Path) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_lorectl"))
+        .args(["connect", "--apply"])
+        .env("CODEX_HOME", tmp.join("codex"))
+        .env("CLAUDE_CONFIG_DIR", tmp.join("claude"))
+        .env("HOME", tmp.join("home"))
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn apply_adds_only_missing_entries_and_keeps_comments_permissions_and_approvals() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("codex");
+    fs::create_dir(&dir).unwrap();
+    let config = dir.join("config.toml");
+    let before = "# local config\nmodel = 'my-model' # keep this comment\n\n[hooks]\nSessionEnd = [{hooks = [{type = 'command', command = 'other end'}]}] # existing hook\n\n[hooks.state.other]\ntrusted_hash = 'unchanged'\n";
+    fs::write(&config, before).unwrap();
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o640)).unwrap();
+    fs::write(
+        dir.join("hooks.json"),
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"command":"lore hook session-start"}]}]}}"#,
+    )
+    .unwrap();
+
+    let out = apply(tmp.path());
+    assert!(out.status.success(), "{out:?}");
+    let after = fs::read_to_string(&config).unwrap();
+    assert!(after.contains("# local config"));
+    assert!(after.contains("model = 'my-model' # keep this comment"));
+    assert!(after.contains("# existing hook"));
+    let new: serde_json::Value = toml::from_str(&after).unwrap();
+    assert!(new["hooks"]["SessionStart"].is_null());
+    assert_eq!(new["hooks"]["SessionEnd"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        new["hooks"]["SessionEnd"][0]["hooks"][0]["command"],
+        "other end"
+    );
+    assert_eq!(
+        new["hooks"]["state"],
+        serde_json::json!({"other":{"trusted_hash":"unchanged"}})
+    );
+    assert_eq!(
+        new["mcp_servers"]["lore"]["args"],
+        serde_json::json!(["mcp"])
+    );
+    let backup = fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|s| s == "bak"))
+        .unwrap();
+    assert_eq!(fs::read_to_string(&backup).unwrap(), before);
+    assert_eq!(
+        fs::metadata(&backup).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        fs::metadata(&config).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("configured but not approved"));
+    assert!(apply(tmp.path()).status.success());
+    assert_eq!(fs::read_to_string(&config).unwrap(), after);
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 3);
+    assert!(!tmp.path().join("claude").exists());
+}
+
+#[test]
+fn apply_refuses_conflicts_and_preserves_a_symlink_to_the_target() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("codex");
+    fs::create_dir(&dir).unwrap();
+    let config = dir.join("config.toml");
+    for before in [
+        "[broken",
+        "[mcp_servers.lore]\ncommand='other'\n",
+        "[hooks]\nSessionEnd=42\n",
+        "[[hooks.PreToolUse]]\nhooks=[{command='lorectl hook pre-edit'}]\n",
+    ] {
+        fs::write(&config, before).unwrap();
+        assert!(!apply(tmp.path()).status.success());
+        assert_eq!(fs::read_to_string(&config).unwrap(), before);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    }
+    fs::remove_file(&config).unwrap();
+    let target = tmp.path().join("original");
+    fs::write(&target, "# don't replace this link").unwrap();
+    std::os::unix::fs::symlink(&target, &config).unwrap();
+    assert!(apply(tmp.path()).status.success());
+    assert!(config.is_symlink());
+    assert!(fs::read_to_string(target)
+        .unwrap()
+        .contains("# don't replace this link"));
+}
+
+#[test]
+fn apply_creates_new_config_only_in_an_existing_codex_home() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(!apply(tmp.path()).status.success());
+    let dir = tmp.path().join("codex");
+    fs::create_dir(&dir).unwrap();
+    assert!(apply(tmp.path()).status.success());
+    let written: serde_json::Value =
+        toml::from_str(&fs::read_to_string(dir.join("config.toml")).unwrap()).unwrap();
+    assert!(written["hooks"]["state"].is_null());
+    assert_eq!(written["hooks"].as_object().unwrap().len(), 4);
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+}
+
+#[test]
+fn apply_leaves_plugin_provided_entries_to_the_plugin() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("codex");
+    let installed = dir.join("plugins/cache/test/lore/1");
+    fs::create_dir_all(installed.join("hooks")).unwrap();
+    fs::write(
+        dir.join("config.toml"),
+        "[plugins.'lore@test']\nenabled=true\n",
+    )
+    .unwrap();
+    fs::write(
+        installed.join(".mcp.json"),
+        r#"{"mcpServers":{"lore":{"command":"lore","args":["mcp"]}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        installed.join("hooks/hooks.json"),
+        r#"{"hooks":{"SessionEnd":[{"hooks":[{"command":"lorectl hook session-end"}]}]}}"#,
+    )
+    .unwrap();
+    assert!(apply(tmp.path()).status.success());
+    let written: serde_json::Value =
+        toml::from_str(&fs::read_to_string(dir.join("config.toml")).unwrap()).unwrap();
+    assert!(written["mcp_servers"].is_null());
+    assert!(written["hooks"]["SessionEnd"].is_null());
+    assert_eq!(written["hooks"].as_object().unwrap().len(), 3);
+}
+
+#[test]
+fn preview_is_read_only_and_recomputes_from_changes_before_apply() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("codex");
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("config.toml");
+    fs::write(&path, "model='private-fixture-value'\n").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_lorectl"))
+        .args(["connect", "--dry-run"])
+        .env("CODEX_HOME", &dir)
+        .env("HOME", tmp.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let preview = String::from_utf8_lossy(&out.stdout);
+    assert!(preview.contains("hooks.SessionEnd"));
+    assert!(preview.contains(path.to_str().unwrap()));
+    assert!(!preview.contains("private-fixture-value"));
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    fs::write(&path, "# concurrent edit\nmodel='different'\n").unwrap();
+    assert!(apply(tmp.path()).status.success());
+    assert!(fs::read_to_string(path)
+        .unwrap()
+        .contains("model='different'"));
+}
+
+#[test]
+fn a_disabled_lore_hook_or_a_busy_writer_prevents_the_entire_edit() {
+    use rustix::fs::{flock, FlockOperation};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("codex");
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("config.toml");
+    let disabled = format!("[[hooks.SessionEnd]]\nhooks=[{{type='command',command='lorectl hook session-end'}}]\n[hooks.state.'{}:session_end:0:0']\nenabled = false\n", path.display());
+    fs::write(&path, &disabled).unwrap();
+    assert!(!apply(tmp.path()).status.success());
+    assert_eq!(fs::read_to_string(&path).unwrap(), disabled);
+    fs::write(&path, "# unchanged").unwrap();
+    let fd = fs::File::open(&dir).unwrap();
+    flock(&fd, FlockOperation::NonBlockingLockExclusive).unwrap();
+    assert!(!apply(tmp.path()).status.success());
+    assert_eq!(fs::read_to_string(path).unwrap(), "# unchanged");
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+}
