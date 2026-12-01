@@ -281,10 +281,16 @@ fn restore_backup_rejects_a_non_database_file() {
     let bad = dir.path().join("bad.db");
     std::fs::write(&bad, "not a sqlite database").unwrap();
     let dst = dir.path().join("out.db");
+    let db = rusqlite::Connection::open(&dst).unwrap();
+    db.execute_batch("CREATE TABLE marker (id INTEGER); INSERT INTO marker VALUES (42)")
+        .unwrap();
+    drop(db);
+    let original = std::fs::read(&dst).unwrap();
     assert!(
         lore_core::backup::restore_backup(&bad, &dst).is_err(),
         "restoring from a non-database file must fail"
     );
+    assert_eq!(std::fs::read(dst).unwrap(), original);
 }
 
 #[test]
