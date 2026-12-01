@@ -106,7 +106,9 @@ impl Command {
             Command::Mcp => "MCP server on stdin/stdout; run by an agent, not a person",
             Command::Skills => "`ls` every agent skill folder, or `doctor` to report problems",
             Command::Mem => "Memory notes in a git vault; see Memory below",
-            Command::Lessons => "Check whether lessons are due or read the run log",
+            Command::Lessons => {
+                "Configure automatic lessons, check what is due, and read the run log"
+            }
             Command::Connect => "Show whether Claude Code and Codex use Lore, and how to connect",
         }
     }
@@ -267,6 +269,20 @@ where
                 );
             }
             Short('V') | Long("version") => version = true,
+            Long(flag @ ("enable" | "disable" | "agent"))
+                if command == Some(Command::Lessons) && operand.as_deref() == Some("settings") =>
+            {
+                rest.push(format!("--{flag}"));
+                if flag == "agent" {
+                    rest.push(
+                        parser
+                            .value()
+                            .map_err(usage)?
+                            .to_string_lossy()
+                            .into_owned(),
+                    );
+                }
+            }
             Long("json") => json = true,
             Long("patch") => patch = true,
             Long("no-compact") => no_compact = true,

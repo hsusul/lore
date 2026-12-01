@@ -215,12 +215,19 @@ You can edit, rename, or delete notes by hand, in an editor or in Obsidian. Sear
 
 ### Headless lesson runs
 
-After a catch-up ingest commits, Lore checks the vault for corrections that a finished lesson run has yet to read. The first available batch can run immediately. Subsequent successful runs are at least 24 hours apart. Lore uses the signed-in provider selected in the desktop settings, or an available Claude Code or Codex installation. Disabling automatic lessons in those settings also disables the headless check.
+After a catch-up ingest commits, Lore checks the vault for corrections that a finished lesson run has yet to read. The first available batch can run immediately. Subsequent successful runs are at least 24 hours apart. Automatic lesson runs are enabled by default. After initializing the archive, use the standalone CLI to inspect or change the schedule before connecting hooks. Existing desktop choices carry over. Lore tries the preferred signed-in agent first, then checks Claude Code and Codex in that order. Claude Code uses Sonnet for automatic runs and Codex uses its configured default model. A run uses the selected provider account.
 
 ```bash
-lorectl lessons run        # check what is due now
+lorectl lessons settings               # current opt-in and preferred agent
+lorectl lessons agents                 # installed agents, sign-in status and login command
+lorectl lessons settings --disable     # stop new automatic runs for this archive
+lorectl lessons settings --enable --agent codex
+lorectl lessons settings --agent auto  # restore automatic selection
+lorectl lessons run                    # check what is due now
 lorectl lessons log --json # recent attempts, correction counts and reported USD cost
 ```
+
+Changing settings does not launch a run or reset its budget. A run already claimed finishes under its existing settings. Opting out also makes `lessons run` report `disabled`. Each command accepts `--json`.
 
 Desktop automatic checks and headless hooks use the same scheduler, journal, retry budget, and considered ledger. The desktop **Find lessons** button remains an explicit manual review run. It acquires the shared provider lock and uses the chosen agent without consuming the automatic daily budget. Concurrent hooks and vaults share one runner per archive. The run journal, pinned corrections, and private provider scratch live beside the archive. Publication copies the completed batch to a hidden directory on the original vault's filesystem and exposes it with a single rename. Recovery defers if that vault is unavailable. An invocation targeting another vault cannot redirect the batch. Proposals appear together once the agent returns successfully. Failure keeps its corrections eligible for retry after an hour, with at most three failed attempts per 24 hours. The next catch-up recovers interrupted work. A missing provider cost is recorded as `null`. Catch-up also checks the existing backup schedule and archive compaction independently of the lesson schedule.
 
@@ -333,6 +340,8 @@ args = ["mcp"]
 The vault is `~/Lore` by default. For another vault, set `LORE_VAULT_DIR` to an absolute path in the server's environment. For another archive, add `--archive /absolute/dir` to the arguments. Lore names the agent behind a proposal from `LORE_AGENT` in the server's environment, else from the name the client sends. If proposals fail with `agent_unknown`, set `LORE_AGENT=claude-code` or `LORE_AGENT=codex`.
 
 ### Archive maintenance
+
+Run `lorectl archive backup-schedule` to see the saved interval and retention. Set them with `lorectl archive backup-schedule weekly 7`. Use `daily` for daily backups or `off` to disable them. Omitting the count keeps the existing retention.
 
 Run `lorectl help archive` for database backups, scheduled maintenance, custom transcript roots, and single-session removal. For example, `lorectl archive roots codex` lists custom Codex roots. `lorectl archive backup` prints the verified database snapshot path. Preserve the separate `blobs/` directory with the snapshot to recover external attachment bodies. `lorectl archive maintain` runs a due scheduled database backup and compaction. Archive writes require the writer lock. Quit the desktop app if it holds that lock.
 
