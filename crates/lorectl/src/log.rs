@@ -93,8 +93,12 @@ fn usage_summary(path: &Path) -> Result<String, VaultError> {
         if line.trim().is_empty() {
             continue;
         }
-        let invalid = || unreadable(io::Error::new(io::ErrorKind::InvalidData,
-            format!("invalid learner usage at line {}", index + 1)));
+        let invalid = || {
+            unreadable(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("invalid learner usage at line {}", index + 1),
+            ))
+        };
         let row: Value = serde_json::from_str(&line).map_err(|_| invalid())?;
         if row["call"].as_u64().is_none_or(|n| n == 0) || row["provider"].as_str().is_none() {
             return Err(invalid());
@@ -111,10 +115,15 @@ fn usage_summary(path: &Path) -> Result<String, VaultError> {
     }
     let mut text = format!("Recorded learner calls: {calls}\n");
     if priced > 0 {
-        text.push_str(&format!("    Reported cost (USD): {usd:.6}\n    Calls with reported cost: {priced}\n"));
+        text.push_str(&format!(
+            "    Reported cost (USD): {usd:.6}\n    Calls with reported cost: {priced}\n"
+        ));
     }
     if priced < calls {
-        text.push_str(&format!("    Calls with unknown cost: {}\n", calls - priced));
+        text.push_str(&format!(
+            "    Calls with unknown cost: {}\n",
+            calls - priced
+        ));
     }
     Ok(text)
 }
@@ -124,11 +133,6 @@ pub(crate) fn run(invocation: &Invocation) -> Result<u8, CliError> {
     let mut text = display(&dir.join("log.jsonl"), invocation.json)?;
     if !invocation.json {
         text.push_str(&usage_summary(&dir.join("usage.jsonl"))?);
-    }
-    print!("{text}");
-    Ok(exit::OK)
-}
-&usage_summary(&dir.join("usage.jsonl"))?);
     }
     print!("{text}");
     Ok(exit::OK)
