@@ -420,7 +420,7 @@ results=bench/longmemeval/results/2026-12-01-pilot
 scripts/bench-longmemeval score pilot.json "$results" --judgments "$results/judgments.jsonl"
 ```
 
-To collect new responses, pass `pilot.json` to `scripts/bench-longmemeval run` with a fresh output directory, a built Lore binary and your choice of learner and reader. [Adapter invocation](bench/longmemeval/README.md)
+For a comparison run, build Lore at `54eaaac`. Replaying the captured responses on that revision reproduced all 94 learner prompts, both reader inputs and both predictions. Pass `pilot.json` to `scripts/bench-longmemeval run` with a fresh output directory, that binary and your choice of learner and reader. [Adapter invocation](bench/longmemeval/README.md)
 
 ## Development
 

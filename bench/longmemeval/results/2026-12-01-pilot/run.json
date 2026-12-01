@@ -25,5 +25,12 @@
     45,
     49
   ],
-  "method": "One hosted Codex worker per question answered each learner prompt in sequence. Each question used a fresh reader and a separate post-hoc adjudicator. Model revisions and decoding settings were unavailable."
+  "method": "One hosted Codex worker per question answered each learner prompt in sequence. Each question used a fresh reader and a separate post-hoc adjudicator. Model revisions and decoding settings were unavailable.",
+  "reproduction": {
+    "source_commit": "54eaaac859fabcb15257632d9de6270c63942067",
+    "rebuild_binary_sha256": "8225afc1f413d9dc4c44c86a0df308948a431861e19eb16d5acf528ea4e4ab8f",
+    "matched_learner_prompts": 94,
+    "matched_reader_inputs": 2,
+    "matched_predictions": 2
+  }
 }
