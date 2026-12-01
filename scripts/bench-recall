@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""Compare two Lore binaries using the public prompt hook and a frozen synthetic corpus.
+
+    scripts/bench-recall --baseline /path/to/bm25/lorectl --candidate /path/to/trial/lorectl --output /new/run
+
+Use --split dev while tuning. The test split is the original research holdout.
+Give each arm its own binary. An identical-binary pair is a reproducibility control.
+The output includes per-query ranked note IDs, paired gains and losses, chatter
+triggers, extra notes, and end-to-end hook wall times. A fresh process and session
+are used per query; OS filesystems and generated vector caches are not flushed.
+The structural checks probe both scope and session deduplication separately from
+quality. Add --require-improvement to require higher recall@3 and zero chatter.
+"""
+import argparse
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import statistics
+import subprocess
+import sys
+import time
+
+CORPUS = Path(__file__).resolve().parents[1] / "bench/recall/corpus.v1.json"
+
+
+def digest(path):
+    h = hashlib.sha256()
+    with path.open("rb") as stream:
+        for data in iter(lambda: stream.read(1024 * 1024), b""):
+            h.update(data)
+    return h.hexdigest()
+
+
+def note_id(n):
+    return "01JD" + f"{n:022d}"
+
+
+class Arm:
+    def __init__(self, root, binary, notes):
+        self.binary = binary.resolve(strict=True)
+        self.home = root / "home"
+        self.vault = root / "vault"
+        self.repo = root / "repository"
+        self.foreign = root / "other-repository"
+        tmp = root / "tmp"
+        for path in (self.home, self.repo, self.foreign, tmp):
+            path.mkdir(parents=True)
+        self.env = {
+            "HOME": str(self.home), "TMPDIR": str(tmp), "PATH": os.defpath,
+            "XDG_CACHE_HOME": str(root / "cache"), "CODEX_HOME": str(self.home / "codex"),
+            "CLAUDE_CONFIG_DIR": str(self.home / "claude"), "LORE_VAULT_DIR": str(self.vault),
+            "LORE_ARCHIVE_DIR": str(root / "unused-archive"), "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0",
+        }
+        self.names = {}
+        self.scopes = {}
+        self.run([self.binary, "mem", "init"])
+        for repo in (self.repo, self.foreign):
+            self.run(["git", "init", "-q"], repo)
+            self.run(["git", "remote", "add", "origin", f"https://example.invalid/recall/{repo.name}.git"], repo)
+            meta = json.loads(self.run([self.binary, "mem", "recall", "--cwd", repo, "--json"], repo))
+            self.scopes[repo] = meta["repo"]["scope"]
+        if len(set(self.scopes.values())) != 2:
+            raise ValueError("Fixture repositories did not resolve to distinct scopes")
+        for n, row in enumerate(notes, 1):
+            self.seed(self.repo, n, row["id"], row["title"], row["body"])
+        self.reindex()
+
+    def run(self, cmd, cwd=None, stdin=None):
+        result = subprocess.run(cmd, cwd=cwd or self.repo, env=self.env, input=stdin,
+                                text=True, capture_output=True, timeout=60)
+        if result.returncode:
+            raise RuntimeError(f"{cmd}: exit {result.returncode}: {result.stderr}")
+        return result.stdout
+
+    def seed(self, repo, number, name, title, body):
+        scope = self.scopes[repo]
+        directory = self.vault / "repos" / scope.split(":", 1)[1]
+        directory.mkdir(parents=True, exist_ok=True)
+        uid = note_id(number)
+        self.names[uid] = name
+        (directory / f"{name}.md").write_text(
+            f"---\nid: {uid}\ntype: convention\ntitle: {title}\nscope: {scope}\n"
+            f"status: active\ncreated: 2026-04-01\n---\n{body}\n")
+
+    def reindex(self):
+        self.run([self.binary, "mem", "reindex"])
+
+    def prompt(self, repo, session, text):
+        payload = json.dumps({"session_id": session, "cwd": str(repo),
+                              "hook_event_name": "UserPromptSubmit", "prompt": text})
+        start = time.perf_counter_ns()
+        out = self.run([self.binary, "hook", "prompt"], repo, payload)
+        ms = (time.perf_counter_ns() - start) / 1e6
+        ids = []
+        if out.strip():
+            reply = json.loads(out)["hookSpecificOutput"]
+            lines = reply["additionalContext"].splitlines()
+            if (reply["hookEventName"] != "UserPromptSubmit" or len(lines) < 2
+                    or lines[0] != "Lore notes for this request:"):
+                raise ValueError(f"Unrecognized prompt-hook result: {out!r}")
+            for line in lines[1:]:
+                match = re.fullmatch(r"- \[[^]]+\] .+ \(([A-Z0-9]{26})\)", line)
+                if not match or match[1] not in self.names:
+                    raise ValueError(f"Unexpected note in prompt-hook output: {line!r}")
+                ids.append(self.names[match[1]])
+        return {"ids": ids, "ms": ms}
+
+    def probes(self):
+        # Add controls after the scored queries to preserve their indexed population.
+        for i, topic in enumerate(("ownership", "review", "tests", "documentation"), 1):
+            self.seed(self.repo, 100 + i, f"probe{i}", f"Lighthouse deployment checklist {topic}",
+                      f"Check the lighthouse deployment checklist for {topic}.")
+        self.seed(self.foreign, 110, "foreign", "Seabird census annotations",
+                  "For the seabird census, annotate every observed colony.")
+        self.reindex()
+        query = "Check the lighthouse deployment checklist"
+        first = self.prompt(self.repo, "repeat-probe", query)["ids"]
+        second = self.prompt(self.repo, "repeat-probe", query)["ids"]
+        fresh = self.prompt(self.repo, "fresh-probe", query)["ids"]
+        foreign_query = "Check the seabird census annotations"
+        local = self.prompt(self.repo, "scope-probe", foreign_query)["ids"]
+        other = self.prompt(self.foreign, "other-scope-probe", foreign_query)["ids"]
+        checks = {
+            "three_eligible_shown": len(first) == 3 and all(k.startswith("probe") for k in first),
+            "session_exclusion": not set(first).intersection(second),
+            "remaining_match": {f"probe{i}" for i in range(1, 5)} <= set(first + second),
+            "fresh_session": fresh == first,
+            "scope": "foreign" not in local and other == ["foreign"],
+            "cap_and_unique": all(len(v) == len(set(v)) <= 3 for v in (first, second, fresh, local, other)),
+        }
+        return {"first": first, "second": second, "fresh": fresh, "local": local,
+                "foreign": other, "checks": checks}
+
+
+def summarize(rows, arm):
+    hits = []
+    chatter = []
+    other_notes = 0
+    emitted = 0
+    times = []
+    for row in rows:
+        ids = row[arm]["ids"]
+        times.append(row[arm]["ms"])
+        emitted += len(ids)
+        if row["gold"] is None:
+            if ids:
+                chatter.append(row["id"])
+        else:
+            if row["gold"] in ids[:3]:
+                hits.append(row["id"])
+            other_notes += sum(item != row["gold"] for item in ids)
+    positives = sum(row["gold"] is not None for row in rows)
+    return {"hits": hits, "positive_queries": positives, "chatter_triggers": chatter,
+            "chatter_queries": len(rows) - positives, "notes_emitted": emitted,
+            "irrelevant_on_positives": other_notes,
+            "cap_and_unique": all(len(r[arm]["ids"]) == len(set(r[arm]["ids"])) <= 3 for r in rows),
+            "hook_ms": {"samples": len(times), "first": times[0], "p50": statistics.median(times),
+                        "p95": sorted(times)[math.ceil(.95 * len(times)) - 1], "max": max(times),
+                        "under_50": sum(t < 50 for t in times)}}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--baseline", type=Path, required=True)
+    parser.add_argument("--candidate", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--split", choices=("dev", "test", "all"), default="all")
+    parser.add_argument("--require-improvement", action="store_true")
+    args = parser.parse_args()
+    corpus = json.loads(CORPUS.read_text())
+    original = (json.dumps(corpus, indent=2) + "\n").encode()
+    checksum = hashlib.sha256(original).hexdigest()
+    if checksum != "741bf600de936aadb0d9cc71bafeb81336f08333ed745d059f5bd5762aefdc4c":
+        raise ValueError("Corpus differs from the frozen hybrid-selection/v1 research inputs")
+    out = args.output.resolve()
+    out.mkdir(parents=True, exist_ok=False)
+    arms = {k: Arm(out / k, getattr(args, k), corpus["notes"]) for k in ("baseline", "candidate")}
+    rows = []
+    for q in corpus["queries"]:
+        if args.split != "all" and q["split"] != args.split:
+            continue
+        row = dict(q)
+        order = list(arms) if len(rows) % 2 == 0 else list(reversed(arms))
+        for name in order:
+            row[name] = arms[name].prompt(arms[name].repo, f"query-{q['id']}", q["text"])
+        rows.append(row)
+    probes = {k: arm.probes() for k, arm in arms.items()}
+    passed = all(all(result["checks"].values()) for result in probes.values())
+    summary = {}
+    for split in ("dev", "test"):
+        selected = [row for row in rows if row["split"] == split]
+        if not selected:
+            continue
+        result = {k: summarize(selected, k) for k in arms}
+        prev, trial = (set(result[k]["hits"]) for k in arms)
+        result["gains"], result["losses"] = sorted(trial - prev), sorted(prev - trial)
+        for k in arms:
+            metric = result[k]
+            print(f"{split} {k}: recall@3 {len(metric['hits'])}/{metric['positive_queries']}, "
+                  f"chatter {len(metric['chatter_triggers'])}/{metric['chatter_queries']}")
+            passed &= metric["cap_and_unique"]
+        improvements = len(trial) > len(prev) and not result["candidate"]["chatter_triggers"]
+        result["improved_with_zero_chatter"] = improvements
+        if args.require_improvement and (split == "test" or args.split == "dev"):
+            passed &= improvements
+        summary[split] = result
+    report = {"version": corpus["version"], "research_corpus_sha256": checksum,
+              "binaries": {k: {"path": str(a.binary), "sha256": digest(a.binary)} for k, a in arms.items()},
+              "cache_conditions": "Index rebuilt before scoring, first query per arm recorded first; "
+                                  "fresh process and session per query; host filesystem caches uncontrolled.",
+              "summary": summary, "queries": rows, "probes": probes, "passed": passed}
+    (out / "results.json").write_text(json.dumps(report, indent=2) + "\n")
+    print(f"Structural checks: { {k: v['checks'] for k, v in probes.items()} }")
+    print(f"Full paired results: {out / 'results.json'}")
+    return 0 if passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
