@@ -108,6 +108,7 @@ use lore_memory::note::{RelPath, Scope};
 use lore_memory::recall;
 use lore_memory::session_start::{self, line};
 use lore_memory::shown::Shown;
+use lore_memory::usage;
 use lore_memory::vault::{self, Vault};
 
 use crate::cli::Invocation;
@@ -221,35 +222,25 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
             );
         }
     } else if event == PRE_EDIT {
-        if let Some(text) = anchored_notes(&hook_input()) {
-            reply("PreToolUse", &text);
-        }
+        let _ = write_anchored_notes(&hook_input());
     } else if event == PRE_TOOL {
         let json = stdin_json().unwrap_or_default();
         let input = read_input(&json);
-        if let Some(reason) = denial(&json, &input) {
-            let reply = serde_json::json!({ "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": reason } });
-            let _ = writeln!(std::io::stdout().lock(), "{reply}");
-        } else if let Some(text) = anchored_notes(&input) {
-            reply("PreToolUse", &text);
+        if write_denial(&json, &input).is_none() {
+            let _ = write_anchored_notes(&input);
         }
     } else if event == PROMPT {
-        if let Some(text) = prompt_notes(&hook_input()) {
-            reply("UserPromptSubmit", &text);
-        }
+        let _ = write_prompt_notes(&hook_input());
     }
     Ok(exit::OK)
 }
 
 /// Print `text` as the `additionalContext` of a hook reply for `event`.
 /// Plain stdout before a tool call reaches no model; this field does.
-fn reply(event: &str, text: &str) {
+fn reply(event: &str, text: &str) -> bool {
     let reply = serde_json::json!({ "hookSpecificOutput": {
         "hookEventName": event, "additionalContext": text } });
-    let _ = writeln!(std::io::stdout().lock(), "{reply}");
+    writeln!(std::io::stdout().lock(), "{reply}").is_ok()
 }
 
 /// What an agent's hook JSON on stdin says, as far as this hook uses it.
@@ -265,16 +256,21 @@ struct HookInput {
     prompt: Option<String>,
 }
 
-/// The reason the first `enforce` rule in scope that matches the tool call in
-/// `json` gives, or `None` when none does or the vault cannot be read.
-fn denial(json: &serde_json::Value, input: &HookInput) -> Option<String> {
+/// Write the denial for the first matching enforce rule, if there is one.
+fn write_denial(json: &serde_json::Value, input: &HookInput) -> Option<()> {
     let name = json.get("tool_name").and_then(serde_json::Value::as_str)?;
     let tool_input = json.get("tool_input").cloned().unwrap_or_default();
     if ToolCall::from_tool(name, &tool_input).is_empty() {
         return None;
     }
     let vault = Vault::open(&vault::resolve_dir(None).ok()?).ok()?;
-    let rules = Rules::load(&vault).ok()?;
+    let rules = match Rules::load(&vault) {
+        Ok(rules) => rules,
+        Err(_) => {
+            usage::record_gap(&vault);
+            return None;
+        }
+    };
     if rules.rules.is_empty() {
         return None;
     }
@@ -299,6 +295,7 @@ fn denial(json: &serde_json::Value, input: &HookInput) -> Option<String> {
     let repo_rules = (rules.rules.iter())
         .any(|rule| !matches!(rule.scope, Scope::Global) || !rule.contested_scopes.is_empty());
     let in_scope = if repo_rules && worktree::discover(&cwd, WORKTREE_LIMIT).is_err() {
+        usage::record_gap(&vault);
         let global = rules.rules.iter();
         global
             .filter(|rule| matches!(rule.scope, Scope::Global) && rule.contested_scopes.is_empty())
@@ -307,8 +304,18 @@ fn denial(json: &serde_json::Value, input: &HookInput) -> Option<String> {
         rules.in_scope(&cwd)
     };
     let (rule, found) = enforce::first_denial(&in_scope, &call)?;
-    Shown::open(&vault, input.session_id.as_deref()).record([rule.id.as_str()]);
-    Some(enforce::deny_reason(rule, found))
+    let reply = serde_json::json!({ "hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": enforce::deny_reason(rule, found) } });
+    let delivered = writeln!(std::io::stdout().lock(), "{reply}").is_ok();
+    let id = rule.id.as_str();
+    Shown::open(&vault, input.session_id.as_deref()).record_usage(
+        &vault,
+        [id],
+        delivered.then_some(id),
+    );
+    Some(())
 }
 
 /// The hook JSON on stdin. Anything unreadable reads as empty.
@@ -399,28 +406,51 @@ fn memory_notes(
     out: &mut impl Write,
 ) -> Option<()> {
     let vault = Vault::open(&vault::resolve_dir(None).ok()?).ok()?;
-    let found = session_start::session_start(&vault, cwd?).ok()??;
-    let shown = found.notes.iter().take(found.shown);
-    Shown::open(&vault, session_id).record(shown.map(|r| r.note.id.as_str()));
+    let Some(cwd) = cwd else {
+        usage::record_gap(&vault);
+        return None;
+    };
+    let found = match session_start::session_start(&vault, cwd) {
+        Ok(found) => found?,
+        Err(_) => {
+            usage::record_gap(&vault);
+            return None;
+        }
+    };
     out.write_all(found.text.as_bytes()).ok()?;
+    let shown = found.notes.iter().take(found.shown);
+    Shown::open(&vault, session_id).record_usage(&vault, [], shown.map(|r| r.note.id.as_str()));
     crate::log::write_notices(&vault, &found.context, client, session_id, out)
 }
 
-/// The notes that match what the person just sent and the session has not
-/// been shown, or `None` when there are none. See [`PROMPT_NOTE_CAP`].
-fn prompt_notes(input: &HookInput) -> Option<String> {
+/// Deliver fresh notes that match what the person just sent.
+fn write_prompt_notes(input: &HookInput) -> Option<()> {
     let prompt = mine::persons_words(input.prompt.as_deref()?)?;
     let cwd = input.cwd.clone().or_else(|| std::env::current_dir().ok())?;
     let vault = Vault::open(&vault::resolve_dir(None).ok()?).ok()?;
-    let context = worktree::discover(&cwd, WORKTREE_LIMIT).ok()?;
-    let mut shown = Shown::open(&vault, input.session_id.as_deref());
-    let notes = recall::for_prompt(&vault, &prompt, &context, PROMPT_CANDIDATES, |id| {
+    let context = match worktree::discover(&cwd, WORKTREE_LIMIT) {
+        Ok(context) => context,
+        Err(_) => {
+            usage::record_gap(&vault);
+            return None;
+        }
+    };
+    let shown = Shown::open(&vault, input.session_id.as_deref());
+    let found = match recall::for_prompt(&vault, &prompt, &context, PROMPT_CANDIDATES, |id| {
         shown.contains(id)
-    })
-    .ok()?;
+    }) {
+        Ok(found) => found,
+        Err(_) => {
+            usage::record_gap(&vault);
+            return None;
+        }
+    };
+    if found.incomplete {
+        usage::record_gap(&vault);
+    }
     let mut out = String::from("Lore notes for this request:\n");
     let mut ids = Vec::new();
-    for (note, freshness) in notes.iter().take(PROMPT_NOTE_CAP) {
+    for (note, freshness) in found.notes.iter().take(PROMPT_NOTE_CAP) {
         let line = session_start::note_line(note, *freshness);
         if out.len() + line.len() + 1 > PROMPT_CHAR_CAP {
             break;
@@ -429,24 +459,32 @@ fn prompt_notes(input: &HookInput) -> Option<String> {
         out.push('\n');
         ids.push(note.id.as_str());
     }
-    if ids.is_empty() {
-        return None;
-    }
-    shown.record(ids);
-    Some(out)
+    let delivered = !ids.is_empty() && reply("UserPromptSubmit", &out);
+    shown.record_usage(
+        &vault,
+        found.matched.iter().map(String::as_str),
+        ids.into_iter().filter(|_| delivered),
+    );
+    Some(())
 }
 
 /// The notes anchored to the files the hook JSON says a tool will change, a
 /// heading per file, or `None` when there are none. A relative path is
 /// relative to `cwd`. A note anchored to several of the files is listed once.
-fn anchored_notes(input: &HookInput) -> Option<String> {
+fn write_anchored_notes(input: &HookInput) -> Option<()> {
     let cwd = input.cwd.clone().or_else(|| std::env::current_dir().ok())?;
     if input.file_paths.is_empty() {
         return None;
     }
-    let context = worktree::discover(&cwd, WORKTREE_LIMIT).ok()?;
-    let root = context.root()?.to_path_buf();
     let vault = Vault::open(&vault::resolve_dir(None).ok()?).ok()?;
+    let context = match worktree::discover(&cwd, WORKTREE_LIMIT) {
+        Ok(context) => context,
+        Err(_) => {
+            usage::record_gap(&vault);
+            return None;
+        }
+    };
+    let root = context.root()?.to_path_buf();
     // Look no further once the files read so far fill the cap.
     let (mut notes, mut count) = (Vec::new(), 0);
     for file in &input.file_paths {
@@ -457,6 +495,7 @@ fn anchored_notes(input: &HookInput) -> Option<String> {
             continue;
         };
         let Ok(found) = recall::anchored_to(&vault, &cwd, &rel, EDIT_NOTE_CAP) else {
+            usage::record_gap(&vault);
             continue;
         };
         count += found.len();
@@ -489,11 +528,17 @@ fn anchored_notes(input: &HookInput) -> Option<String> {
             out.push_str(&block);
         }
     }
-    if ids.is_empty() {
-        return None;
-    }
-    Shown::open(&vault, input.session_id.as_deref()).record(ids);
-    Some(out)
+    let delivered = !ids.is_empty() && reply("PreToolUse", &out);
+    let matched = notes
+        .iter()
+        .flat_map(|(_, notes)| notes.iter())
+        .map(|r| r.note.id.as_str());
+    Shown::open(&vault, input.session_id.as_deref()).record_usage(
+        &vault,
+        matched,
+        ids.into_iter().filter(|_| delivered),
+    );
+    Some(())
 }
 
 /// `file` relative to `root`, comparing real paths when the two are spelled

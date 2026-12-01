@@ -1,12 +1,13 @@
 //! Machine-local evidence for consolidation. Hook delivery files last seven days.
-//! A detached worker folds them into this database without another hook write.
-//! Direct recalls and MCP reads leave a timestamp per matched note. No queries or sessions
-//! are stored here. Coverage describes observation, not proof of non-use.
+//! The detached worker folds each receipt into the local database.
+//! Direct recalls and MCP reads leave a timestamp per returned note. No query
+//! text or raw session identifiers are stored here.
 
 use crate::note::NoteId;
 use crate::shown;
 use crate::vault::Vault;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -14,6 +15,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const DB: &str = "usage.db";
 const MATCHES: &str = "matched";
+const GAP: &str = "usage-gap";
+
+/// Mark a locally visible interruption without delaying a hook on collection.
+pub fn record_gap(vault: &Vault) {
+    let _ = fs::File::create(vault.lore_dir().join(GAP));
+}
 
 fn seconds(at: SystemTime) -> io::Result<u64> {
     at.duration_since(UNIX_EPOCH)
@@ -27,6 +34,14 @@ pub fn record_matches<'a>(
     vault: &Vault,
     ids: impl IntoIterator<Item = &'a NoteId>,
 ) -> io::Result<()> {
+    let result = write_matches(vault, ids);
+    if result.is_err() {
+        record_gap(vault);
+    }
+    result
+}
+
+fn write_matches<'a>(vault: &Vault, ids: impl IntoIterator<Item = &'a NoteId>) -> io::Result<()> {
     let mut ids = ids.into_iter().peekable();
     if ids.peek().is_none() {
         return Ok(());
@@ -62,23 +77,88 @@ fn entries(
         Err(e) if optional && e.kind() == io::ErrorKind::NotFound => return Ok(()),
         other => other?,
     };
+    let mut first_error = None;
     for entry in entries {
-        let entry = entry?;
-        if !entry.file_type()?.is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "unexpected usage record",
-            ));
+        let result = entry.and_then(|entry| {
+            if !entry.file_type()?.is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "unexpected usage record",
+                ));
+            }
+            visit(&entry)
+        });
+        if let Err(error) = result {
+            first_error.get_or_insert(error);
         }
-        visit(&entry)?;
     }
-    Ok(())
+    first_error.map_or(Ok(()), Err)
 }
 
 /// Collect positive evidence in the detached session-start worker. The source
 /// mtime is a conservative upper bound for every ID in the session file.
 pub fn collect(vault: &Vault, now: SystemTime) -> io::Result<()> {
-    let now = seconds(now)?;
+    fold(vault, seconds(now)?).map(|_| ())
+}
+
+/// A snapshot of the evidence available at a consolidation decision.
+/// A configured remote makes the absence of local use inconclusive.
+pub struct Observation {
+    window: Option<(u64, u64)>,
+    last_use: HashMap<String, u64>,
+}
+
+impl Observation {
+    /// Fold immediately before the decision so pending hook receipts are included.
+    pub fn collect(vault: &Vault, now: SystemTime) -> io::Result<Self> {
+        let now = seconds(now)?;
+        let db = fold(vault, now)?;
+        let window = db
+            .query_row(
+                "SELECT since, through FROM observed_coverage WHERE singleton = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(io::Error::other)?
+            .filter(|(_, through)| *through == now);
+        let mut query = db
+            .prepare("SELECT id, last_seen FROM note_use")
+            .map_err(io::Error::other)?;
+        let last_use = query
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(io::Error::other)?
+            .collect::<Result<HashMap<_, _>, _>>()
+            .map_err(io::Error::other)?;
+        Ok(Self { window, last_use })
+    }
+
+    /// Whether the boundary is covered by this machine's uninterrupted sampled
+    /// interval with no recorded use since then. A hook the host never invokes,
+    /// or a failure that prevents all local writes, cannot leave a local marker.
+    /// The caller must separately establish the note's age.
+    pub fn unused_since(&self, id: &NoteId, boundary: SystemTime) -> bool {
+        seconds(boundary).is_ok_and(|boundary| {
+            self.window.is_some_and(|(since, through)| {
+                since <= boundary
+                    && boundary <= through
+                    && self
+                        .last_use
+                        .get(id.as_str())
+                        .is_none_or(|at| *at < boundary)
+            })
+        })
+    }
+}
+
+fn fold(vault: &Vault, now: u64) -> io::Result<Connection> {
+    let local_only = vault
+        .git(&["config", "--name-only", "--list"])
+        .is_ok_and(|keys| {
+            !keys.lines().any(|key| {
+                key.eq_ignore_ascii_case("lore.syncremote") || key.starts_with("remote.")
+            })
+        });
     let dir = vault.lore_dir();
     let mut db = Connection::open(dir.join(DB)).map_err(io::Error::other)?;
     db.busy_timeout(Duration::ZERO).map_err(io::Error::other)?;
@@ -89,6 +169,16 @@ pub fn collect(vault: &Vault, now: SystemTime) -> io::Result<()> {
         CREATE TABLE IF NOT EXISTS coverage (
             singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
             since INTEGER NOT NULL, through INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS observed_coverage (
+            singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+            since INTEGER NOT NULL, through INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS note_observation (
+            id TEXT PRIMARY KEY, matched INTEGER, shown INTEGER
+        );
+        CREATE TABLE IF NOT EXISTS usage_receipt (
+            name TEXT PRIMARY KEY, modified INTEGER NOT NULL, bytes INTEGER NOT NULL
         );",
     )
     .map_err(io::Error::other)?;
@@ -102,29 +192,74 @@ pub fn collect(vault: &Vault, now: SystemTime) -> io::Result<()> {
          WHERE last_seen < excluded.last_seen",
         )
         .map_err(io::Error::other)?;
-    let mut observe = |id: &str, timestamp: u64| -> io::Result<()> {
+    let mut upsert_match = tx
+        .prepare(
+            "INSERT INTO note_observation (id, matched) VALUES (?1, ?2)
+             ON CONFLICT(id) DO UPDATE SET matched = MAX(COALESCE(matched, 0), excluded.matched)",
+        )
+        .map_err(io::Error::other)?;
+    let mut upsert_shown = tx
+        .prepare(
+            "INSERT INTO note_observation (id, shown) VALUES (?1, ?2)
+             ON CONFLICT(id) DO UPDATE SET shown = MAX(COALESCE(shown, 0), excluded.shown)",
+        )
+        .map_err(io::Error::other)?;
+    let mut observe = |id: &str, timestamp: u64, matched: bool| -> io::Result<()> {
         NoteId::parse(id).map_err(io::Error::other)?;
         upsert
             .execute(params![id, timestamp])
             .map_err(io::Error::other)?;
+        let statement = if matched {
+            &mut upsert_match
+        } else {
+            &mut upsert_shown
+        };
+        statement
+            .execute(params![id, timestamp])
+            .map_err(io::Error::other)?;
         Ok(())
     };
+    let mut complete = true;
+    let mut receipts = HashMap::new();
     let deliveries = entries(&dir.join(shown::DIR), false, |entry| {
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| io::ErrorKind::InvalidData)?;
         let text = fs::read_to_string(entry.path())?;
-        let at = seconds(entry.metadata()?.modified()?)?;
-        for id in text.lines() {
-            observe(id, at)?;
+        let modified = seconds(entry.metadata()?.modified()?)?;
+        receipts.insert(name, (modified, text.len()));
+        if text.is_empty() || !text.ends_with('\n') {
+            complete = false;
+        }
+        for line in text.split_inclusive('\n') {
+            let Some(line) = line.strip_suffix('\n') else {
+                complete = false;
+                continue;
+            };
+            let row = shown::parse_row(line).ok_or(io::ErrorKind::InvalidData)?;
+            let at = row.at.map(seconds).transpose()?;
+            if at.is_none_or(|at| at > now) {
+                complete = false;
+            }
+            let at = at.unwrap_or(modified);
+            for id in row.matched.split_ascii_whitespace() {
+                observe(id, at, true)?;
+            }
+            for id in row.shown.split_ascii_whitespace() {
+                observe(id, at, false)?;
+            }
         }
         Ok(())
     });
     let matches = entries(&dir.join(MATCHES), true, |entry| {
         let name = entry.file_name();
         let id = name.to_str().ok_or(io::ErrorKind::InvalidData)?;
-        observe(id, seconds(entry.metadata()?.modified()?)?)
+        observe(id, seconds(entry.metadata()?.modified()?)?, true)
     });
-    drop(upsert);
+    drop((upsert, upsert_match, upsert_shown));
     if let Err(err) = deliveries.and(matches) {
-        tx.execute("DELETE FROM coverage", [])
+        tx.execute_batch("DELETE FROM coverage; DELETE FROM observed_coverage;")
             .map_err(io::Error::other)?;
         tx.commit().map_err(io::Error::other)?;
         return Err(err);
@@ -137,7 +272,72 @@ pub fn collect(vault: &Vault, now: SystemTime) -> io::Result<()> {
         params![now, shown::MAX_AGE.as_secs()],
     )
     .map_err(io::Error::other)?;
-    tx.commit().map_err(io::Error::other)
+    let max_age = shown::MAX_AGE.as_secs();
+    {
+        let mut previous = tx
+            .prepare("SELECT name, modified, bytes FROM usage_receipt")
+            .map_err(io::Error::other)?;
+        let rows = previous
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, u64>(1)?,
+                    row.get::<_, usize>(2)?,
+                ))
+            })
+            .map_err(io::Error::other)?;
+        for row in rows {
+            let (name, modified, bytes) = row.map_err(io::Error::other)?;
+            if receipts
+                .get(&name)
+                .is_some_and(|(at, size)| *at < modified || *size < bytes)
+                || (!receipts.contains_key(&name) && now.saturating_sub(modified) < max_age)
+            {
+                complete = false;
+            }
+        }
+        tx.execute("DELETE FROM usage_receipt", [])
+            .map_err(io::Error::other)?;
+        let mut insert = tx
+            .prepare("INSERT INTO usage_receipt VALUES (?1, ?2, ?3)")
+            .map_err(io::Error::other)?;
+        for (name, (at, bytes)) in &receipts {
+            insert
+                .execute(params![name, at, bytes])
+                .map_err(io::Error::other)?;
+        }
+    }
+    let gap = match fs::symlink_metadata(dir.join(GAP)) {
+        Ok(meta) if meta.is_file() => seconds(meta.modified()?)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
+        _ => {
+            complete = false;
+            0
+        }
+    };
+    if complete && local_only && gap < now {
+        tx.execute(
+            "INSERT INTO observed_coverage VALUES (1, ?1, ?1)
+             ON CONFLICT(singleton) DO UPDATE SET
+                since = CASE WHEN through > ?1 OR through <= ?1 - ?2 OR through <= ?3
+                             THEN ?1 ELSE since END,
+                through = ?1",
+            params![now, max_age, gap],
+        )
+        .map_err(io::Error::other)?;
+    } else {
+        tx.execute("DELETE FROM observed_coverage", [])
+            .map_err(io::Error::other)?;
+    }
+    tx.commit().map_err(io::Error::other)?;
+    if let Some(clock) = UNIX_EPOCH.checked_add(Duration::from_secs(now)) {
+        for (name, (modified, _)) in receipts {
+            if now.saturating_sub(modified) > max_age {
+                shown::prune(&dir.join(shown::DIR).join(name), clock);
+            }
+        }
+    }
+    Ok(db)
 }
 
 #[cfg(test)]
@@ -164,9 +364,7 @@ mod tests {
 
     fn fixture() -> (TempDir, Vault) {
         let dir = TempDir::new().unwrap();
-        fs::create_dir(dir.path().join(".git")).unwrap();
-        let vault = Vault::open(dir.path()).unwrap();
-        fs::create_dir_all(vault.lore_dir()).unwrap();
+        let vault = Vault::init(dir.path()).unwrap().0;
         (dir, vault)
     }
 
@@ -190,10 +388,10 @@ mod tests {
                     .set_modified(at(day))
                     .unwrap();
             }
-            if day == 8 {
-                fs::remove_file(&session).unwrap();
-            }
             collect(&vault, at(day)).unwrap();
+            if day == 8 {
+                assert!(!session.exists());
+            }
         }
         vault.reindex().unwrap();
         let db = Connection::open(vault.lore_dir().join(DB)).unwrap();
@@ -209,6 +407,98 @@ mod tests {
                 .unwrap();
             assert_eq!(seconds(at(91)).unwrap() - last, age * DAY);
         }
+    }
+
+    #[test]
+    fn age_evidence_requires_complete_local_coverage_and_no_recent_positive() {
+        let dir = TempDir::new().unwrap();
+        let vault = Vault::init(dir.path()).unwrap().0;
+        let receipts = vault.lore_dir().join(shown::DIR);
+        fs::create_dir_all(&receipts).unwrap();
+        let file = receipts.join("receipt");
+        let stamp = |day| at(day).duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        fs::write(&file, format!("v2\t{}\t\t{H}\n", stamp(0))).unwrap();
+        for day in 0..91 {
+            if day == 2 {
+                use std::io::Write as _;
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(&file)
+                    .unwrap()
+                    .write_all(format!("v2\t{}\t{G}\t\n", stamp(day)).as_bytes())
+                    .unwrap();
+            }
+            collect(&vault, at(day)).unwrap();
+        }
+        let g = NoteId::parse(G).unwrap();
+        let h = NoteId::parse(H).unwrap();
+        let evidence = Observation::collect(&vault, at(91)).unwrap();
+        assert!(!evidence.unused_since(&g, at(1)));
+        assert!(evidence.unused_since(&h, at(1)));
+        assert!(!evidence.unused_since(&h, at(0)));
+        let db = Connection::open(vault.lore_dir().join(DB)).unwrap();
+        for (id, expected) in [
+            (G, (Some(seconds(at(2)).unwrap()), None)),
+            (H, (None, Some(seconds(at(0)).unwrap()))),
+        ] {
+            let row = db
+                .query_row(
+                    "SELECT matched, shown FROM note_observation WHERE id=?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(expected, row);
+        }
+        vault
+            .git(&["config", "--local", "lore.syncRemote", "unused"])
+            .unwrap();
+        assert!(!Observation::collect(&vault, at(91))
+            .unwrap()
+            .unused_since(&h, at(1)));
+        vault
+            .git(&["config", "--local", "--unset", "lore.syncRemote"])
+            .unwrap();
+        fs::write(&file, format!("v2\t{}\t", stamp(92))).unwrap();
+        assert!(!Observation::collect(&vault, at(92))
+            .unwrap()
+            .unused_since(&h, at(1)));
+        assert!(Observation::collect(&vault, at(100))
+            .unwrap()
+            .window
+            .is_none());
+    }
+
+    #[test]
+    fn missing_recent_receipt_and_explicit_gap_clear_coverage() {
+        let (_dir, vault) = fixture();
+        let receipts = vault.lore_dir().join(shown::DIR);
+        fs::create_dir(&receipts).unwrap();
+        let file = receipts.join("receipt");
+        let timestamp = at(0).duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        fs::write(&file, format!("v2\t{timestamp}\t{G}\t\n")).unwrap();
+        fs::File::open(&file).unwrap().set_modified(at(0)).unwrap();
+        collect(&vault, at(0)).unwrap();
+        fs::remove_file(&file).unwrap();
+        collect(&vault, at(1)).unwrap();
+        let db = Connection::open(vault.lore_dir().join(DB)).unwrap();
+        let empty = || {
+            db.query_row("SELECT COUNT(*) FROM observed_coverage", [], |r| {
+                r.get::<_, u64>(0)
+            })
+            .unwrap()
+                == 0
+        };
+        assert!(empty());
+        collect(&vault, at(2)).unwrap();
+        assert!(!empty());
+        record_gap(&vault);
+        fs::File::open(vault.lore_dir().join(GAP))
+            .unwrap()
+            .set_modified(at(3))
+            .unwrap();
+        collect(&vault, at(3)).unwrap();
+        assert!(empty());
     }
 
     #[test]

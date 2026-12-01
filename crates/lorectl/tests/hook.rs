@@ -1111,6 +1111,77 @@ fn prompt_skips_a_note_the_session_was_already_shown() {
     }
 }
 
+#[test]
+fn prompt_receipt_keeps_capped_and_already_shown_matches_separate() {
+    use lore_memory::shown::{self, Shown};
+    use lore_memory::usage::Observation;
+    use lore_memory::vault::Vault;
+    use std::time::SystemTime;
+
+    let (home, vault, repo) = memory_home();
+    let notes: Vec<_> = ["atlas", "birch", "cedar", "maple"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| titled(20 + i, &format!("Deploy {name} server"), false))
+        .collect();
+    let notes: Vec<_> = notes.iter().map(String::as_str).collect();
+    add_notes(home.path(), &vault, &repo, &notes);
+    let input = prompt_json(&repo, "s-1", "deploy atlas birch cedar maple server");
+    let out = hook("prompt", &repo, home.path(), &vault, &input);
+    let expected: Vec<_> = (20..24).map(|n| format!("01JD{n:022}")).collect();
+    let opened = Vault::open(&vault).unwrap();
+    let shown = Shown::open(&opened, Some("s-1"));
+    assert_eq!(expected.iter().filter(|id| shown.contains(id)).count(), 3);
+    assert_eq!(code(&out), 0);
+
+    Observation::collect(&opened, SystemTime::now()).unwrap();
+    let published: std::collections::HashSet<_> = shown::records(&opened)
+        .into_iter()
+        .flat_map(|(_, ids)| ids)
+        .collect();
+    assert_eq!(published.len(), 3);
+    let state = rusqlite::Connection::open(vault.join(".lore/usage.db")).unwrap();
+    for id in &expected {
+        let (matched, shown): (Option<u64>, Option<u64>) = state
+            .query_row(
+                "SELECT matched, shown FROM note_observation WHERE id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert!(matched.is_some(), "{id}");
+        assert_eq!(shown.is_some(), published.contains(id), "{id}");
+    }
+    let _ = hook("prompt", &repo, home.path(), &vault, &input);
+    let out = hook("prompt", &repo, home.path(), &vault, &input);
+    assert!(out.stdout.is_empty());
+    let receipt = std::fs::read_to_string(
+        std::fs::read_dir(vault.join(".lore/shown"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path(),
+    )
+    .unwrap();
+    let last = receipt.lines().last().unwrap();
+    let columns: Vec<_> = last.split('\t').collect();
+    assert_eq!(columns[2].split_whitespace().count(), 4);
+    assert!(columns[3].is_empty());
+}
+
+#[test]
+fn unwritable_receipt_marks_gap_without_suppressing_prompt_delivery() {
+    let (home, vault, repo) = memory_home();
+    add_notes(home.path(), &vault, &repo, &[RETRY]);
+    std::fs::write(vault.join(".lore/shown"), "path is not a directory").unwrap();
+    let input = prompt_json(&repo, "s-1", "retry migration");
+    let out = hook("prompt", &repo, home.path(), &vault, &input);
+    assert_eq!(code(&out), 0);
+    assert_eq!(stdout(&out), prompt_reply(RETRY_FOR_PROMPT));
+    assert!(vault.join(".lore/usage-gap").is_file());
+}
+
 /// Codex's PreToolUse hook JSON for an `apply_patch` of `patch`.
 fn patch_json(cwd: &Path, patch: &str) -> String {
     serde_json::json!({
