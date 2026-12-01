@@ -50,6 +50,11 @@ toml = { version = "1", default-features = false, features = ["parse", "serde", 
 # `connect` checks a Codex hook's approval, which Codex keys by a SHA-256 of
 # the hook. Already in the graph at this version; hashing only, no IO.
 sha2 = "0.10"
+# `ingest` flushes a queued transcript path with a plain fsync(2). std's
+# `sync_all` is F_FULLFSYNC on macOS, about 20 ms a call on an external SSD,
+# which a session-end hook cannot afford twice. Already in the graph through
+# lore-core at this version, with the same feature.
+rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
 tempfile = "3"

@@ -4,9 +4,10 @@
 //!
 //! A hook runs inside someone's coding session. If it is slow, the session
 //! stalls; if it fails, the agent may refuse to start. Neither is a price worth
-//! paying for a status line. So this command is **read-only, bounded, and
-//! always succeeds**: every failure path — no archive, not a repository, an
-//! unreadable database, an event it has never heard of — exits 0 in silence.
+//! paying for a status line. So this command is **bounded and always
+//! succeeds**, and it never writes the archive database itself: every failure
+//! path — no archive, not a repository, an unreadable database, an event it has
+//! never heard of — exits 0 in silence.
 //!
 //! That is a deliberate inversion of the rest of the CLI, where a wrong
 //! invocation is a usage error. Here the caller is a machine that cannot act on
@@ -84,10 +85,16 @@
 //! `pre-tool` then checks only global rules, and a `Write` whose file on disk
 //! cannot be read in time counts every line it writes as added.
 //!
-//! It does **not** scan. A scan is unbounded — it can walk hundreds of megabytes
-//! — and taking that time at session start would make Lore the reason a session
-//! is slow to begin. Keeping the archive current is the desktop app's job, or an
-//! explicit `lorectl scan`.
+//! `session-end` runs when a session ends. It queues the hook JSON's
+//! `transcript_path` in the archive and starts `lorectl ingest --catch-up`
+//! detached (`crate::ingest`), then returns. With no transcript path it only
+//! starts the worker. `session-start` starts the same worker after its output,
+//! so a session that ended while the archive was unreachable is picked up.
+//! With no archive database, neither writes anything.
+//!
+//! No hook scans in the foreground. A scan is unbounded — it can walk hundreds
+//! of megabytes — and taking that time inside a hook would make Lore the reason
+//! a session is slow to begin or end.
 
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
@@ -114,6 +121,7 @@ use crate::worktree;
 /// An unknown event is not an error: agents add hook points over time, and a
 /// Lore that refused an unfamiliar one would break sessions on upgrade.
 const SESSION_START: &str = "session-start";
+const SESSION_END: &str = "session-end";
 const PRE_EDIT: &str = "pre-edit";
 const PRE_TOOL: &str = "pre-tool";
 const PROMPT: &str = "prompt";
@@ -166,6 +174,17 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
         if let Some(id) = input.session_id.and_then(|id| archived(invocation, &id)) {
             let _ = writeln!(stdout, "Lore session: {id}");
         }
+        let _ = stdout.flush();
+        drop(stdout);
+        crate::ingest::wake(invocation, None);
+    } else if event == SESSION_END {
+        let json = stdin_json().unwrap_or_default();
+        let transcript = json
+            .get("transcript_path")
+            .and_then(serde_json::Value::as_str)
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from);
+        crate::ingest::wake(invocation, transcript.as_deref());
     } else if event == PRE_EDIT {
         if let Some(text) = anchored_notes(&hook_input()) {
             reply("PreToolUse", &text);

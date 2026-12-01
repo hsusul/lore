@@ -209,6 +209,20 @@ pub fn schedule_source(
     }
 }
 
+/// Return the failed task `id` to `pending` with its attempts cleared, for a
+/// caller that has a fresh reason to try the source again. Returns whether a
+/// failed task was re-armed.
+pub fn retry_failed(conn: &Connection, id: &str) -> Result<bool> {
+    let changed = conn
+        .prepare_cached(
+            "UPDATE job SET state = 'pending', redo = 0, error = NULL, error_kind = NULL,
+                            attempts = 0, updated_at = unixepoch('now')*1000
+             WHERE id = ?1 AND state = 'failed'",
+        )?
+        .execute([id])?;
+    Ok(changed == 1)
+}
+
 /// Complete a claimed task, honoring a `redo` flag set while it ran: if the
 /// source changed mid-run the task returns to `pending` instead of `done`.
 pub fn finish(conn: &Connection, id: &str) -> Result<FinishOutcome> {

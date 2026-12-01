@@ -25,6 +25,8 @@ pub enum Command {
     Init,
     /// Ingest new agent sessions into the archive.
     Scan,
+    /// Ingest one ended session, or catch up after the archive was away.
+    Ingest,
     /// Summarize archived agent work against the current repository.
     Status,
     /// Show one archived session in detail.
@@ -49,6 +51,7 @@ pub enum Command {
 pub const COMMANDS: &[Command] = &[
     Command::Init,
     Command::Scan,
+    Command::Ingest,
     Command::Status,
     Command::Inspect,
     Command::Search,
@@ -67,6 +70,7 @@ impl Command {
         match self {
             Command::Init => "init",
             Command::Scan => "scan",
+            Command::Ingest => "ingest",
             Command::Status => "status",
             Command::Inspect => "inspect",
             Command::Search => "search",
@@ -85,6 +89,7 @@ impl Command {
         match self {
             Command::Init => "First run: make the vault, scan recent sessions, show lessons",
             Command::Scan => "Ingest new agent sessions into the archive",
+            Command::Ingest => "Ingest one transcript (--file) or catch up (--catch-up)",
             Command::Status => "Summarize archived work against the current repository",
             Command::Inspect => "Show one archived session in detail",
             Command::Search => "Full-text search across archived sessions",
@@ -104,6 +109,7 @@ impl Command {
         match self {
             Command::Init
             | Command::Scan
+            | Command::Ingest
             | Command::Search
             | Command::Inspect
             | Command::Status
@@ -131,6 +137,7 @@ impl Command {
             Command::Mem => Some("SUBCOMMAND"),
             Command::Init
             | Command::Scan
+            | Command::Ingest
             | Command::Status
             | Command::Report
             | Command::Mcp
@@ -176,6 +183,10 @@ pub struct Invocation {
     pub since: Option<String>,
     /// `--no-compact`. Only `scan` takes it: skip compacting after the scan.
     pub no_compact: bool,
+    /// `--file <PATH>`. Only `ingest` takes it: the transcript to queue.
+    pub file: Option<PathBuf>,
+    /// `--catch-up`. Only `ingest` takes it: drain the queue and reconcile.
+    pub catch_up: bool,
     /// The command's operand, when it takes one (a search query, a session id).
     pub operand: Option<String>,
     /// Everything after `mem <SUBCOMMAND>` or `init`, parsed by that command.
@@ -212,6 +223,8 @@ where
     let mut patch = false;
     let mut since = None;
     let mut no_compact = false;
+    let mut file = None;
+    let mut catch_up = false;
     let mut help = false;
     let mut version = false;
     let mut command: Option<Command> = None;
@@ -239,6 +252,8 @@ where
             Long("json") => json = true,
             Long("patch") => patch = true,
             Long("no-compact") => no_compact = true,
+            Long("catch-up") => catch_up = true,
+            Long("file") => file = Some(PathBuf::from(parser.value().map_err(usage)?)),
             Long("since") => {
                 since = Some(
                     parser
@@ -330,6 +345,11 @@ where
                             .into(),
                     ));
                 }
+                if (file.is_some() || catch_up) && command != Command::Ingest {
+                    return Err(CliError::Usage(
+                        "--file and --catch-up work only with `lorectl ingest`".into(),
+                    ));
+                }
                 if patch && command != Command::Inspect {
                     return Err(CliError::Usage(
                         "--patch works only with `lorectl inspect`".into(),
@@ -348,6 +368,8 @@ where
         patch,
         since,
         no_compact,
+        file,
+        catch_up,
         operand,
         rest,
         action,
@@ -423,8 +445,8 @@ mod tests {
         assert_eq!(
             implemented,
             [
-                "init", "scan", "status", "inspect", "search", "hook", "mcp", "skills", "mem",
-                "connect", "report"
+                "init", "scan", "ingest", "status", "inspect", "search", "hook", "mcp", "skills",
+                "mem", "connect", "report"
             ]
         );
     }
