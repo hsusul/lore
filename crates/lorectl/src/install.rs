@@ -10,6 +10,9 @@ use tempfile::{Builder, NamedTempFile};
 
 use crate::exit::{self, CliError};
 
+#[path = "install/gemini.rs"]
+mod gemini;
+
 type Host = (&'static str, fn(&str) -> Result<bool, String>);
 
 pub(crate) fn run() -> Result<u8, CliError> {
@@ -19,7 +22,11 @@ pub(crate) fn run() -> Result<u8, CliError> {
         .ok_or_else(|| CliError::Usage("Lore's executable path must be UTF-8".into()))?;
     let vault = resolve_dir(None).map_err(|e| CliError::Usage(e.to_string()))?;
     check_vault(&vault).map_err(CliError::Usage)?;
-    let hosts: &[Host] = &[("Claude Code", claude), ("Codex", codex)];
+    let hosts: &[Host] = &[
+        ("Claude Code", claude),
+        ("Codex", codex),
+        ("Gemini CLI", gemini::install),
+    ];
     let mut failures = Vec::new();
     let mut found = false;
     for (name, install) in hosts {
@@ -74,6 +81,10 @@ fn profile(variable: &str, default: &str, command: &str) -> Result<Option<PathBu
         .or_else(|| super::env_dir("HOME").map(|p| p.join(default)))
         .filter(|p| p.is_absolute())
         .ok_or_else(|| format!("Set HOME or {variable} to an absolute path"))?;
+    detected_profile(dir, command)
+}
+
+fn detected_profile(dir: PathBuf, command: &str) -> Result<Option<PathBuf>, String> {
     if dir.is_dir() {
         return Ok(Some(dir));
     }
