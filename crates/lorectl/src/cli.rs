@@ -193,6 +193,10 @@ pub struct Invocation {
     pub file: Option<PathBuf>,
     /// `--catch-up`. Only `ingest` takes it: drain the queue and reconcile.
     pub catch_up: bool,
+    /// Apply missing Codex config entries, only for `connect`.
+    pub apply: bool,
+    pub dry_run: bool,
+    pub allow_target: Option<PathBuf>,
     /// The command's operand, when it takes one (a search query, a session id).
     pub operand: Option<String>,
     /// Everything after `mem <SUBCOMMAND>` or `init`, parsed by that command.
@@ -231,6 +235,9 @@ where
     let mut no_compact = false;
     let mut file = None;
     let mut catch_up = false;
+    let mut apply = false;
+    let mut dry_run = false;
+    let mut allow_target = None;
     let mut help = false;
     let mut version = false;
     let mut command: Option<Command> = None;
@@ -259,6 +266,11 @@ where
             Long("patch") => patch = true,
             Long("no-compact") => no_compact = true,
             Long("catch-up") => catch_up = true,
+            Long("apply") => apply = true,
+            Long("dry-run") => dry_run = true,
+            Long("allow-target") => {
+                allow_target = Some(PathBuf::from(parser.value().map_err(usage)?))
+            }
             Long("file") => file = Some(PathBuf::from(parser.value().map_err(usage)?)),
             Long("since") => {
                 since = Some(
@@ -363,6 +375,19 @@ where
                         "--file and --catch-up work only with `lorectl ingest`".into(),
                     ));
                 }
+                if dry_run && (command != Command::Connect || apply)
+                    || allow_target.is_some() && !apply
+                {
+                    return Err(CliError::Usage(
+                        "choose either connect --dry-run or connect --apply [--allow-target PATH]"
+                            .into(),
+                    ));
+                }
+                if apply && command != Command::Connect {
+                    return Err(CliError::Usage(
+                        "--apply works only with `lorectl connect`".into(),
+                    ));
+                }
                 if patch && command != Command::Inspect {
                     return Err(CliError::Usage(
                         "--patch works only with `lorectl inspect`".into(),
@@ -383,6 +408,9 @@ where
         no_compact,
         file,
         catch_up,
+        apply,
+        dry_run,
+        allow_target,
         operand,
         rest,
         action,

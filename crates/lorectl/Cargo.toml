@@ -49,6 +49,7 @@ rusqlite = "0.32"
 # A proposal's `proposed_at`, the type `lore-memory` names. Already in the graph.
 time = "0.3"
 # `connect` reads Codex's config.toml. Already in the graph at this version.
+toml_edit = "0.25"
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 # `connect` checks a Codex hook's approval, which Codex keys by a SHA-256 of
 # the hook. Already in the graph at this version; hashing only, no IO.
@@ -59,8 +60,9 @@ sha2 = "0.10"
 # lore-core at this version, with the same feature.
 rustix = { version = "1", features = ["fs"] }
 
-[dev-dependencies]
 tempfile = "3"
+
+[dev-dependencies]
 # A pseudo-terminal for the tests that run `mem accept`, `mem retire`, and
 # `init --review` as a person would.
 rustix = { version = "1", features = ["pty"] }
