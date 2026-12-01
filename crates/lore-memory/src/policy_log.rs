@@ -2,9 +2,9 @@
 //! note index have separate lifetimes and consumers.
 
 use crate::inbox::Proposal;
+use crate::policy_store;
 use crate::review::ReviewError;
 use crate::vault::{Vault, VaultError, WriteLock};
-use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::io;
@@ -14,7 +14,6 @@ mod filing;
 pub use filing::{file, recover, reinstate, suppression, undo};
 
 pub(crate) type Result<T> = std::result::Result<T, ReviewError>;
-const STORE: &str = "policy-history.db";
 
 #[derive(Debug, Clone)]
 pub struct FilingEvidence {
@@ -49,11 +48,9 @@ fn instant(event: &Value, field: &str) -> Result<OffsetDateTime> {
 
 /// Chronological events. A vault that predates policy filing has an empty history.
 pub fn events(vault: &Vault) -> Result<Vec<Value>> {
-    let path = vault.lore_dir().join(STORE);
-    if !path.try_exists().map_err(error)? {
+    let Some(db) = policy_store::database(vault, false)? else {
         return Ok(Vec::new());
-    }
-    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(error)?;
+    };
     let mut statement = db
         .prepare("SELECT body FROM event ORDER BY seq")
         .map_err(error)?;
@@ -65,8 +62,9 @@ pub fn events(vault: &Vault) -> Result<Vec<Value>> {
 }
 
 fn append(vault: &Vault, key: Option<&str>, event: &Value) -> Result<()> {
-    let db = Connection::open(vault.lore_dir().join(STORE)).map_err(error)?;
-    db.execute_batch("PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS event(seq INTEGER PRIMARY KEY, unique_key TEXT UNIQUE, body TEXT NOT NULL);").map_err(error)?;
+    let db =
+        policy_store::database(vault, true)?.ok_or_else(|| error("policy journal unavailable"))?;
+    db.execute_batch(policy_store::SCHEMA).map_err(error)?;
     db.execute(
         "INSERT INTO event(unique_key,body) VALUES (?1,?2) ON CONFLICT(unique_key) DO NOTHING",
         rusqlite::params![key, event.to_string()],
@@ -232,15 +230,17 @@ fn expire_locked(vault: &Vault, now: OffsetDateTime) -> Result<()> {
 /// Show newly filed, active notes once per scope, even outside the normal
 /// session-start ranking. Check the current Markdown just before delivery.
 pub fn learned(vault: &Vault, context: &crate::repo::RepoContext) -> Result<Vec<String>> {
-    if !vault.lore_dir().join(STORE).try_exists().map_err(error)? {
+    if policy_store::database(vault, false)?.is_none() {
         return Ok(Vec::new());
     }
     let scope = context.key().map_or_else(
         || "global".to_string(),
         |key| format!("repo:{}", key.as_str()),
     );
-    let index = vault.index()?;
-    let db = Connection::open(vault.lore_dir().join(STORE)).map_err(error)?;
+    let _lock = vault.lock()?;
+    let index = vault.refresh_locked()?;
+    let db =
+        policy_store::database(vault, true)?.ok_or_else(|| error("policy journal unavailable"))?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS learned(scope TEXT NOT NULL, decision TEXT NOT NULL, PRIMARY KEY(scope,decision));").map_err(error)?;
     let history = events(vault)?;
     let tx = db.unchecked_transaction().map_err(error)?;

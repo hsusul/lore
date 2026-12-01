@@ -2,7 +2,7 @@ use crate::cli::Invocation;
 use crate::exit::{self, CliError};
 use lexopt::prelude::*;
 use lore_memory::{
-    policy_log,
+    policy_log, policy_store,
     repo::RepoContext,
     vault::{self, Vault},
 };
@@ -49,6 +49,20 @@ pub fn run(sub: &str, invocation: &Invocation) -> Result<u8, CliError> {
     let now = OffsetDateTime::now_utc();
     let terminal = std::io::stdin().is_terminal();
     match sub {
+        "policy-store" => {
+            let path = match id {
+                None => policy_store::dir(&vault)?,
+                Some(base) => policy_store::relocate(&vault, std::path::Path::new(&base))?,
+            };
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({"path":path,"configured":policy_store::configured(&vault)?})
+                );
+            } else {
+                println!("{}", path.display());
+            }
+        }
         "log" => {
             let rows = policy_log::history(&vault)?;
             for row in rows {

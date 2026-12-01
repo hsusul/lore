@@ -1045,7 +1045,18 @@ fn policy_undo_preserves_a_renamed_note_and_its_owner_edits() {
         };
         fs::write(dir.path().join(new), edited).unwrap();
         git(dir.path(), &["add", new]);
-        git(dir.path(), &["commit", "-qm", "owner rename and edit"]);
+        git(
+            dir.path(),
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "-qm",
+                "owner rename and edit",
+            ],
+        );
         let row = policy_log::undo(
             &vault,
             None,
@@ -1228,4 +1239,92 @@ fn a_repository_undo_also_suppresses_a_broader_global_paraphrase() {
             .unwrap()
             .is_some()
     );
+}
+
+#[test]
+fn external_policy_store_preserves_history_shadow_and_read_only_recall_offline() {
+    use lore_memory::{policy_log, policy_store, recall, repo::RepoContext, shadow::Shadow};
+    let (_dir, vault) = new_vault();
+    let device = tempfile::tempdir().unwrap();
+    let mount = device.path().join("mounted");
+    fs::create_dir(&mount).unwrap();
+    let offline = device.path().join("offline");
+    let p = proposal(P1, AgentKind::Codex, "one", BODY);
+    let now = p.proposed_at;
+    inbox::propose(&vault, p).unwrap();
+    policy_log::file(&vault, P1, now, |_| Ok(policy_evidence("message-1"))).unwrap();
+    policy_log::learned(&vault, &RepoContext::NoRepo).unwrap();
+    let mut next = proposal(P2, AgentKind::Codex, "two", "A second note.\n");
+    next.title = "Another note".into();
+    inbox::propose(&vault, next).unwrap();
+    let old_db = vault.lore_dir().join("policy-history.db");
+    let old_bytes = fs::read(&old_db).unwrap();
+    let history = policy_log::events(&vault).unwrap();
+    let sample = br#"{"a":{"proposal_id":"p"}}"#;
+    let shadow = "own-words-shadow-v1.json";
+    fs::write(vault.lore_dir().join(shadow), sample).unwrap();
+    assert!(!policy_store::configured(&vault).unwrap());
+    let target = policy_store::relocate(&vault, &mount).unwrap();
+    assert!(policy_store::configured(&vault).unwrap());
+    assert_eq!(policy_store::relocate(&vault, &mount).unwrap(), target);
+    assert_eq!(fs::read(target.join(shadow)).unwrap(), sample);
+    assert_eq!(fs::read(vault.lore_dir().join(shadow)).unwrap(), sample);
+    assert_eq!(policy_log::events(&vault).unwrap(), history);
+    assert!(policy_log::learned(&vault, &RepoContext::NoRepo)
+        .unwrap()
+        .is_empty());
+
+    let (_dir2, other) = new_vault();
+    let second = policy_store::relocate(&other, &mount).unwrap();
+    assert_ne!(target, second);
+    assert!(policy_log::events(&other).unwrap().is_empty());
+    assert!(!other.lore_dir().join("policy-history.db").exists());
+    fs::rename(&mount, &offline).unwrap();
+    assert!(policy_store::configured(&vault).is_err());
+    assert!(policy_store::dir(&vault).is_err());
+    assert!(Shadow::read(&vault).is_err());
+    assert!(policy_log::events(&vault).is_err());
+    assert!(policy_log::file(&vault, P2, now, |_| panic!(
+        "unavailable state cannot authorize filing"
+    ))
+    .is_err());
+    assert!(policy_log::record(
+        &other,
+        "shadow",
+        "global",
+        None,
+        &policy_evidence("receipt-b"),
+        now
+    )
+    .is_err());
+    assert!(policy_store::relocate(&vault, &mount).is_err());
+    assert!(!mount.exists());
+    assert!(!other.lore_dir().join("policy-history.db").exists());
+    assert_eq!(fs::read(&old_db).unwrap(), old_bytes);
+    assert_eq!(
+        recall::recall(&vault, "", device.path(), 10).unwrap().notes[0]
+            .note
+            .id
+            .as_str(),
+        P1
+    );
+
+    fs::rename(&offline, &mount).unwrap();
+    assert_eq!(policy_log::events(&vault).unwrap(), history);
+    policy_log::file(&vault, P2, now, |_| Ok(policy_evidence("message-2"))).unwrap();
+    policy_log::undo(&vault, Some(P2), "global", false, now).unwrap();
+    assert_eq!(fs::read(&old_db).unwrap(), old_bytes);
+    let third = device.path().join("new-base");
+    fs::create_dir(&third).unwrap();
+    let moved_history = policy_log::events(&vault).unwrap();
+    let moved = policy_store::relocate(&vault, &third).unwrap();
+    assert_eq!(policy_log::events(&vault).unwrap(), moved_history);
+    assert_eq!(
+        fs::read(moved.join("vault-id")).unwrap(),
+        fs::read(target.join("vault-id")).unwrap()
+    );
+    assert_eq!(fs::read(moved.join(shadow)).unwrap(), sample);
+    fs::write(moved.join("vault-id"), "wrong-device").unwrap();
+    assert!(policy_log::events(&vault).is_err());
+    assert!(policy_log::events(&other).unwrap().is_empty());
 }
