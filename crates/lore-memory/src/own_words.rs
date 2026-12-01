@@ -11,7 +11,7 @@ use crate::mine::{Candidate, Limits, Signal};
 use crate::note::{Note, Scope, Status};
 use crate::repo::repo_key;
 
-pub const VERSION: &str = "own-words/1";
+pub const VERSION: &str = "own-words/2";
 
 #[derive(Debug)]
 pub struct Prediction {
@@ -152,6 +152,13 @@ fn subsequent(
 /// narrative proposals can still be reviewed by a person. Evaluation of a
 /// historical case supplies its proposal-time archive cutoff and vault notes.
 pub fn predict(db: Option<&Connection>, p: &Proposal, until: i64, notes: &[Note]) -> Prediction {
+    if notes.iter().any(|n| {
+        n.contested_scopes
+            .iter()
+            .any(|s| s == &Scope::Global || p.scope == Scope::Global || s == &p.scope)
+    }) {
+        return Prediction::hold("unresolved contest in scope; review possible refiling");
+    }
     let mut result = Prediction::hold("no exact whole-turn receipt for the proposed rule");
     if !matches!(
         p.note_type,
@@ -185,6 +192,7 @@ pub fn predict(db: Option<&Connection>, p: &Proposal, until: i64, notes: &[Note]
         "send secrets",
         "credentials",
         "api key",
+        "«redacted:",
         "[redacted",
         "<redacted",
     ]

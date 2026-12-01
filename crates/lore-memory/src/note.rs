@@ -123,6 +123,8 @@ pub struct Note {
     /// The repository's display name, written `repo:`. Names the folder.
     pub repo: Option<RepoName>,
     pub status: Status,
+    /// Scopes where this note is suspended pending explicit owner resolution.
+    pub contested_scopes: Vec<Scope>,
     pub anchors: Vec<Anchor>,
     pub relations: Vec<Relation>,
     pub sources: Vec<SourceRef>,
@@ -171,6 +173,7 @@ enum Key {
     Scope,
     Repo,
     Status,
+    ContestedScopes,
     Anchors,
     Relations,
     Sources,
@@ -695,13 +698,14 @@ impl fmt::Display for NoteDate {
 }
 
 impl Key {
-    const ALL: [Key; 12] = [
+    const ALL: [Key; 13] = [
         Key::Id,
         Key::Type,
         Key::Title,
         Key::Scope,
         Key::Repo,
         Key::Status,
+        Key::ContestedScopes,
         Key::Anchors,
         Key::Relations,
         Key::Sources,
@@ -718,6 +722,7 @@ impl Key {
             Key::Scope => "scope",
             Key::Repo => "repo",
             Key::Status => "status",
+            Key::ContestedScopes => "contested_scopes",
             Key::Anchors => "anchors",
             Key::Relations => "relations",
             Key::Sources => "sources",
@@ -788,6 +793,15 @@ struct Fill {
 }
 
 impl Note {
+    /// A global contest suspends this note everywhere. A repository contest
+    /// on a global note leaves the note available in other repositories.
+    pub fn contested_in(&self, repo: Option<&RepoKey>) -> bool {
+        self.contested_scopes.iter().any(|s| match s {
+            Scope::Global => true,
+            Scope::Repo(key) => Some(key) == repo,
+        })
+    }
+
     /// Parse a note file. Every required key must be present.
     pub fn parse(text: &str) -> Result<Note, NoteError> {
         parse_note(text, None).map(|draft| draft.note)
@@ -875,6 +889,7 @@ impl Note {
     fn has_value(&self, key: Key) -> bool {
         match key {
             Key::Anchors => !self.anchors.is_empty(),
+            Key::ContestedScopes => !self.contested_scopes.is_empty(),
             Key::Relations => !self.relations.is_empty(),
             Key::Sources => !self.sources.is_empty(),
             Key::Enforce => !self.enforce.is_empty() || !self.enforce_errors.is_empty(),
@@ -909,8 +924,13 @@ impl Note {
                     line(out, &date.to_string());
                 }
             }
-            Key::Anchors | Key::Relations | Key::Sources | Key::Enforce => {
+            Key::Anchors | Key::Relations | Key::Sources | Key::Enforce | Key::ContestedScopes => {
                 let items: Vec<String> = match key {
+                    Key::ContestedScopes => self
+                        .contested_scopes
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect(),
                     Key::Anchors => self.anchors.iter().map(render_anchor).collect(),
                     Key::Enforce => {
                         let mut items: Vec<String> =
@@ -1213,6 +1233,7 @@ struct Fields {
     title: Option<String>,
     scope: Option<Scope>,
     status: Option<Status>,
+    contested_scopes: Vec<Scope>,
     repo: Option<RepoName>,
     anchors: Vec<Anchor>,
     relations: Vec<Relation>,
@@ -1379,6 +1400,17 @@ fn read_block(key: Key, block: &Block<'_>, fields: &mut Fields) -> Result<(), No
                     .push(Relation::parse(kind, id).map_err(|e| field_error(&field, e))?);
             }
         }
+        Key::ContestedScopes => {
+            for item in list_field(key, block)? {
+                if !item.more.is_empty() {
+                    return Err(field_error(key.name(), "expected a scope"));
+                }
+                let scope = typed(key, item.head, Scope::parse)?;
+                if !fields.contested_scopes.contains(&scope) {
+                    fields.contested_scopes.push(scope);
+                }
+            }
+        }
         Key::Sources => {
             for (index, item) in list_field(key, block)?.iter().enumerate() {
                 let field = format!("sources[{index}]");
@@ -1471,6 +1503,7 @@ fn parse_note(text: &str, fill: Option<Fill>) -> Result<Draft, NoteError> {
         scope: fields.scope.ok_or(NoteError::Missing("scope"))?,
         repo: fields.repo,
         status: fields.status.ok_or(NoteError::Missing("status"))?,
+        contested_scopes: fields.contested_scopes,
         anchors: fields.anchors,
         relations: fields.relations,
         sources: fields.sources,

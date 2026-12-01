@@ -26,7 +26,16 @@ pub(crate) fn receipt_text(p: &Proposal) -> String {
 }
 
 /// The subcommands this module owns.
-pub const SUBCOMMANDS: [&str; 5] = ["propose", "inbox", "accept", "reject", "retire"];
+pub const SUBCOMMANDS: [&str; 8] = [
+    "propose",
+    "inbox",
+    "accept",
+    "reject",
+    "retire",
+    "contest",
+    "resolve-contest",
+    "contest-sync",
+];
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Args {
@@ -68,6 +77,7 @@ fn parse(sub: &str, rest: &[String]) -> Result<Args, CliError> {
         ],
         "inbox" => &["json"],
         "accept" => &["as"],
+        "contest" | "resolve-contest" => &["reason", "scope"],
         "reject" | "retire" => &["reason"],
         _ => &[],
     };
@@ -100,7 +110,11 @@ fn parse(sub: &str, rest: &[String]) -> Result<Args, CliError> {
                 }
             }
             Value(text)
-                if args.operand.is_none() && matches!(sub, "accept" | "reject" | "retire") =>
+                if args.operand.is_none()
+                    && matches!(
+                        sub,
+                        "accept" | "reject" | "retire" | "contest" | "resolve-contest"
+                    ) =>
             {
                 args.operand = Some(text.to_string_lossy().into_owned());
             }
@@ -112,13 +126,16 @@ fn parse(sub: &str, rest: &[String]) -> Result<Args, CliError> {
     }
     let what = match sub {
         "accept" | "reject" => Some("PROPOSAL"),
-        "retire" => Some("NOTE"),
+        "retire" | "contest" | "resolve-contest" => Some("NOTE"),
         _ => None,
     };
     if let (Some(what), None) = (what, &args.operand) {
         return Err(usage(format!("`lorectl mem {sub}` needs a {what}")));
     }
-    if matches!(sub, "reject" | "retire") && args.reason.is_none() {
+    if matches!(sub, "contest" | "resolve-contest") && args.scope.is_none() {
+        return Err(usage("give --scope global or repo:<key>"));
+    }
+    if matches!(sub, "reject" | "retire" | "contest" | "resolve-contest") && args.reason.is_none() {
         return Err(usage(format!("`lorectl mem {sub}` needs --reason")));
     }
     if sub == "propose" {
@@ -211,6 +228,8 @@ pub fn run(
     let person_only = match sub {
         "accept" => Some("mem accept"),
         "retire" => Some("mem retire"),
+        "contest" => Some("mem contest"),
+        "resolve-contest" => Some("mem resolve-contest"),
         _ => None,
     };
     if let Some(command) = person_only {
@@ -228,6 +247,14 @@ pub fn run(
     let vault = Vault::open(&vault::resolve_dir(args.vault.as_deref())?)?;
     let mut out = std::io::stdout().lock();
     match sub {
+        "contest-sync" => {
+            let archive = lore_core::paths::archive_dir(args.archive.as_deref())?;
+            let db = lore_core::storage::open_read_only(
+                &archive.join(lore_core::paths::ARCHIVE_DB_FILENAME),
+            )?;
+            let changes = lore_memory::contest::apply_verified(&vault, &db)?;
+            let _ = writeln!(out, "{changes} newly contested");
+        }
         "propose" => {
             let mut body = String::new();
             std::io::stdin()
@@ -316,6 +343,26 @@ pub fn run(
             let fresh = review::reject(&vault, &id, &args.reason.unwrap_or_default())?;
             let verb = if fresh { "rejected" } else { "unchanged" };
             let _ = writeln!(out, "{verb} {id}");
+        }
+        "contest" | "resolve-contest" => {
+            let scope =
+                Scope::parse(args.scope.as_deref().unwrap_or("")).map_err(|e| field("scope", e))?;
+            let (rel, outcome) = review::set_contest(
+                &vault,
+                &args.operand.unwrap_or_default(),
+                &scope,
+                &args.reason.unwrap_or_default(),
+                sub == "contest",
+            )?;
+            let _ = writeln!(
+                out,
+                "{} {rel} {scope}",
+                if outcome == Added::Unchanged {
+                    "unchanged"
+                } else {
+                    sub
+                }
+            );
         }
         _ => {
             let key = args.operand.unwrap_or_default();

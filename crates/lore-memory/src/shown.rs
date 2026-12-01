@@ -34,6 +34,17 @@ pub struct Shown {
 }
 
 impl Shown {
+    /// Every ID in this record was already present by this time. A later
+    /// append makes this conservative check inconclusive for earlier turns.
+    pub fn contained_by(&self, id: &str, cutoff: SystemTime) -> bool {
+        self.ids.contains(id)
+            && self
+                .path
+                .as_ref()
+                .and_then(|path| fs::metadata(path).ok()?.modified().ok())
+                .is_some_and(|at| at <= cutoff)
+    }
+
     /// The record for `session_id` in `vault`. No session id gives an empty
     /// record that [`Shown::record`] never writes.
     #[must_use]

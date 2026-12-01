@@ -241,16 +241,18 @@ fn denial(json: &serde_json::Value, input: &HookInput) -> Option<String> {
                 .flatten()
         });
     let call = ToolCall::from_tool_over(name, &tool_input, existing.as_deref());
-    let repo_rules = (rules.rules.iter()).any(|rule| !matches!(rule.scope, Scope::Global));
+    let repo_rules = (rules.rules.iter())
+        .any(|rule| !matches!(rule.scope, Scope::Global) || !rule.contested_scopes.is_empty());
     let in_scope = if repo_rules && worktree::discover(&cwd, WORKTREE_LIMIT).is_err() {
         let global = rules.rules.iter();
         global
-            .filter(|rule| matches!(rule.scope, Scope::Global))
+            .filter(|rule| matches!(rule.scope, Scope::Global) && rule.contested_scopes.is_empty())
             .collect()
     } else {
         rules.in_scope(&cwd)
     };
     let (rule, found) = enforce::first_denial(&in_scope, &call)?;
+    Shown::open(&vault, input.session_id.as_deref()).record([rule.id.as_str()]);
     Some(enforce::deny_reason(rule, found))
 }
 

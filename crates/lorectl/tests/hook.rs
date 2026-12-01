@@ -1597,3 +1597,23 @@ fn hooks_go_on_without_a_working_tree_that_does_not_answer() {
         }
     }
 }
+
+#[test]
+fn contested_lesson_is_absent_from_session_prompt_and_deny_outputs() {
+    let (home, vault, repo) = memory_home();
+    let note = NO_ATTRIBUTION.replace("enforce:\n", "contested_scopes:\n  - global\nenforce:\n");
+    add_notes(home.path(), &vault, &repo, &[&note]);
+    let prompt = serde_json::json!({"cwd":repo,"session_id":"fixture","prompt":"co-author line"})
+        .to_string();
+    for event in ["session-start", "prompt"] {
+        let reply = hook(event, &repo, home.path(), &vault, &prompt);
+        assert_eq!(code(&reply), 0);
+        assert!(!stdout(&reply).contains("Never add an AI co-author"));
+    }
+    let tool = tool_json(
+        &repo,
+        "Bash",
+        serde_json::json!({"command":"git commit -m 'Co-Authored-By: Claude'"}),
+    );
+    assert!(deny_reason(&hook("pre-tool", &repo, home.path(), &vault, &tool)).is_none());
+}
