@@ -89,6 +89,8 @@ pub struct BackupInfo {
 pub enum BackupError {
     #[error("sqlite error during backup")]
     Sqlite(#[from] rusqlite::Error),
+    #[error("snapshot destination already exists. Choose a new directory.")]
+    DestinationExists,
     #[error("io error while creating or pruning backup")]
     Io,
     /// Too little free space beside the backups for the temporary

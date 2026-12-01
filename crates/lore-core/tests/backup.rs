@@ -165,12 +165,30 @@ fn portable_snapshot_recovers_wal_sessions_and_all_external_blobs_in_a_new_archi
     for rel in &refs {
         assert_eq!(files.read(rel).unwrap(), blobs.read(rel).unwrap());
     }
-    assert!(lore_core::snapshot::create(&conn, &source, &dest).is_err());
+    assert!(matches!(
+        lore_core::snapshot::create(&conn, &source, &dest),
+        Err(lore_core::backup::BackupError::DestinationExists)
+    ));
     assert!(lore_core::snapshot::create(&conn, &source, &source.join("nested")).is_err());
     let bad = dir.path().join("incomplete");
     blobs.remove(&refs[0]).unwrap();
     assert!(lore_core::snapshot::create(&conn, &source, &bad).is_err());
     assert!(!bad.exists());
+    // Refuse a claimed destination without trying to copy the now-missing blob.
+    assert!(matches!(
+        lore_core::snapshot::create(&conn, &source, &dest),
+        Err(lore_core::backup::BackupError::DestinationExists)
+    ));
+    #[cfg(unix)]
+    {
+        let link = dir.path().join("reserved");
+        std::os::unix::fs::symlink(&bad, &link).unwrap();
+        assert!(matches!(
+            lore_core::snapshot::create(&conn, &source, &link),
+            Err(lore_core::backup::BackupError::DestinationExists)
+        ));
+        assert_eq!(std::fs::read_link(link).unwrap(), bad);
+    }
 }
 
 #[test]
