@@ -1,4 +1,4 @@
-"""Exercise ranking, scope, showing history, stale assets and fallback without a model download.
+"""Exercise experimental recall and the shipping prompt hook under the same network trace.
 
 Build with --features recall-experiment; pass the path to lorectl. TemporaryDirectory
 uses TMPDIR. The caller can run this script under OS network denial and syscall tracing.
@@ -15,6 +15,7 @@ import tempfile
 BINARY = str(Path(sys.argv[1]).resolve())
 A = "01JD0000000000000000000001"
 B = "01JD0000000000000000000002"
+DECORATIVE_IMAGE = "01JD0000000000000000000003"
 
 
 def check(root):
@@ -24,10 +25,10 @@ def check(root):
     env = dict(os.environ, LORE_VAULT_DIR=str(vault), LORE_ARCHIVE_DIR=str(root / "absent"),
                LORE_RECALL_MODEL="fixture")
     subprocess.run([BINARY, "mem", "init"], env=env, check=True, stdout=subprocess.DEVNULL)
-    def note(folder, note_id, title, scope):
+    def note(folder, note_id, title, scope, body="Use this for the fixture."):
         dest = vault / folder / (note_id + ".md")
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(f"---\nid: {note_id}\ntype: convention\ntitle: {title}\nscope: {scope}\nstatus: active\ncreated: 2026-01-01\n---\nUse this for the fixture.\n")
+        dest.write_text(f"---\nid: {note_id}\ntype: convention\ntitle: {title}\nscope: {scope}\nstatus: active\ncreated: 2026-01-01\n---\n{body}\n")
         return dest
     path = note("global", A, "Jitter the retry deadline", "global")
     note("repos/else-aaaaaaaaaaaaaaaa", B, "Jitter the retry deadline outside scope", "repo:aaaaaaaaaaaaaaaa")
@@ -46,7 +47,13 @@ def check(root):
         db.executemany("INSERT INTO note_vectors VALUES (?,?)",[(p,vec) for p, in paths])
     def prompt(query, mode="hybrid", session=""):
         data = dict(prompt=query, cwd=str(root/"repo"), session_id=session)
-        out = subprocess.run([BINARY,"hook","prompt"], env=dict(env,LORE_RECALL_EXPERIMENT=mode),
+        hook_env = env.copy()
+        if mode is None:
+            hook_env.pop("LORE_RECALL_EXPERIMENT", None)
+            hook_env.pop("LORE_RECALL_MODEL", None)
+        else:
+            hook_env["LORE_RECALL_EXPERIMENT"] = mode
+        out = subprocess.run([BINARY,"hook","prompt"], env=hook_env,
                              input=json.dumps(data),capture_output=True,text=True,check=True,timeout=5)
         return out.stdout.strip()
     assert not prompt("pause","bm25")
@@ -65,6 +72,17 @@ def check(root):
     assert prompt("jitter retry") == lex
     asset.write_bytes(original[:32])
     assert prompt("jitter retry") == lex
+
+    # Frozen t09 has no keyword overlap with n03. Only the bundled encoder can add it.
+    note("global", DECORATIVE_IMAGE, "Decorative image accessibility", "global",
+         "Use an empty alt attribute for purely decorative pictures.")
+    subprocess.run([BINARY, "mem", "reindex"], env=env, check=True, stdout=subprocess.DEVNULL)
+    semantic = "Put the little ornamental flourish beside the logo."
+    assert not prompt(semantic, mode="bm25")
+    for session in ("shipping-cold", "shipping-warm"):
+        assert DECORATIVE_IMAGE in prompt(semantic, mode=None, session=session), session
+    assert A in prompt("jitter retry", mode=None, session="shipping-lexical")
+    assert not prompt("go ahead", mode=None, session="shipping-chatter")
 
 
 if __name__ == "__main__":
