@@ -172,14 +172,23 @@ fn report(exe: &str) -> String {
             let piece = codex_trust(check(&files, &find, fix), &files, i, approve);
             outdated(i, &files, by_plugin(piece, &plugins, false, &find))
         };
-        let piece = check(&files[..1], &codex_mcp, fill(CODEX_MCP, &config, ""));
-        [
-            by_plugin(piece, &plugins, true, &plugin_mcp),
-            hook(0),
-            hook(1),
-            hook(2),
-            hook(3),
-        ]
+        let enabled = |root: &Value| {
+            find_mcp(root.get("mcp_servers"), "mcp_servers", |server| {
+                server["enabled"].as_bool() != Some(false)
+            })
+        };
+        let piece = check(&files[..1], &enabled, fill(CODEX_MCP, &config, ""));
+        let mut mcp = by_plugin(piece, &plugins, true, &plugin_mcp);
+        if mcp.1.is_some() {
+            if let Some(entry) = read_config(&config, true).and_then(|root| {
+                find_mcp(root.get("mcp_servers"), "mcp_servers", |server| {
+                    server["enabled"].as_bool() == Some(false)
+                })
+            }) {
+                mcp = (format!("disabled ({}, {entry})", config.display()), None);
+            }
+        }
+        [mcp, hook(0), hook(1), hook(2), hook(3)]
     };
     let agents: [(&str, &str, &str, Pieces<'_>); 2] = [
         ("Claude Code", "CLAUDE_CONFIG_DIR", ".claude", &claude),
@@ -496,12 +505,24 @@ fn codex_mcp(root: &Value) -> Option<String> {
 
 /// The name of the first server in `servers` that runs `lorectl ... mcp`.
 fn mcp_entry(servers: Option<&Value>, prefix: &str) -> Option<String> {
-    let (name, _) = servers?.as_object()?.iter().find(|(_, server)| {
-        let args = server["args"].as_array().into_iter().flatten();
-        let args: Vec<&str> = args.filter_map(Value::as_str).collect();
-        let command = server["command"].as_str().unwrap_or_default();
-        runs_lorectl(&format!("{command} {}", args.join(" ")), &["mcp"])
-    })?;
+    find_mcp(servers, prefix, |_| true)
+}
+
+fn find_mcp(
+    servers: Option<&Value>,
+    prefix: &str,
+    include: impl Fn(&Value) -> bool,
+) -> Option<String> {
+    let (name, _) = servers?
+        .as_object()?
+        .iter()
+        .filter(|(_, server)| include(server))
+        .find(|(_, server)| {
+            let args = server["args"].as_array().into_iter().flatten();
+            let args: Vec<&str> = args.filter_map(Value::as_str).collect();
+            let command = server["command"].as_str().unwrap_or_default();
+            runs_lorectl(&format!("{command} {}", args.join(" ")), &["mcp"])
+        })?;
     Some(format!("{prefix}.{name}"))
 }
 
