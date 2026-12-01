@@ -75,7 +75,7 @@ It offers each proposal to accept, reject, or skip, then each lesson it mined it
 
 Without the plugin, or for Codex, run `lorectl connect`. It says whether each agent runs the MCP server and the four hooks, and prints the exact command or config to add for each one missing. A piece an enabled plugin runs reads as `connected (plugin <name>)`, with nothing to add. Codex runs a hook only after you approve it, so a Codex hook that is configured but not yet approved reads as `configured but not approved (Codex skips it)`; approve it by starting `codex` and choosing "Trust all and continue" (or "Review hooks") at the "Hooks need review" prompt, or with `/hooks` in a running session. It reads the agents' config files and writes none. `lorectl help mem` prints the memory commands alone.
 
-### Moving from the desktop app
+### Before removing the desktop app
 
 Install the standalone binary while the previous app is still available. Point each agent's MCP command and hook launcher at the standalone installation, then run `lorectl connect`. Restart each agent and check its hook approvals. Back up the archive database and its sibling `blobs/` directory together, and back up the vault with its Git history, inbox and decision records. Keep the existing archive path and any Application Support symlink when removing the app bundle.
 
@@ -275,7 +275,9 @@ Run `lorectl help archive` for database backups, scheduled maintenance, custom t
 - `lorectl hook prompt` when a person sends a prompt. It adds up to 3 notes that hold at least two of the prompt's content words, or whose title holds its only one, and that the session has not been shown yet. A prompt like "yes" adds nothing.
 - `lorectl hook pre-tool` before a shell command or an edit (Claude Code's `Bash`, `Edit`, `Write`, `MultiEdit`, and `NotebookEdit`, and Codex's `Bash` and `apply_patch`). When an active note in scope has an `enforce` rule the call matches, it denies the call and names the note. Otherwise it adds up to 5 notes anchored to the files being changed.
 
-The hooks never scan and always exit 0. They write nothing but the vault's index and, under `.lore/shown/`, which notes each session was shown. `lorectl help hook` has the details.
+- `lorectl hook session-end` queues the transcript when the archive is available and wakes a detached ingest worker. A missing transcript path also wakes recovery. A later session start or end reconciles configured roots with committed archive state, including sessions that ended while the SSD was unavailable.
+
+The prompt and pre-tool hooks read scoped notes. The session-start hook also wakes ingest recovery. Hook failures exit quietly so the host can continue. Run `lorectl help hook` for the event contract.
 
 A note's `enforce` rules are for mechanical lessons whose violation shows in one tool call. Each has a `tool` (`bash` for a shell command, `write` for text written to a file, `path` for the path written), a `pattern` regex, and an optional `unless` regex that exempts a call it also matches. A `write` rule looks only at the lines a call adds: the lines of a `Write` that the file on disk does not already hold, the lines of an `Edit`'s `new_string` not in its `old_string`, and the `+` lines of an `apply_patch`, so rewriting text that is already in a file is never denied:
 
