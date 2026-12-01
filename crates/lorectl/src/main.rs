@@ -14,7 +14,6 @@
 //! listing cannot flatter the binary. Every command is implemented today.
 
 mod activation;
-mod archive;
 mod cli;
 mod connect;
 mod consolidate;
@@ -85,7 +84,6 @@ fn run() -> Result<u8, CliError> {
             invocation.archive_dir()?;
             Err(CliError::NotImplemented(command.name()))
         }
-        Action::Run(cli::Command::Archive) => archive::run(&invocation),
         Action::Run(cli::Command::Init) => init::run(&invocation),
         Action::Run(cli::Command::Scan) => scan::run(&invocation),
         Action::Run(cli::Command::Ingest) => ingest::run(&invocation),
