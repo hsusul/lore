@@ -149,7 +149,7 @@ const WORKTREE_LIMIT: Duration = Duration::from_secs(1);
     clippy::zombie_processes,
     reason = "the hook exits and init reaps its detached worker"
 )]
-fn wake_learner(file: Option<&Path>, cwd: Option<&str>, active: Option<&str>) {
+fn wake_learner(file: Option<&Path>, cwd: Option<&Path>, active: Option<&str>) {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
 
@@ -160,7 +160,14 @@ fn wake_learner(file: Option<&Path>, cwd: Option<&str>, active: Option<&str>) {
         return;
     };
     let mut worker = Command::new(exe);
-    if let Some(repo) = cwd.map(Path::new) {
+    if file.is_none() {
+        // A detached hook may be launched outside the agent's repository.
+        worker.env(
+            "LORE_CONSOLIDATE_CWD",
+            cwd.filter(|path| path.is_absolute())
+                .unwrap_or(Path::new("")),
+        );
+    } else if let Some(repo) = cwd {
         if !repo.is_absolute() {
             return;
         }
@@ -188,6 +195,7 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
     let event = invocation.operand.as_deref().unwrap_or_default();
     if event == SESSION_START {
         let input = hook_input();
+        let supplied_cwd = input.cwd.is_some();
         let cwd = input.cwd.or_else(|| std::env::current_dir().ok());
         let cwd = cwd.filter(|cwd| worktree::discover(cwd, WORKTREE_LIMIT).is_ok());
         // Errors are swallowed on purpose: see the module docs.
@@ -208,7 +216,8 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
         }
         let _ = stdout.flush();
         drop(stdout);
-        wake_learner(None, None, input.session_id.as_deref());
+        let worker_cwd = cwd.as_deref().filter(|_| supplied_cwd);
+        wake_learner(None, worker_cwd, input.session_id.as_deref());
     } else if event == SESSION_END {
         let json = stdin_json().unwrap_or_default();
         let transcript = json
@@ -219,7 +228,9 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
         if let Some(file) = transcript.as_deref().filter(|file| file.is_absolute()) {
             wake_learner(
                 Some(file),
-                json.get("cwd").and_then(serde_json::Value::as_str),
+                json.get("cwd")
+                    .and_then(serde_json::Value::as_str)
+                    .map(Path::new),
                 None,
             );
         }
@@ -229,6 +240,9 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
         }
     } else if event == PRE_TOOL {
         let json = stdin_json().unwrap_or_default();
+        if crate::mcp::receipt_binding::remember_hook(&json) {
+            return Ok(exit::OK);
+        }
         let input = read_input(&json);
         if let Some(reason) = denial(&json, &input) {
             let reply = serde_json::json!({ "hookSpecificOutput": {
