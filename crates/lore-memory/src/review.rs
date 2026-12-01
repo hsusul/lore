@@ -175,7 +175,7 @@ pub fn accept_edited(
     if let Some(accepted) = decided(vault)? {
         return Ok(accepted);
     }
-    if crate::policy_log::closed_ids(vault)?.contains(id) {
+    if crate::policy_log::claimed(vault, id)? {
         return Err(ReviewError::Decided(id.into(), "closed by policy"));
     }
     // Again under the lock: another accept may have committed it since the
@@ -238,7 +238,7 @@ pub fn reject(vault: &Vault, id: &str, reason: &str) -> Result<bool, ReviewError
     let reason = inbox::redact(reason)?;
     let proposal = find_proposal(vault, id)?;
     let _lock = vault.lock()?;
-    if crate::policy_log::closed_ids(vault)?.contains(id) {
+    if crate::policy_log::claimed(vault, id)? {
         return Err(ReviewError::Decided(id.into(), "closed by policy"));
     }
     match decisions(vault)?.remove(&proposal.id) {

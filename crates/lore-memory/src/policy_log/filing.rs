@@ -39,10 +39,13 @@ fn finish(vault: &Vault, prepared: &Value, sha: &str, now: OffsetDateTime) -> Re
         .as_str()
         .ok_or_else(|| error("invalid filing"))?
         .to_owned();
-    let rel = row["path"]
-        .as_str()
-        .ok_or_else(|| error("missing filing path"))?;
+    let names = vault.git(&["show", "--name-only", "--format=", sha])?;
+    let rel = names
+        .lines()
+        .next()
+        .ok_or_else(|| error("empty policy commit"))?;
     let filed = note_at(vault, sha, rel)?;
+    row["path"] = rel.into();
     if filed.id.as_str() != id {
         return Err(error("policy commit contains a different note"));
     }
@@ -76,6 +79,7 @@ pub fn file(
     }
     if let Some(prepared) = history
         .iter()
+        .rev()
         .find(|e| e["proposal_id"] == proposal_id && e["outcome"] == "filing")
     {
         if let Some(sha) = commit_for(vault, "Lore-Policy-Filing", proposal_id)? {
@@ -103,15 +107,44 @@ pub fn file(
     if let Some(reason) = suppression(vault, &p, &proof)? {
         return Err(error(reason));
     }
-    let date = NoteDate::parse(&now.date().to_string()).map_err(error)?;
+    let began = history
+        .iter()
+        .find(|r| r["proposal_id"] == proposal_id && r["outcome"] == "filing")
+        .map(|r| instant(r, "at"))
+        .transpose()?
+        .unwrap_or(now);
+    let date = NoteDate::parse(&began.date().to_string()).map_err(error)?;
     let note = p.note(p.id.clone(), date);
     let rel = note.rel_path();
+    if let Some((other, _)) = vault
+        .notes()?
+        .into_iter()
+        .find(|(path, n)| n.id == p.id && *path != rel)
+    {
+        return Err(VaultError::DuplicateId {
+            id: proposal_id.into(),
+            existing: other,
+        }
+        .into());
+    }
     let mut row = event("filing", &p.scope.as_str(), Some(proposal_id), &proof, now)?;
     row["path"] = rel.clone().into();
     row["note_id"] = p.id.as_str().into();
     row["rule"] = p.title.clone().into();
     // Persist the decision and evidence before a working-tree or index write.
-    append(vault, Some(&format!("filing:{proposal_id}")), &row)?;
+    let key = blake3::hash(
+        serde_json::json!([
+            proposal_id,
+            rel,
+            proof.version,
+            proof.receipts,
+            p.title,
+            p.body
+        ])
+        .to_string()
+        .as_bytes(),
+    );
+    append(vault, Some(&format!("filing:{key}")), &row)?;
     let (accepted_note, _) = review::create_locked(vault, &p, None, date, true)?;
     let sha = commit_for(vault, "Lore-Policy-Filing", proposal_id)?
         .ok_or_else(|| error("missing policy filing commit"))?;
@@ -123,11 +156,13 @@ pub fn file(
 pub fn recover(vault: &Vault, now: OffsetDateTime) -> Result<()> {
     let _lock = vault.lock()?;
     let history = events(vault)?;
-    for e in &history {
+    let mut seen = std::collections::BTreeSet::new();
+    for e in history.iter().rev() {
         let Some(id) = e["proposal_id"].as_str() else {
             continue;
         };
         if e["outcome"] == "filing"
+            && seen.insert(id)
             && !history
                 .iter()
                 .any(|r| r["outcome"] == "filed" && r["proposal_id"] == id)
@@ -147,30 +182,58 @@ pub fn recover(vault: &Vault, now: OffsetDateTime) -> Result<()> {
     Ok(())
 }
 
-fn topics(title: &str) -> std::collections::BTreeSet<&'static str> {
-    let words = title.to_ascii_lowercase();
-    let tokens: Vec<_> = words.split(|c: char| !c.is_alphanumeric()).collect();
-    let mut keys = std::collections::BTreeSet::new();
-    for (topic, terms) in [
+// Only an explicit operation permits an automatic distinction. A bare
+// reference to a tool (e.g. npm in a test instruction) does not establish it.
+fn action(rule: &str) -> Option<&'static str> {
+    let text = rule.trim().to_ascii_lowercase();
+    let words = text.trim_end_matches(['.', '!']);
+    let mut found = None;
+    for (kind, prefixes) in [
         (
-            "dependency installation",
-            &["npm", "pnpm", "yarn", "bun", "pip", "uv"][..],
+            "install",
+            &[
+                "install dependencies with ",
+                "install packages with ",
+                "use pnpm install",
+                "use npm install",
+            ][..],
         ),
         (
-            "commit metadata",
-            &["commit", "commits", "attribution", "coauthor", "authorship"][..],
+            "test",
+            &[
+                "run the test suite with ",
+                "run unit tests with ",
+                "run pytest",
+                "run cargo test",
+            ][..],
         ),
         (
-            "testing",
-            &["test", "tests", "pytest", "vitest", "testing"][..],
+            "commit authorship",
+            &[
+                "omit author attribution from commit",
+                "never add ai attribution to commit",
+                "do not add co-authored-by to commit",
+            ][..],
         ),
-        ("schema migrations", &["migration", "migrations", "ddl"][..]),
     ] {
-        if terms.iter().any(|t| tokens.contains(t)) {
-            keys.insert(topic);
+        if prefixes.iter().any(|p| words.starts_with(p)) {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(kind);
         }
     }
-    keys
+    // An added condition, exception or second operation needs owner review.
+    if [
+        " if ", " unless ", " except ", " and ", " before ", " after ", ";",
+    ]
+    .iter()
+    .any(|word| words.contains(word))
+    {
+        None
+    } else {
+        found
+    }
 }
 
 /// Unresolved meaning fails closed. Different explicit action families may proceed.
@@ -202,14 +265,9 @@ pub fn suppression(
             .flatten()
             .any(|a| evidence.receipts.iter().any(|b| a == b));
         let old = e["rule"].as_str().unwrap_or_default();
-        let a = topics(old);
-        let b = topics(&p.title);
-        if same_receipt
-            || crate::duplicates::near_identical(old, &p.title)
-            || a.is_empty()
-            || b.is_empty()
-            || !a.is_disjoint(&b)
-        {
+        let clearly_different =
+            matches!((action(old),action(&p.title)),(Some(a), Some(b)) if a != b);
+        if same_receipt || crate::duplicates::near_identical(old, &p.title) || !clearly_different {
             return Ok(Some(format!(
                 "prior undo {} requires owner resolution",
                 id.as_str().unwrap_or_default()
@@ -229,6 +287,16 @@ pub fn undo(
 ) -> Result<Value> {
     let _lock = vault.lock()?;
     let history = events(vault)?;
+    let active = if id.is_none() {
+        vault
+            .notes()?
+            .into_iter()
+            .filter(|(_, n)| n.status == Status::Active && n.scope.as_str() == scope)
+            .map(|(_, n)| n.id.as_str().to_owned())
+            .collect::<std::collections::BTreeSet<_>>()
+    } else {
+        Default::default()
+    };
     let row = history
         .iter()
         .rev()
@@ -237,6 +305,9 @@ pub fn undo(
                 && id.map_or_else(
                     || {
                         e["scope"] == scope
+                            && e["note_id"]
+                                .as_str()
+                                .is_some_and(|note| active.contains(note))
                             && !history.iter().any(|r| {
                                 r["outcome"] == "undone" && r["decision_id"] == e["decision_id"]
                             })
@@ -296,7 +367,11 @@ fn undo_locked(vault: &Vault, entry: &Value, now: OffsetDateTime) -> Result<Valu
                 .next()
                 .unwrap_or("")
                 .trim_end();
-            let overlap = current.title != filed.title || !current.body.starts_with(statement);
+            let clear_prefix = current
+                .body
+                .strip_prefix(statement)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('\n'));
+            let overlap = current.title != filed.title || !clear_prefix;
             if !overlap && current.body != filed.body && !statement.is_empty() {
                 current.body = current
                     .body

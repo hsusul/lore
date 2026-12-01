@@ -115,7 +115,21 @@ pub fn record_locked(
     ) {
         return Err(error("this outcome requires its own lifecycle operation"));
     }
-    append(vault, None, &event(outcome, scope, id, evidence, now)?)
+    let row = event(outcome, scope, id, evidence, now)?;
+    let key = id.map(|_| {
+        let identity = json!([
+            outcome,
+            scope,
+            id,
+            evidence.version,
+            evidence.receipts,
+            evidence.reason
+        ]);
+        blake3::hash(identity.to_string().as_bytes())
+            .to_hex()
+            .to_string()
+    });
+    append(vault, key.as_deref(), &row)
 }
 
 pub(crate) fn closed_ids(vault: &Vault) -> Result<BTreeSet<String>> {
@@ -124,11 +138,21 @@ pub(crate) fn closed_ids(vault: &Vault) -> Result<BTreeSet<String>> {
         .filter(|e| {
             matches!(
                 e["outcome"].as_str(),
-                Some("filing" | "filed" | "expired" | "duplicate" | "dropped")
+                Some("filed" | "expired" | "duplicate" | "dropped")
             )
         })
         .filter_map(|e| e["proposal_id"].as_str().map(str::to_owned))
         .collect())
+}
+
+pub(crate) fn claimed(vault: &Vault, id: &str) -> Result<bool> {
+    Ok(events(vault)?.iter().any(|row| {
+        row["proposal_id"] == id
+            && matches!(
+                row["outcome"].as_str(),
+                Some("filing" | "filed" | "expired" | "duplicate" | "dropped")
+            )
+    }))
 }
 
 /// A receipt set and scope preserve the first hold across retries and renamed proposals.
@@ -199,4 +223,46 @@ fn expire_locked(vault: &Vault, now: OffsetDateTime) -> Result<()> {
         append(vault, Some(&format!("expired:{id}")), &row)?;
     }
     Ok(())
+}
+
+/// Show each newly filed note once in each recall scope. The caller supplies
+/// only the active, eligible notes that the current recall actually selected.
+pub fn learned(vault: &Vault, scope: &str, eligible: &[(&str, &str)]) -> Result<Vec<String>> {
+    if eligible.is_empty() || !vault.lore_dir().join(STORE).try_exists().map_err(error)? {
+        return Ok(Vec::new());
+    }
+    let db = Connection::open(vault.lore_dir().join(STORE)).map_err(error)?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS learned(scope TEXT NOT NULL, decision TEXT NOT NULL, PRIMARY KEY(scope,decision));").map_err(error)?;
+    let history = events(vault)?;
+    let tx = db.unchecked_transaction().map_err(error)?;
+    let mut lines = Vec::new();
+    for row in history
+        .iter()
+        .rev()
+        .filter(|e| e["outcome"] == "filed" && (e["scope"] == scope || e["scope"] == "global"))
+    {
+        let Some((id, title)) = eligible.iter().find(|(id, _)| row["note_id"] == *id) else {
+            continue;
+        };
+        if history
+            .iter()
+            .any(|e| e["decision_id"] == row["decision_id"] && e["outcome"] == "undoing")
+        {
+            continue;
+        }
+        let inserted = tx
+            .execute(
+                "INSERT OR IGNORE INTO learned(scope,decision) VALUES (?1,?2)",
+                rusqlite::params![scope, id],
+            )
+            .map_err(error)?;
+        if inserted != 0 {
+            lines.push(format!(
+                "Learned: {} (undo with `lorectl mem undo {id}`)\n",
+                crate::session_start::title(title)
+            ));
+        }
+    }
+    tx.commit().map_err(error)?;
+    Ok(lines)
 }

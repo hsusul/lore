@@ -47,6 +47,9 @@ Memory (lorectl mem <SUBCOMMAND> [--vault <DIR>]):
     accept <ID>       Write a proposal as a note, one commit [--as <slug>];
                       needs a terminal on stdin
     reject <ID>       Decline a proposal --reason <TEXT>; the vault is untouched
+    log [--since 7d]  Show policy decisions, scopes, receipt IDs and undo IDs
+    undo [ID]         Withdraw one policy filing, preserving later edits
+    allow-refiling ID Lift an undo suppression from an owner terminal
     retire <NOTE>     Mark a note retired --reason <TEXT>, one commit; needs
                       a terminal on stdin
     mine              Lessons from corrections and rules you gave agents,
@@ -189,6 +192,9 @@ fn parse(
 /// Run `lorectl mem`.
 pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
     let sub = invocation.operand.as_deref().unwrap_or_default();
+    if matches!(sub, "log" | "undo" | "allow-refiling") {
+        return crate::policy_history::run(sub, invocation);
+    }
     if sub == "mine" {
         return crate::mine::run(invocation, USAGE);
     }
