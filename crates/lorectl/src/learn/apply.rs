@@ -250,7 +250,7 @@ pub(super) fn write(
                 && events
                     .iter()
                     .rev()
-                    .find(|e| e["id"] == id.as_str() && e["after_hash"].is_string())
+                    .find(|e| e["id"] == id && e["after_hash"].is_string())
                     .is_none_or(|e| e["after_hash"] != digest)
             {
                 if duplicate.is_some() {
