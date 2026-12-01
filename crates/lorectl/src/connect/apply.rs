@@ -11,8 +11,8 @@ use tempfile::{Builder, NamedTempFile};
 use toml_edit::{DocumentMut, Item, Table, TableLike};
 
 use super::{
-    codex_mcp, codex_plugins, env_dir, hook_entry, json, plugin_mcp, sh, CODEX_HOOKS, CODEX_MCP,
-    HOOKS, OLD_TOOL_HOOK,
+    codex_mcp, codex_plugins, env_dir, hook_command, hook_entry, json, plugin_mcp, sh, CODEX_HOOKS,
+    CODEX_MCP, HOOKS, OLD_TOOL_HOOK,
 };
 
 type Result<T> = std::result::Result<T, String>;
@@ -248,6 +248,9 @@ pub(super) fn merge(dir: &Path, exe: &str, source: &str) -> Result<Option<(Strin
             .clone()
             .any(|root| hook_entry(root, event, sub).is_some())
         {
+            if sub == "session-start" && upgrade_session_start(&mut doc, &config, exe).is_some() {
+                additions.push("hooks.SessionStart host identity".into());
+            }
             continue;
         }
         if sub == "pre-tool" && sources.any(|root| hook_entry(root, event, OLD_TOOL_HOOK).is_some())
@@ -293,6 +296,46 @@ pub(super) fn merge(dir: &Path, exe: &str, source: &str) -> Result<Option<(Strin
     Ok(Some((updated, additions)))
 }
 
+/// Upgrade the old direct installer's exact command shape. The paired MCP
+/// stanza identifies its executable, even after a versioned install moves it.
+fn upgrade_session_start(doc: &mut DocumentMut, config: &Value, exe: &str) -> Option<()> {
+    let mcp = &config["mcp_servers"]["lore"];
+    let previous = mcp["command"].as_str()?;
+    let path = Path::new(previous);
+    if mcp.as_object()?.len() != 2
+        || mcp["args"] != serde_json::json!(["mcp"])
+        || !path.is_absolute()
+        || !matches!(path.file_name()?.to_str()?, "lorectl" | "lore")
+    {
+        return None;
+    }
+    let legacy = serde_json::json!({"hooks": [{
+        "type": "command",
+        "command": format!("{} hook session-start", sh(previous)),
+    }]});
+    let mut matches = config["hooks"]["SessionStart"]
+        .as_array()?
+        .iter()
+        .enumerate()
+        .filter(|(_, group)| **group == legacy);
+    let (index, _) = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    let command = doc
+        .get_mut("hooks")?
+        .get_mut("SessionStart")?
+        .get_mut(index)?
+        .get_mut("hooks")?
+        .get_mut(0)?
+        .get_mut("command")?
+        .as_value_mut()?;
+    let mut stamped = toml_edit::Value::from(hook_command(exe, "session-start", "codex"));
+    stamped.decor_mut().clone_from(command.decor());
+    *command = stamped;
+    Some(())
+}
+
 fn section<'a>(doc: &'a mut DocumentMut, key: &str) -> Result<&'a mut dyn TableLike> {
     let table = doc.as_table_mut();
     if !table.contains_key(key) {
@@ -310,7 +353,7 @@ fn stanza(template: &str, exe: &str, sub: &str) -> Result<DocumentMut> {
     let (_, body) = template
         .split_once('\n')
         .ok_or("Invalid Lore configuration definition")?;
-    let hook = format!("{} hook {sub}", sh(exe));
+    let hook = hook_command(exe, sub, "codex");
     (if sub.is_empty() {
         body.replace("{exe}", &json(exe))
     } else {

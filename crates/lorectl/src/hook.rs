@@ -319,16 +319,20 @@ fn hook_input() -> HookInput {
 /// What `json`, an agent's hook JSON, says.
 fn read_input(json: &serde_json::Value) -> HookInput {
     let text = |key: &str| json.get(key).and_then(serde_json::Value::as_str);
-    let client = match text("transcript_path")
-        .and_then(|p| Path::new(p).file_name())
-        .and_then(|s| s.to_str())
-    {
-        Some(name) if name.starts_with("rollout-") => "codex",
-        Some(name) if name.ends_with(".jsonl") => "claude",
-        _ if json.get("permission_mode").is_some() => "claude",
-        _ if std::env::var_os("CODEX_THREAD_ID").is_some() => "codex",
-        _ if std::env::var_os("CLAUDE_PROJECT_DIR").is_some() => "claude",
-        _ => "unknown",
+    let client = match std::env::var("LORE_HOOK_HOST").as_deref() {
+        Ok("codex") => "codex",
+        Ok("claude") => "claude",
+        _ => match text("transcript_path")
+            .and_then(|p| Path::new(p).file_name())
+            .and_then(|s| s.to_str())
+        {
+            Some(name) if name.starts_with("rollout-") => "codex",
+            Some(name) if name.ends_with(".jsonl") => "claude",
+            _ if json.get("permission_mode").is_some() => "claude",
+            _ if std::env::var_os("CODEX_THREAD_ID").is_some() => "codex",
+            _ if std::env::var_os("CLAUDE_PROJECT_DIR").is_some() => "claude",
+            _ => "unknown",
+        },
     };
     HookInput {
         client,

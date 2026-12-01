@@ -139,8 +139,8 @@ pub(crate) struct Report {
 }
 
 pub(crate) fn report(exe: &str, doctor: bool) -> Report {
-    let fill = |template: &str, file: &Path, event: &str| {
-        let hook = format!("{} hook {event}", sh(exe));
+    let fill = |template: &str, file: &Path, event: &str, host: &str| {
+        let hook = hook_command(exe, event, host);
         template
             .replace("{exe_sh}", &sh(exe))
             .replace("{exe}", &json(exe))
@@ -156,12 +156,12 @@ pub(crate) fn report(exe: &str, doctor: bool) -> Report {
         let plugins = claude_plugins(dir);
         let hook = |i: usize| {
             let (event, sub) = HOOKS[i];
-            let fix = fill(CLAUDE_HOOKS[i], &settings[0].0, sub);
+            let fix = fill(CLAUDE_HOOKS[i], &settings[0].0, sub, "claude");
             let find = |root: &Value| hook_entry(root, event, sub);
             let piece = check(&settings, &find, fix);
             outdated(i, &settings, by_plugin(piece, &plugins, false, &find))
         };
-        let mcp_fix = fill(CLAUDE_MCP, &mcp, "");
+        let mcp_fix = fill(CLAUDE_MCP, &mcp, "", "claude");
         let piece = check(&[(mcp, false)], &claude_mcp, mcp_fix);
         [
             by_plugin(piece, &plugins, true, &plugin_mcp),
@@ -177,9 +177,9 @@ pub(crate) fn report(exe: &str, doctor: bool) -> Report {
         let plugins = codex_plugins(dir);
         let hook = |i: usize| {
             let (event, sub) = HOOKS[i];
-            let fix = fill(CODEX_HOOKS[i], &config, sub);
+            let fix = fill(CODEX_HOOKS[i], &config, sub, "codex");
             let find = |root: &Value| hook_entry(root, event, sub);
-            let approve = fill(CODEX_APPROVE, &config, sub);
+            let approve = fill(CODEX_APPROVE, &config, sub, "codex");
             let piece = codex_trust(check(&files, &find, fix), &files, i, approve);
             let piece = by_plugin(piece, &plugins, false, &find);
             if doctor {
@@ -200,7 +200,7 @@ pub(crate) fn report(exe: &str, doctor: bool) -> Report {
                 server["enabled"].as_bool() != Some(false)
             })
         };
-        let piece = check(&files[..1], &enabled, fill(CODEX_MCP, &config, ""));
+        let piece = check(&files[..1], &enabled, fill(CODEX_MCP, &config, "", "codex"));
         let mut mcp = by_plugin(piece, &plugins, true, &plugin_mcp);
         if mcp.1.is_some() {
             if let Some(entry) = read_config(&config, true).and_then(|root| {
@@ -615,6 +615,15 @@ fn runs_lorectl(line: &str, sub: &[&str]) -> bool {
                 && words.windows(sub.len()).any(|window| window == sub)
         })
     })
+}
+
+fn hook_command(exe: &str, event: &str, host: &str) -> String {
+    let command = format!("{} hook {event}", sh(exe));
+    if event == "session-start" {
+        format!("LORE_HOOK_HOST={host} {command}")
+    } else {
+        command
+    }
 }
 
 /// `word` quoted for a POSIX shell when it needs it.
