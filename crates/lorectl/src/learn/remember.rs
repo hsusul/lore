@@ -1,12 +1,13 @@
 //! An explicit add backed by one identifiable span in the caller's native session.
 
-use super::{agent_label, apply, check_sources, context, disk, ensure_unchanged, identity};
-use super::{parse_records, row_directories, stamp, verify, Operation, Part, Seen};
+use super::{agent_label, apply, check_sources, context, disk, identity};
+use super::{parse_records, row_directories, verify, Operation, Part, Seen};
 use crate::pause::Pauses;
 use lore_memory::vault::Vault;
 use lore_transcripts::{owner_blocks, Agent};
 use std::fs::File;
 use std::io::Read;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 pub(crate) struct Remember<'a> {
@@ -29,10 +30,13 @@ impl Remember<'_> {
         if self.receipt.trim().is_empty() || self.receipt.len() > context::MAX_RECEIPT {
             return Err("invalid receipt length".into());
         }
-        let mut file = disk(File::open(path))?;
-        let snapshot = stamp(&file)?;
+        let file = disk(File::open(path))?;
+        let size = disk(file.metadata())?.len();
         let mut bytes = Vec::new();
-        disk(file.read_to_end(&mut bytes))?;
+        disk((&file).take(size).read_to_end(&mut bytes))?;
+        if bytes.len() as u64 != size {
+            return Err("transcript shortened while reading the receipt".into());
+        }
         let end = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
         let (rows, _) = parse_records(&bytes[..end])?;
         if identity(&rows)? != (self.agent, self.session) {
@@ -79,7 +83,7 @@ impl Remember<'_> {
             receipt: self.receipt.into(),
         };
         let verified = verify(vec![add], &parts, &rows, &[])?;
-        ensure_unchanged(path, &snapshot)?;
+        verify_prefix(path, &file, &bytes)?;
         apply::write(
             vault,
             cwd,
@@ -90,6 +94,31 @@ impl Remember<'_> {
             &[],
         )
     }
+}
+
+// A native host can append its tool call while Lore verifies the owner's quote.
+fn verify_prefix(path: &Path, original: &File, prefix: &[u8]) -> Result<(), String> {
+    let mut current = disk(File::open(path))?;
+    let first = disk(original.metadata())?;
+    let same_file = |m: &std::fs::Metadata| (first.dev(), first.ino()) == (m.dev(), m.ino());
+    let changed = "transcript changed while verifying the receipt";
+    if !same_file(&disk(current.metadata())?) {
+        return Err(changed.into());
+    }
+
+    let mut buf = [0; 8192];
+    for chunk in prefix.chunks(buf.len()) {
+        let read = &mut buf[..chunk.len()];
+        disk(current.read_exact(read))?;
+        if read != chunk {
+            return Err(changed.into());
+        }
+    }
+    let final_metadata = disk(std::fs::metadata(path))?;
+    if !same_file(&final_metadata) || final_metadata.len() < prefix.len() as u64 {
+        return Err(changed.into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -122,6 +151,29 @@ mod tests {
             .join("\n");
         raw.push_str("\n{"); // A host may be appending its next record during the call.
         fs::write(path, raw).unwrap();
+    }
+
+    #[test]
+    fn native_receipt_accepts_only_growth_of_the_original_file() {
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let prefix = b"owner row\n{";
+        fs::write(&path, prefix).unwrap();
+        let original = File::open(&path).unwrap();
+        let mut tail = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        tail.write_all(b"more}\n").unwrap();
+        assert!(verify_prefix(&path, &original, prefix).is_ok());
+
+        fs::write(&path, b"other row\n{more}\n").unwrap();
+        assert!(verify_prefix(&path, &original, prefix).is_err());
+        fs::write(&path, &prefix[..4]).unwrap();
+        assert!(verify_prefix(&path, &original, prefix).is_err());
+        let replacement = dir.path().join("replacement");
+        fs::write(&replacement, prefix).unwrap();
+        fs::rename(replacement, &path).unwrap();
+        assert!(verify_prefix(&path, &original, prefix).is_err());
     }
 
     #[test]
