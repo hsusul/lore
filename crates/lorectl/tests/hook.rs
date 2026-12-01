@@ -456,17 +456,16 @@ fn titles_in(section: &str) -> Vec<String> {
 #[test]
 fn learned_lines_use_current_scoped_titles_latest_undo_keys_and_independent_client_cursors() {
     let (home, vault, repo) = memory_home();
-    let mut notes = vec![OTHER_REPO.to_owned()];
+    let mut notes = vec![OTHER_REPO.to_owned(), titled(16, "Two", true)];
     for (n, title) in [
         (11, "One"),
         (12, "Two"),
         (13, "Three"),
         (14, "Four"),
         (15, "Withdrawn"),
+        (17, "Retired"),
     ] {
-        notes.push(format!(
-            "---\nid: 01JD{n:022}\ntype: fact\ntitle: {title}\n---\nbody\n"
-        ));
+        notes.push(titled(n, title, false));
     }
     add_notes(
         home.path(),
@@ -482,9 +481,10 @@ fn learned_lines_use_current_scoped_titles_latest_undo_keys_and_independent_clie
             })
         )
     };
-    let mut rows = (11..=15).map(|n| entry("add", n, n)).collect::<String>();
+    let mut rows = (11..=17).map(|n| entry("add", n, n)).collect::<String>();
     rows += &entry("update", 12, 99);
     rows += &entry("undo", 15, 100);
+    rows += &entry("retire", 17, 103);
     rows += &entry("add", 4, 101);
     std::fs::write(vault.join(".lore/log.jsonl"), &rows).unwrap();
     let start = |path: &str, id: &str| {

@@ -175,9 +175,11 @@ pub(crate) fn write_notices(
         let index = Index::try_open(&vault.lore_dir()).ok()??;
         let scope = context.key().map(|key| format!("repo:{}", key.as_str()));
         let mut changes = Vec::new();
-        for hit in index.list_active(scope.as_deref(), usize::MAX).ok()? {
-            if let Some((sequence, key)) = latest.remove(&hit.id) {
-                changes.push((sequence, lore_memory::session_start::title(&hit.title), key));
+        let ids = latest.keys().map(String::as_str).collect::<Vec<_>>();
+        let titles = index.active_titles_for_ids(scope.as_deref(), &ids).ok()?;
+        for (id, title) in titles {
+            if let Some((sequence, key)) = latest.remove(&id) {
+                changes.push((sequence, lore_memory::session_start::title(&title), key));
             }
         }
         changes.sort_unstable_by_key(|(sequence, _, _)| std::cmp::Reverse(*sequence));
