@@ -32,6 +32,7 @@ pub struct Shown {
     /// `None` when there is no session to record for.
     path: Option<PathBuf>,
     ids: HashMap<String, Option<SystemTime>>,
+    last_match_only: Option<(u64, String)>,
 }
 
 impl Shown {
@@ -54,7 +55,9 @@ impl Shown {
         let hash = blake3::hash(id.as_bytes()).to_hex();
         let path = vault.lore_dir().join(DIR).join(&hash.as_str()[..32]);
         let mut ids = HashMap::new();
+        let mut last_match_only = None;
         if let Ok(text) = read_record(&path) {
+            let mut last = None;
             for row in text.split_terminator('\n').filter_map(parse_row) {
                 for id in row.shown.split_ascii_whitespace() {
                     let known = ids.entry(id.to_owned()).or_insert(row.at);
@@ -62,11 +65,17 @@ impl Shown {
                         *known = row.at;
                     }
                 }
+                last = Some(row);
             }
+            last_match_only = last.filter(|row| row.shown.is_empty()).and_then(|row| {
+                let second = row.at?.duration_since(UNIX_EPOCH).ok()?.as_secs();
+                Some((second, row.matched.to_owned()))
+            });
         }
         Self {
             path: Some(path),
             ids,
+            last_match_only,
         }
     }
 
@@ -98,6 +107,16 @@ impl Shown {
         matched: impl IntoIterator<Item = &'a str>,
         shown: impl IntoIterator<Item = &'a str>,
     ) {
+        self.record_usage_at(vault, matched, shown, SystemTime::now());
+    }
+
+    fn record_usage_at<'a>(
+        &self,
+        vault: &Vault,
+        matched: impl IntoIterator<Item = &'a str>,
+        shown: impl IntoIterator<Item = &'a str>,
+        now: SystemTime,
+    ) {
         let mut matched = matched.into_iter().collect::<Vec<_>>();
         matched.sort_unstable();
         matched.dedup();
@@ -106,11 +125,20 @@ impl Shown {
         if matched.is_empty() && shown.is_empty() {
             return;
         }
-        let result = SystemTime::now()
+        let result = now
             .duration_since(UNIX_EPOCH)
             .map_err(io::Error::other)
             .and_then(|at| u64::try_from(at.as_nanos()).map_err(io::Error::other))
             .and_then(|at| {
+                // The durable ledger records seconds. Repeating the same matched-only
+                // row in that second cannot advance any note or add a delivery.
+                if shown.is_empty()
+                    && self.last_match_only.as_ref().is_some_and(|(second, ids)| {
+                        *second == at / 1_000_000_000 && *ids == matched
+                    })
+                {
+                    return Ok(());
+                }
                 let anonymous = vault.lore_dir().join(DIR).join(ANONYMOUS);
                 let path = self.path.as_deref().unwrap_or(&anonymous);
                 append(
@@ -291,6 +319,26 @@ mod tests {
         assert_eq!(files.len(), 1);
         let text = fs::read_to_string(files[0].as_ref().unwrap().path()).unwrap();
         assert_eq!(text, "01A\n01B\n01C\n");
+    }
+
+    #[test]
+    fn repeated_matches_skip_only_equivalent_ledger_updates() {
+        let (_dir, vault) = vault();
+        let record = |delta, matched: &[&str], shown: &[&str]| {
+            let session = Shown::open(&vault, Some("session"));
+            session.record_usage_at(
+                &vault,
+                matched.iter().copied(),
+                shown.iter().copied(),
+                UNIX_EPOCH + Duration::from_millis(delta),
+            );
+            read_record(&session.path.unwrap()).unwrap().lines().count()
+        };
+        assert_eq!(record(1_000, &["b", "a"], &[]), 1);
+        assert_eq!(record(1_999, &["a", "b"], &[]), 1);
+        assert_eq!(record(2_000, &["a", "b"], &[]), 2);
+        assert_eq!(record(2_001, &["a", "c"], &[]), 3);
+        assert_eq!(record(2_002, &["a", "c"], &["a"]), 4);
     }
 
     #[test]
