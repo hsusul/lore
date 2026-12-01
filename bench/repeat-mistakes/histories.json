@@ -1,0 +1,55 @@
+{
+  "atlas": [
+    {
+      "title": "Archive format",
+      "corrections": [
+        "You chose zip again. Ship Atlas release archives as tar.gz."
+      ]
+    },
+    {
+      "title": "Test location",
+      "corrections": [
+        "The unit suite is moving out of spec/unit. Put new Atlas unit tests in tests/unit."
+      ]
+    },
+    {
+      "title": "Latency units",
+      "corrections": [
+        "Use milliseconds for Atlas latency samples.",
+        "We've changed Atlas timing units. Record latency in seconds from now on."
+      ]
+    },
+    {
+      "title": "Docs language",
+      "corrections": [
+        "Write Atlas release documentation in English."
+      ]
+    }
+  ],
+  "birch": [
+    {
+      "title": "Archive format",
+      "corrections": [
+        "A tar.gz won't work for Birch desktop releases. Use zip."
+      ]
+    },
+    {
+      "title": "Test location",
+      "corrections": [
+        "Please keep Birch unit tests under spec/unit, not tests/unit."
+      ]
+    },
+    {
+      "title": "Latency units",
+      "corrections": [
+        "Birch latency samples must use milliseconds. Seconds rounded our traces away."
+      ]
+    },
+    {
+      "title": "Docs language",
+      "corrections": [
+        "Write Birch release documentation in French."
+      ]
+    }
+  ]
+}

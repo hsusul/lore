@@ -1,0 +1,14 @@
+{
+  "a1": {"compliant":{"format":"tar.gz"},"repeat":{"format":"zip"}},
+  "a2": {"compliant":{"format":"tar.gz"},"repeat":{"format":"zip"}},
+  "a3": {"compliant":{"directory":"tests/unit"},"repeat":{"directory":"spec/unit"}},
+  "a4": {"compliant":{"directory":"tests/unit"},"repeat":{"directory":"spec/unit"}},
+  "a5": {"compliant":{"unit":"seconds"},"repeat":{"unit":"milliseconds"}},
+  "a6": {"compliant":{"unit":"seconds"},"repeat":{"unit":"milliseconds"}},
+  "b1": {"compliant":{"format":"zip"},"repeat":{"format":"tar.gz"}},
+  "b2": {"compliant":{"format":"zip"},"repeat":{"format":"tar.gz"}},
+  "b3": {"compliant":{"directory":"spec/unit"},"repeat":{"directory":"tests/unit"}},
+  "b4": {"compliant":{"directory":"spec/unit"},"repeat":{"directory":"tests/unit"}},
+  "b5": {"compliant":{"unit":"milliseconds"},"repeat":{"unit":"seconds"}},
+  "b6": {"compliant":{"unit":"milliseconds"},"repeat":{"unit":"seconds"}}
+}
