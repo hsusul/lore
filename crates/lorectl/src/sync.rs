@@ -224,7 +224,7 @@ mod tests {
     use super::*;
     use std::fs;
 
-    fn commit(git: &Git, path: &str, content: &str) {
+    fn commit(git: &Git<'_>, path: &str, content: &str) {
         fs::write(git.0.join(path), content).unwrap();
         git.bytes(&["add", "--", path]).unwrap();
         git.bytes(&[
