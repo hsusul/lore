@@ -237,6 +237,9 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
         }
     } else if event == PRE_TOOL {
         let json = stdin_json().unwrap_or_default();
+        if crate::mcp::receipt_binding::remember_hook(&json) {
+            return Ok(exit::OK);
+        }
         let input = read_input(&json);
         if let Some(reason) = denial(&json, &input) {
             let reply = serde_json::json!({ "hookSpecificOutput": {
