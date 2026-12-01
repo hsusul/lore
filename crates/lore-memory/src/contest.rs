@@ -48,6 +48,10 @@ pub fn apply_verified(vault: &Vault, db: &Connection) -> Result<usize, ReviewErr
             },
         )
         .map_err(sql)?;
+    let mut receipts = receipts.peekable();
+    if receipts.peek().is_none() {
+        return Ok(0);
+    }
     let notes = vault.notes()?;
     let mut changes = 0;
     for row in receipts {

@@ -383,3 +383,56 @@ fn recovery_uses_the_original_vault_after_a_partial_destination_copy() {
     assert!(considered::considered(&f.vault).unwrap().is_empty());
     assert_eq!(considered::considered(&target).unwrap().len(), 1);
 }
+
+#[test]
+fn catch_up_recovers_a_withdrawal_committed_before_its_callback() {
+    let f = Fixture::new();
+    let repo = f.root().join("project");
+    fs::create_dir(&repo).unwrap();
+    for args in [
+        vec!["init", "-q"],
+        vec!["remote", "add", "origin", "https://example.invalid/scope"],
+        vec![
+            "-c",
+            "user.name=fixture",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "fixture",
+        ],
+    ] {
+        let result = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+    }
+    let (note, _) = f
+        .vault
+        .add("---\ntype: convention\ntitle: Use pnpm everywhere\n---\nRun pnpm locally.\n")
+        .unwrap();
+    let request = format!(
+        "Stop applying Lore note {} in this repository.",
+        note.id.as_str()
+    );
+    let path = f.root().join("claude/projects/-repo/withdrawal.jsonl");
+    let row = json!({"type":"user","uuid":"human-correction","sessionId":"withdrawal","cwd":repo,
+        "timestamp":"2026-11-30T08:00:00Z","message":{"role":"user","content":request}});
+    fs::write(&path, format!("{row}\n")).unwrap();
+    f.ok(&["ingest", "--file", path.to_str().unwrap(), "--json"]);
+    let in_scope = || {
+        lore_memory::recall::recall(&f.vault, "", &repo, 10)
+            .unwrap()
+            .notes
+            .len()
+    };
+    assert_eq!(in_scope(), 1);
+    f.ok(&["ingest", "--catch-up", "--json"]);
+    assert_eq!(in_scope(), 0);
+    f.ok(&["ingest", "--catch-up", "--json"]);
+    assert_eq!(in_scope(), 0);
+}
