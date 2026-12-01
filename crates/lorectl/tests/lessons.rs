@@ -77,6 +77,11 @@ impl Fixture {
     }
     fn cmd(&self, args: &[&str]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_lorectl"));
+        c.arg("--archive").arg(&self.archive).args(args);
+        self.configure(&mut c);
+        c
+    }
+    fn configure(&self, c: &mut Command) {
         c.current_dir(self.root())
             .env("HOME", self.root())
             .env(
@@ -89,11 +94,7 @@ impl Fixture {
             .env_remove("LORE_LESSON_RUN")
             .env_remove("LORE_TEST_LESSON_FAULT")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .arg("--archive")
-            .arg(&self.archive)
-            .args(args);
-        c
+            .env("GIT_CONFIG_NOSYSTEM", "1");
     }
     fn ok(&self, args: &[&str]) -> Value {
         let o = self.cmd(args).output().unwrap();
@@ -498,4 +499,33 @@ fn settings_refuse_invalid_data_concurrent_writes_and_an_absent_archive() {
         .status
         .success());
     assert!(!missing.exists());
+}
+
+#[test]
+fn desktop_and_hook_wakes_consume_one_daily_and_retry_budget() {
+    for failing in [false, true] {
+        let f = Fixture::new();
+        f.ingest();
+        if failing {
+            fs::write(f.root().join("fail"), "").unwrap();
+        }
+        let desktop = || {
+            let mut command = lore_lessons::automatic_command(
+                Path::new(env!("CARGO_BIN_EXE_lorectl")),
+                &f.archive,
+                &f.vault,
+            );
+            f.configure(&mut command);
+            command.output().unwrap()
+        };
+        assert_eq!(desktop().status.success(), !failing);
+        f.ok(&["ingest", "--catch-up", "--json"]);
+        assert_eq!(parse(&desktop())["status"], "not_due");
+        assert_eq!(f.calls(), 1);
+        assert_eq!(f.log().as_array().unwrap().len(), 1);
+        assert_eq!(
+            considered::considered(&f.vault).unwrap().is_empty(),
+            failing
+        );
+    }
 }
