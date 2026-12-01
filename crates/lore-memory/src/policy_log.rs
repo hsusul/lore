@@ -197,6 +197,7 @@ pub fn expire(vault: &Vault, now: OffsetDateTime) -> Result<()> {
 }
 fn expire_locked(vault: &Vault, now: OffsetDateTime) -> Result<()> {
     let history = events(vault)?;
+    let mut due = Vec::new();
     for held in history.iter().filter(|e| e["outcome"] == "held") {
         let id = held["proposal_id"]
             .as_str()
@@ -212,12 +213,14 @@ fn expire_locked(vault: &Vault, now: OffsetDateTime) -> Result<()> {
         {
             continue;
         }
-        if crate::review::decisions(vault)?
-            .keys()
-            .any(|p| p.as_str() == id)
-        {
-            continue;
-        }
+        due.push((crate::note::NoteId::parse(id).map_err(error)?, held));
+    }
+    if due.is_empty() {
+        return Ok(());
+    }
+    crate::review::retain_unreviewed(vault, &mut due, |(id, _)| id)?;
+    for (id, held) in due {
+        let id = id.as_str();
         let mut row = held.clone();
         row["outcome"] = "expired".into();
         row["at"] = stamp(now)?.into();
@@ -310,7 +313,18 @@ pub fn history(vault: &Vault) -> Result<Vec<Value>> {
     let mut rows = events(vault)?;
     let (proposals, _) = crate::inbox::proposals(vault)?;
     let commits = crate::review::proposal_commits(vault, None)?;
-    for (id, (decision, at)) in crate::review::decisions_at(vault)? {
+    let mut decisions = crate::review::decisions_at(vault)?;
+    // Reconstruct the owner's log entry without supplying a missing label
+    // to shadow evaluation, which requires its independent decision record.
+    for (id, sha) in &commits {
+        if let std::collections::hash_map::Entry::Vacant(entry) = decisions.entry(id.clone()) {
+            let (note, id) = crate::review::accepted_note_at(vault, sha)?;
+            let date = vault.git(&["show", "-s", "--format=%cI", sha])?;
+            let at = OffsetDateTime::parse(date.trim(), &Rfc3339).map_err(error)?;
+            entry.insert((crate::review::Decision::Accepted { note, id }, Some(at)));
+        }
+    }
+    for (id, (decision, at)) in decisions {
         let proposal = proposals.iter().find(|p| p.id == id);
         let mut row = json!({"at":at.map(stamp).transpose()?,"actor":"owner","proposal_id":id.as_str(),
             "decision_id":id.as_str(),"scope":proposal.map(|p|p.scope.as_str()),"receipts":proposal.map(|p|vec![p.source() .to_string()]).unwrap_or_default()});

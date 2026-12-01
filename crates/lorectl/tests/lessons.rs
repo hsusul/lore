@@ -7,13 +7,14 @@ mod common;
 mod policy_evidence;
 
 use lore_core::{paths::ARCHIVE_DB_FILENAME, settings, storage};
-use lore_memory::{considered, inbox, vault::Vault};
+use lore_memory::{considered, inbox, note::NoteId, policy_log, vault::Vault};
 use serde_json::{json, Value};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
+use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 const PROVIDER: &str = r#"#!/usr/bin/env python3
 import json, os, pathlib, re, subprocess, sys, time
@@ -194,6 +195,25 @@ impl Fixture {
             "--json",
         ]);
     }
+    fn hold(&self, title: &str, at: OffsetDateTime) -> NoteId {
+        let p = inbox::Proposal::from_line(
+            &json!({
+                "id": NoteId::generate().as_str(), "agent":"codex", "session":"review",
+                "scope":"global", "type":"convention", "title":title, "body":"Pending review.",
+                "proposed_at":at.format(&Rfc3339).unwrap()
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let p = inbox::propose(&self.vault, p).unwrap();
+        let proof = policy_log::FilingEvidence {
+            version: lore_memory::own_words::VERSION.into(),
+            receipts: vec![],
+            reason: "unverified".into(),
+        };
+        policy_log::hold(&self.vault, &p, &proof, at).unwrap();
+        p.id
+    }
     fn wait_for_stage(&self) {
         let t = Instant::now();
         while !self.root().join("staged").exists() {
@@ -266,27 +286,17 @@ fn catch_up_recovers_a_withdrawal_committed_before_its_callback() {
     };
     // This wake also owes a policy maintenance pass, even with lessons
     // disabled. A dirty note blocks reconciliation and keeps that work pending.
-    use lore_memory::{policy_log, policy_store};
-    policy_store::relocate(&f.vault, &f.archive).unwrap();
+    lore_memory::policy_store::relocate(&f.vault, &f.archive).unwrap();
     f.ok(&["lessons", "settings", "--disable", "--json"]);
-    let old = time::OffsetDateTime::now_utc() - time::Duration::days(31);
-    let held = inbox::Proposal::from_line(&json!({
-        "id": lore_memory::note::NoteId::generate().as_str(), "agent":"codex", "session":"earlier",
-        "scope":"global", "type":"convention", "title":"An old proposal", "body":"Pending review.",
-        "proposed_at":old.format(&time::format_description::well_known::Rfc3339).unwrap()
-    }).to_string()).unwrap();
-    let held = inbox::propose(&f.vault, held).unwrap();
-    let proof = policy_log::FilingEvidence {
-        version: lore_memory::own_words::VERSION.into(),
-        receipts: vec![],
-        reason: "unverified".into(),
-    };
-    policy_log::hold(&f.vault, &held, &proof, old).unwrap();
+    let held = f.hold(
+        "An old proposal",
+        OffsetDateTime::now_utc() - time::Duration::days(31),
+    );
     let expirations = || {
         policy_log::events(&f.vault)
             .unwrap()
             .iter()
-            .filter(|row| row["outcome"] == "expired" && row["proposal_id"] == held.id.as_str())
+            .filter(|row| row["outcome"] == "expired" && row["proposal_id"] == held.as_str())
             .count()
     };
     let note_path = f.vault.root().join(f.vault.find(note.id.as_str()).unwrap());
@@ -303,6 +313,98 @@ fn catch_up_recovers_a_withdrawal_committed_before_its_callback() {
     f.ok(&["ingest", "--catch-up", "--json"]);
     assert_eq!(in_scope(), 0);
     assert_eq!(expirations(), 1);
+    assert_eq!(f.calls(), 0);
+}
+
+#[test]
+fn reconnect_expires_only_unreviewed_holds_after_an_interrupted_owner_acceptance() {
+    let f = Fixture::new();
+    f.ok(&["mem", "policy-store", f.archive.to_str().unwrap(), "--json"]);
+    f.ok(&["lessons", "settings", "--disable", "--json"]);
+    let now = OffsetDateTime::now_utc();
+    let old = now - time::Duration::days(31);
+    let recent = f.hold("Still pending", now);
+    let unreviewed = f.hold("An older pending rule", old);
+    let rejected = f.hold("Declined rule", old);
+    let accepted = f.hold("Owner approved rule", old);
+    let reject = f
+        .cmd(&["mem", "reject", rejected.as_str(), "--reason", "one-off"])
+        .output()
+        .unwrap();
+    assert!(reject.status.success(), "{reject:?}");
+    let mut accept = f.cmd(&["mem", "accept", accepted.as_str()]);
+    let accepted_at = (old + time::Duration::days(1)).format(&Rfc3339).unwrap();
+    accept
+        .env("GIT_COMMITTER_DATE", &accepted_at)
+        .env("GIT_AUTHOR_DATE", &accepted_at);
+    let result = common::on_a_terminal(&mut accept, "");
+    assert!(result.status.success(), "{result:?}");
+
+    // Crash after Git accepted the proposal but before its cache line finished.
+    let decisions = f.vault.root().join(".lore/decisions.jsonl");
+    let cache = fs::read(&decisions).unwrap();
+    let torn = &cache[..cache.len() - 5];
+    fs::write(&decisions, torn).unwrap();
+    let note = f.vault.root().join(
+        std::str::from_utf8(&result.stdout)
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap(),
+    );
+    let edited = format!(
+        "{}\nOwner's later edit.\n",
+        fs::read_to_string(&note).unwrap()
+    );
+    fs::write(&note, &edited).unwrap();
+
+    for volume in [f.archive.as_path(), f.vault.root()] {
+        let offline = volume.with_extension("offline");
+        fs::rename(volume, &offline).unwrap();
+        assert!(!f
+            .cmd(&["lessons", "run", "--json"])
+            .output()
+            .unwrap()
+            .status
+            .success());
+        assert!(!volume.exists());
+        fs::rename(offline, volume).unwrap();
+    }
+    for _ in 0..2 {
+        f.ok(&["ingest", "--catch-up", "--json"]);
+    }
+    let log = f.cmd(&["mem", "log", "--json"]).output().unwrap();
+    assert!(log.status.success(), "{log:?}");
+    let rows: Vec<Value> = std::str::from_utf8(&log.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let outcomes = |id: &NoteId| {
+        rows.iter()
+            .filter(|r| r["proposal_id"] == id.as_str())
+            .map(|r| r["outcome"].as_str().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(outcomes(&unreviewed), ["held", "expired"]);
+    assert_eq!(outcomes(&rejected), ["held", "rejected"]);
+    assert_eq!(outcomes(&recent), ["held"]);
+    assert_eq!(outcomes(&accepted), ["held", "accepted"]);
+    let recovered = rows.iter().find(|r| r["outcome"] == "accepted").unwrap();
+    let at = OffsetDateTime::parse(recovered["at"].as_str().unwrap(), &Rfc3339).unwrap();
+    assert_eq!(
+        at.unix_timestamp(),
+        (old + time::Duration::days(1)).unix_timestamp()
+    );
+    assert_eq!(recovered["actor"], "owner");
+    let eval = f.ok(&["mem", "eval", "--policy", "own-words", "--json"]);
+    assert_eq!(eval["accepts"], 0);
+    assert_eq!(eval["rejects"], 1);
+    let pending = f.ok(&["mem", "inbox", "--json"]);
+    assert_eq!(pending.as_array().unwrap().len(), 1);
+    assert_eq!(pending[0]["id"], recent.as_str());
+    assert_eq!(fs::read(&decisions).unwrap(), torn);
+    assert_eq!(fs::read_to_string(note).unwrap(), edited);
     assert_eq!(f.calls(), 0);
 }
 
