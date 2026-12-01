@@ -54,11 +54,21 @@ pub fn request_another_refresh(vault: &Vault) -> io::Result<fs::File> {
     refresh_file(vault, PENDING_REFRESH)
 }
 
-fn age_snapshot_lease(vault: &Vault) -> Option<fs::File> {
+struct AgeLease(fs::File);
+
+impl Drop for AgeLease {
+    fn drop(&mut self) {
+        // A concurrent fork can briefly inherit this open file description.
+        // Release at the end of the snapshot even if that descriptor lives on.
+        let _ = self.0.unlock();
+    }
+}
+
+fn age_snapshot_lease(vault: &Vault) -> Option<AgeLease> {
     let lease = prompt_refresh_lock(vault).ok()?;
     lease.try_lock_shared().ok()?;
     matches!(fs::symlink_metadata(vault.lore_dir().join(PENDING_REFRESH)), Err(e) if e.kind() == io::ErrorKind::NotFound)
-        .then_some(lease)
+        .then_some(AgeLease(lease))
 }
 
 /// Mark a locally visible interruption without delaying a hook on collection.
@@ -550,11 +560,19 @@ mod tests {
         let eligible = |observation: Observation| observation.unused_since(&note, at(1));
         assert!(eligible(Observation::collect(&vault, at(91)).unwrap()));
 
+        // A duplicate open description outlives the snapshot, as it can
+        // between fork and exec in a different thread.
+        let snapshot = age_snapshot_lease(&vault).unwrap();
+        let duplicate = snapshot.0.try_clone().unwrap();
+        drop(snapshot);
+
         // A query has registered, but has not passed the lease to a worker yet.
         let (query, owned) = begin_prompt(&vault).unwrap();
         assert!(owned);
         assert!(!eligible(Observation::collect(&vault, at(91)).unwrap()));
+        query.unlock().unwrap();
         drop(query);
+        drop(duplicate);
 
         // Start another query after the collector read the gap. It must register
         // uncertainty before lookup and cannot complete a verified refresh inside this fold.
