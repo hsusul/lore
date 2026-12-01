@@ -813,6 +813,40 @@ fn preview_is_read_only_and_recomputes_from_changes_before_apply() {
 }
 
 #[test]
+fn connect_reports_a_disabled_codex_server_and_preserves_the_opt_out() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("codex");
+    fs::create_dir(&dir).unwrap();
+    let file = dir.join("config.toml");
+    let disabled = "[mcp_servers.archived]\ncommand='lorectl'\nargs=['mcp']\nenabled=false\n";
+    fs::write(&file, disabled).unwrap();
+    let report = connect(tmp.path(), |_| {});
+    assert!(
+        report.contains("MCP server    disabled (<tmp>/codex/config.toml, mcp_servers.archived)"),
+        "{report}"
+    );
+    assert!(!report.contains("To connect Codex's MCP server"));
+
+    assert!(apply(tmp.path()).status.success());
+    let edited = fs::read_to_string(&file).unwrap();
+    let config: serde_json::Value = toml::from_str(&edited).unwrap();
+    assert_eq!(config["mcp_servers"]["archived"]["enabled"], false);
+    assert_eq!(config["mcp_servers"].as_object().unwrap().len(), 1);
+    assert!(config["hooks"]["SessionEnd"].is_array());
+
+    fs::write(
+        &file,
+        format!("{edited}\n[mcp_servers.other]\ncommand='lore'\nargs=['mcp']\n"),
+    )
+    .unwrap();
+    let report = connect(tmp.path(), |_| {});
+    assert!(
+        report.contains("MCP server    connected (<tmp>/codex/config.toml, mcp_servers.other)"),
+        "{report}"
+    );
+}
+
+#[test]
 fn a_disabled_lore_hook_or_a_busy_writer_prevents_the_entire_edit() {
     use rustix::fs::{flock, FlockOperation};
 
