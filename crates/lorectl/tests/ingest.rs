@@ -412,3 +412,56 @@ fn hook_and_reconciliation_only_accept_transcripts_inside_source_roots() {
         .success());
     assert_eq!(counts(&archive), (0, 0));
 }
+
+#[test]
+fn catch_up_keeps_complete_records_when_the_final_utf8_character_is_interrupted() {
+    let (_tmp, archive, homes) = setup();
+    let session = "aaaaaaaa-0000-4000-8000-000000000011";
+    let path = homes.join(format!("claude/projects/-repo/{session}.jsonl"));
+    let first = claude_lines(session, "completefixture", 1);
+    let next = claude_lines(session, "laterfixture café", 1)
+        .replace(&format!("{session}-0000"), &format!("{session}-0001"));
+    let cut = next.find('é').unwrap() + 1;
+    let mut bytes = first.into_bytes();
+    bytes.extend_from_slice(&next.as_bytes()[..cut]);
+    std::fs::write(&path, &bytes).unwrap();
+
+    let catch_up = || {
+        let out = run(&archive, &homes, &["ingest", "--catch-up", "--json"]);
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let inspect = || {
+        let out = run(&archive, &homes, &["inspect", session, "--json"]);
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    assert_eq!(catch_up()["failed"], 0);
+    assert_eq!(inspect()["parse_status"], "partial");
+    assert_eq!(search(&archive, &homes, "completefixture"), 1);
+    assert_eq!(search(&archive, &homes, "laterfixture"), 0);
+    let conn = lore_core::storage::open_read_only(&archive.join("lore.db")).unwrap();
+    let stored: (usize, usize, bool) = conn
+        .query_row(
+            "SELECT a.size, i.last_offset, i.resume_json IS NULL
+         FROM source_artifact a JOIN ingest_state i ON a.id=i.source_artifact_id",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(stored, (bytes.len(), bytes.len() - cut, true));
+    drop(conn);
+    assert_eq!(catch_up()["ingested"], 0);
+
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(&next.as_bytes()[cut..])
+        .unwrap();
+    assert_eq!(catch_up()["ingested"], 1);
+    assert_eq!(inspect()["parse_status"], "ok");
+    assert_eq!(counts(&archive), (1, 2));
+    assert_eq!(search(&archive, &homes, "laterfixture"), 1);
+    assert_eq!(catch_up()["ingested"], 0);
+}
