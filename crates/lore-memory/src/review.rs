@@ -814,6 +814,16 @@ fn parse_decision(line: &str) -> Option<(NoteId, Decision)> {
     Some((id, decision))
 }
 
+/// Record a migration decision while the caller holds the staged vault lock.
+pub fn record_locked(
+    vault: &Vault,
+    _lock: &crate::vault::WriteLock,
+    id: &NoteId,
+    decision: &Decision,
+) -> Result<(), VaultError> {
+    record(vault, id, decision)
+}
+
 fn record(vault: &Vault, id: &NoteId, decision: &Decision) -> Result<(), VaultError> {
     let at = OffsetDateTime::now_utc()
         .format(&Rfc3339)

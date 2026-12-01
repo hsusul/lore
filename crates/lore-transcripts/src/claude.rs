@@ -117,7 +117,7 @@ fn ordinary(value: &Value) -> bool {
             .is_none_or(|origin| origin["kind"] == "human")
 }
 
-fn plain(text: &str) -> bool {
+pub(super) fn plain(text: &str) -> bool {
     // The harness records several synthetic notices as ordinary text.
     let trimmed = text.trim_start();
     !trimmed.is_empty()

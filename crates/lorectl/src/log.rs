@@ -54,7 +54,7 @@ pub(crate) fn read_events(
             let event: Value = serde_json::from_str(&line).map_err(|_| invalid(number))?;
             let action = event["op"].as_str().ok_or_else(|| invalid(number))?;
             let id = event["id"].as_str().ok_or_else(|| invalid(number))?;
-            if !matches!(action, "add" | "update" | "retire" | "undo")
+            if !matches!(action, "add" | "update" | "retire" | "undo" | "migration")
                 || NoteId::parse(id).is_err()
                 || ["title", "reason", "receipt"].iter().any(|field| {
                     event
