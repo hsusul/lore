@@ -48,6 +48,7 @@ fn seed(
 fn catch_up(root: &Path, vault: &Vault, cap: usize) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_lorectl"))
         .env_clear()
+        .current_dir(root)
         .env(
             "PATH",
             format!("{}:/usr/bin:/bin", root.join("bin").display()),
@@ -73,14 +74,34 @@ fn catch_up_requires_budget_and_agreement_and_keeps_independent_receipts() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let (vault, _) = Vault::init(&root.join("vault")).unwrap();
-        let rule = "Require a signed-off lint result.";
+        let same_repo_merge = expected == Some("merge");
+        let (first_title, first_rule, first_quote, second_title, second_rule, second_quote) =
+            if same_repo_merge {
+                (
+                    "Run unit tests before commit",
+                    "Run unit tests before committing.",
+                    "Run unit tests before every commit.",
+                    "Test before committing",
+                    "Before a commit, run the unit tests.",
+                    "Before committing, run all unit tests.",
+                )
+            } else {
+                (
+                    "Signed lint",
+                    "Require a signed-off lint result.",
+                    "Always require signed lint.",
+                    "Signed lint results",
+                    "Require a signed-off lint result.",
+                    "Require signed lint before release.",
+                )
+            };
         let (_, a) = seed(
             &vault,
             ATLAS,
             "session-a",
-            "Signed lint",
-            rule,
-            "Always require signed lint.",
+            first_title,
+            first_rule,
+            first_quote,
         );
         let (path, b) = seed(
             &vault,
@@ -90,12 +111,12 @@ fn catch_up_requires_budget_and_agreement_and_keeps_independent_receipts() {
             } else {
                 "session-b"
             },
-            "Signed lint results",
-            rule,
+            second_title,
+            second_rule,
             if same_source {
-                "Always require signed lint."
+                first_quote
             } else {
-                "Require signed lint before release."
+                second_quote
             },
         );
         if hand_edit {
@@ -135,11 +156,8 @@ fn catch_up_requires_budget_and_agreement_and_keeps_independent_receipts() {
             assert_eq!(active.len(), 1);
             assert_eq!(active[0].1.scope == Scope::Global, op == "promote");
             assert_eq!(active[0].1.sources.len(), 2);
-            assert!(active[0].1.body.contains("Always require signed lint."));
-            assert!(active[0]
-                .1
-                .body
-                .contains("Require signed lint before release."));
+            assert!(active[0].1.body.contains(first_quote));
+            assert!(active[0].1.body.contains(second_quote));
             assert_eq!(log.lines().count(), 4);
         } else {
             assert_eq!(active.len(), 2);
@@ -271,5 +289,91 @@ fn conflicting_undo_and_changes_during_judgment_preserve_sources() {
             .unwrap()
             .iter()
             .all(|(_, n)| n.status == Status::Active && n.scope != Scope::Global));
+    }
+}
+
+fn native_receipt(row: &mut Value) {
+    fn digest(data: &str) -> String {
+        format!("{:x}", Sha256::digest(data.as_bytes()))
+    }
+    let quote = row["receipt"].as_str().unwrap();
+    let turn = format!("turn-{}", row["session"].as_str().unwrap());
+    let block_hash = digest(quote);
+    let receipt = digest(
+        &json!([
+            "lore-receipt-v1",
+            row["repo"],
+            row["agent"],
+            row["session"],
+            turn,
+            ["timestamp", row["date"], 0],
+            0,
+            block_hash,
+            0,
+            quote.len()
+        ])
+        .to_string(),
+    );
+    row["receipt_source"] = json!({"turn_id":turn,"record_id":null,"timestamp":row["date"],"occurrence":0,"line":1,"block":0,"block_sha256":block_hash,"start_byte":0,"end_byte":quote.len()});
+    row["receipt_version"] = json!(1);
+    row["receipt_key"] = json!(receipt);
+    row["key"] = json!(digest(
+        &json!(["lore-operation-v2", receipt, "add", null]).to_string()
+    ));
+}
+
+#[test]
+fn matching_quotes_need_independent_native_receipts_and_complete_agent_bindings() {
+    for scenario in ["native", "legacy", "unverified-agent"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let (vault, _) = Vault::init(&root.join("vault")).unwrap();
+        let rule = "Always require signed lint.";
+        let (path, mut a) = seed(&vault, ATLAS, "one", "Signed lint", rule, rule);
+        let (_, mut b) = seed(&vault, BIRCH, "two", "Signed lint", rule, rule);
+        if scenario != "legacy" {
+            native_receipt(&mut a);
+            native_receipt(&mut b);
+        }
+        if scenario == "unverified-agent" {
+            let (_, mut note) = vault
+                .notes()
+                .unwrap()
+                .into_iter()
+                .find(|(p, _)| p == &path)
+                .unwrap();
+            note.sources
+                .push(lore_memory::note::SourceRef::parse("claude-code:one").unwrap());
+            vault.write(&path, &note).unwrap();
+            a["after_hash"] = json!(format!(
+                "{:x}",
+                Sha256::digest(vault.read(&path).unwrap().as_bytes())
+            ));
+        }
+        fs::write(vault.lore_dir().join("log.jsonl"), format!("{a}\n{b}\n")).unwrap();
+        fs::create_dir(root.join("bin")).unwrap();
+        let provider = root.join("bin/claude");
+        fs::write(
+            &provider,
+            "#!/bin/sh\ncat >/dev/null\ntouch \"$HOME/called\"\necho '{\"result\":\"[true]\"}'\n",
+        )
+        .unwrap();
+        fs::set_permissions(provider, fs::Permissions::from_mode(0o755)).unwrap();
+        let out = catch_up(root, &vault, 1);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let promoted = scenario == "native";
+        assert_eq!(root.join("called").exists(), promoted);
+        assert_eq!(
+            vault
+                .notes()
+                .unwrap()
+                .iter()
+                .any(|(_, n)| n.scope == Scope::Global),
+            promoted
+        );
     }
 }

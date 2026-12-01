@@ -150,13 +150,13 @@ impl Candidate {
                 continue;
             }
             blocks.push(format!("{date} · {source} · {}\n\n{quote}", note.scope));
-            evidence.push(json!({"key":key,"agent":agent,"session":session,"scope":event["scope"],"date":date,"quote":quote}));
+            evidence.push(json!({"key":key,"agent":agent,"session":session,"scope":event["scope"],"date":date,"quote":quote,"receipt_key":event["receipt_key"]}));
         }
         if evidence.is_empty()
             || note.sources.iter().any(|s| {
                 !evidence
                     .iter()
-                    .any(|e| Some(s.session.as_str()) == e["session"].as_str())
+                    .any(|e| e["agent"] == s.agent.as_str() && e["session"] == s.session.as_str())
             })
         {
             return None;
@@ -232,9 +232,13 @@ fn eligible_pair(a: &Candidate, b: &Candidate) -> Option<f32> {
     if a.note.scope != b.note.scope
         && (a.note.note_type != NoteType::Convention
             || a.evidence.iter().any(|x| {
-                b.evidence
-                    .iter()
-                    .any(|y| x["session"] == y["session"] || x["quote"] == y["quote"])
+                b.evidence.iter().any(|y| {
+                    x["session"] == y["session"]
+                        || (x["quote"] == y["quote"]
+                            && (!x["receipt_key"].is_string()
+                                || !y["receipt_key"].is_string()
+                                || x["receipt_key"] == y["receipt_key"]))
+                })
             }))
     {
         return None;
