@@ -383,11 +383,48 @@ fn catch_up_recovers_a_withdrawal_committed_before_its_callback() {
             .notes
             .len()
     };
+    // This wake also owes a policy maintenance pass, even with lessons
+    // disabled. A dirty note blocks reconciliation and keeps that work pending.
+    use lore_memory::{policy_log, policy_store};
+    policy_store::relocate(&f.vault, &f.archive).unwrap();
+    let db = storage::open(&f.archive.join(ARCHIVE_DB_FILENAME)).unwrap();
+    settings::set(&db, "lessons.auto", r#"{"enabled":false}"#).unwrap();
+    drop(db);
+    let old = time::OffsetDateTime::now_utc() - time::Duration::days(31);
+    let held = inbox::Proposal::from_line(&json!({
+        "id": lore_memory::note::NoteId::generate().as_str(), "agent":"codex", "session":"earlier",
+        "scope":"global", "type":"convention", "title":"An old proposal", "body":"Pending review.",
+        "proposed_at":old.format(&time::format_description::well_known::Rfc3339).unwrap()
+    }).to_string()).unwrap();
+    let held = inbox::propose(&f.vault, held).unwrap();
+    let proof = policy_log::FilingEvidence {
+        version: lore_memory::own_words::VERSION.into(),
+        receipts: vec![],
+        reason: "unverified".into(),
+    };
+    policy_log::hold(&f.vault, &held, &proof, old).unwrap();
+    let expirations = || {
+        policy_log::events(&f.vault)
+            .unwrap()
+            .iter()
+            .filter(|row| row["outcome"] == "expired" && row["proposal_id"] == held.id.as_str())
+            .count()
+    };
+    let note_path = f.vault.root().join(f.vault.find(note.id.as_str()).unwrap());
+    let original = fs::read_to_string(&note_path).unwrap();
+    fs::write(&note_path, format!("{original}\nOwner draft.\n")).unwrap();
+    f.ok(&["ingest", "--catch-up", "--json"]);
+    assert_eq!(expirations(), 0);
+    fs::write(&note_path, original).unwrap();
+
     assert_eq!(in_scope(), 1);
     f.ok(&["ingest", "--catch-up", "--json"]);
     assert_eq!(in_scope(), 0);
+    assert_eq!(expirations(), 1);
     f.ok(&["ingest", "--catch-up", "--json"]);
     assert_eq!(in_scope(), 0);
+    assert_eq!(expirations(), 1);
+    assert_eq!(f.calls(), 0);
 }
 
 #[test]
