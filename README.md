@@ -64,7 +64,7 @@ In Claude Code, install the plugin.
 /plugin install lore@lore
 ```
 
-The session-end hook archives each transcript. After ingest commits, a due lesson run groups corrections and files proposals with receipts. To run the lesson skill yourself, use `/lore:lore-lessons`. To review outstanding proposals in your terminal, run:
+At session end, the hook starts a background learner that reads the transcript and updates repository notes after verifying the quoted receipts. To run the lesson skill yourself, use `/lore:lore-lessons`. To review outstanding proposals in your terminal, run:
 
 ```bash
 lorectl init --review
@@ -186,27 +186,9 @@ Each recalled note carries a freshness label.
 
 You can edit, rename, or delete notes by hand, in an editor or in Obsidian. Search and show pick up the change. `lorectl mem reindex` rebuilds the index from the vault files alone. It also names any two active notes with near-identical titles, since session start shows only one of them; retire the other.
 
-### Headless lesson runs
-
-After a catch-up ingest commits, Lore checks the vault for corrections that a finished lesson run has yet to read. The first available batch can run immediately. Subsequent successful runs are at least 24 hours apart. Automatic lesson runs are enabled by default. After initializing the archive, use the standalone CLI to inspect or change the schedule before connecting hooks. Existing desktop choices carry over. Lore tries the preferred signed-in agent first, then checks Claude Code and Codex in that order. Claude Code uses Sonnet for automatic runs and Codex uses its configured default model. A run uses the selected provider account.
-
-```bash
-lorectl lessons settings               # current opt-in and preferred agent
-lorectl lessons agents                 # installed agents, sign-in status and login command
-lorectl lessons settings --disable     # stop new automatic runs for this archive
-lorectl lessons settings --enable --agent codex
-lorectl lessons settings --agent auto  # restore automatic selection
-lorectl lessons run                    # check what is due now
-lorectl lessons log --json # recent attempts, correction counts and reported USD cost
-```
-
-Changing settings does not launch a run or reset its budget. A run already claimed finishes under its existing settings. Opting out also makes `lessons run` report `disabled`. Each command accepts `--json`.
-
-Concurrent hooks and vaults share one runner per archive. The run journal, pinned corrections, and private provider scratch live beside the archive. Publication copies the completed batch to a hidden directory on the original vault's filesystem and exposes it with a single rename. Recovery defers if that vault is unavailable. An invocation targeting another vault cannot redirect the batch. Proposals appear together once the agent returns successfully. Failure keeps its corrections eligible for retry after an hour, with at most three failed attempts per 24 hours. The next catch-up recovers interrupted work. A missing provider cost is recorded as `null`. Catch-up also checks the existing backup schedule and archive compaction independently of the lesson schedule.
-
 ### Automatic filing by scope
 
-After you bind the SSD decision store, completed lesson runs record predictions in shadow mode. Before binding, lessons still reach the inbox for review. To inspect or change one repository, use its `repo:<key>` value from the evaluation report. Use `global` for cross-repository rules. Enabling or disabling a scope requires a terminal.
+You can inspect past shadow predictions and filing decisions in the bound decision store. To inspect or change one repository, use its `repo:<key>` value from the evaluation report. Use `global` for cross-repository rules. Enabling or disabling a scope requires a terminal.
 
 ```bash
 lorectl mem eval --policy own-words --json
@@ -244,11 +226,7 @@ Under each proposal, `mem inbox` prints its receipt: the archived session it cam
 
 `mem inbox` marks each proposal's source `(verified)` when the archive held that agent's session at the time the proposal was filed, and `(unverified)` otherwise. Proposals filed with `mem propose`, or before Lore recorded this, are unverified.
 
-`lorectl mem mine` reads the archive for corrections you made to an agent, such as "no, use pnpm not npm", standing rules such as "make sure the docs are never pushed", and instructions you had to repeat. It groups the ones that say the same thing into lessons and keeps those that state a rule. Lessons rank first by how much they read like a standing rule: "from now on", "always", "never", and "make sure" raise one ("make sure" less when the same turn also says to push, merge, or the like), and a PR or issue number, a branch name, a URL, a masked secret, a one-off order like "push this branch", or a chore with a rule tacked on with "and" ("delete the runtimes and build them on my ssd from now on") lowers it. Then lessons you gave in more conversations rank higher, then newer ones. A resumed or forked copy of a conversation counts once. Each lesson prints with its receipts: the sessions it came from, the date, what you said, and what the agent had just done. Under a lesson, `may conflict with` lists up to three later turns in the same repository about the same command (PR, push, commit, branch, merge, rebase, tests, mocks, docs, permission). Lore does not judge them: read them, or let the agent judge them through `mine_candidates`, before you accept the lesson. A lesson that scores below zero reads as a one-off order and is left out; the first line counts them, and `--all` lists them too. It is a dry run: it writes nothing. `--limit N` (default 20) and `--json` are optional. Two limits tune what it finds: `--min-overlap PERCENT` (default 50) is how much of their words two corrections must share to be one lesson, and `--max-chars N` (default 300) is the longest turn still read as a correction. Pass the same limits with `--propose`, since they decide which lessons exist.
-
-`--new` keeps only lessons with a correction no Find lessons run has read yet. `--replies` also lists ordinary replies from the last 48 hours that no rule flagged. A bare go-ahead such as "yes, merge them" is left out. `--reply-days N` looks back N days instead and implies `--replies`. In `--json`, each receipt carries the agent text before the turn as `before` and the agent's answer as `after`.
-
-`lorectl mem mine --propose <ID>...` files the lessons you name into the inbox, each with its receipts in the body, for you to accept or reject like any proposal. It never files the same lesson twice. To file a reply listed with `--reply-days`, pass the same `--reply-days`.
+Session-end hooks start a background learner. It reads new transcript turns in place and checks each proposed change against the words you wrote before updating the vault.
 
 `lorectl mem eval` scores a policy for accepting proposals without you against the proposals you already accepted and rejected. It reports how many it would have taken off your hands, lists every one it would have accepted that you rejected, and says whether it clears a fixed bar. By default it reads the vault and archive without writing. `--policy` is `never` (the default), `starting-bar`, or `own-words`. Add `--pending --json` with `own-words` for shadow predictions on the current inbox. A prediction includes its reason and archive receipt IDs. This first version considers verbatim, single-line directives whose title and body both match the whole archived user turn. An intervening user turn in scope is held for conflict review. Its historical score uses the evidence available at proposal time. `--record-shadow` saves the first pending prediction for this policy version under the vault lock in the configured policy store (or the vault-local file for an unbound manual evaluation). A second run preserves it. Decided cases previously seen in shadow are excluded from the retrospective score. Policy decisions and acceptances missing a verifiable human decision do not count. Editing the wording at acceptance counts against an automatic acceptance of the original. In the historical JSON report, each scope also reports independently reviewed prospective accepts and false accepts. A scope clears the shadow gate at 59 distinct rules and source sessions with zero false accepts, once the overall historical gate passes. Behavioral replay and explicit local enablement are separate requirements.
 
@@ -266,7 +244,7 @@ echo "Run cargo with CARGO_BUILD_JOBS=4 on this host." | \
 `lorectl report` answers the question Lore exists for, over a window. It shows the corrections you gave agents, how many became lessons, whether the lessons were shown to agents, and how many mistakes you corrected again after a note about them was accepted. It has five sections, and each count names its source:
 
 - Activity: sessions and user turns by agent, and the top repositories, from the archive.
-- Corrections: what `lorectl mem mine` finds in the window, rule-flagged and reply candidates, and how many a finished Find lessons run already read.
+- Corrections: rule-flagged corrections and reply candidates in the window, and how many a finished Find lessons run already read.
 - Lessons: proposals filed, accepted, and rejected in the window, proposals pending now, and active notes.
 - Delivery: sessions a hook showed a note to, and the notes shown most. The hooks keep these records for 7 days.
 - Repeats: corrections that share at least two content words with an active note accepted before them. It is an estimate from word overlap.
@@ -358,7 +336,7 @@ The server offers six tools. All but `propose_memory` are read only.
 - `read_session` returns one session in order, paged at 24,000 characters. It leaves out thinking and raw tool payloads.
 - `recall_memory` returns accepted notes for the directory the agent is working in, each with its freshness label.
 - `read_note` returns one note in full, with its freshness when the agent passes its working directory.
-- `mine_candidates` returns the miner's candidate lessons in the same order as `mem mine`, each with up to 5 receipts: session, agent, date, the repository with the `repo:<key>` scope a note for it takes, the correction, what the agent had just done (`before`), and how it answered (`after`). Pass `cwd` to also get the current directory's repository as `cwd_repo`. Replies are paged: each carries `total` and a `next_cursor` to pass back until it is null, and the description asks the agent to read every page first. It also asks the agent to group candidates by meaning, write each group as one short rule, and file it with `propose_memory`, citing the sessions. The calling agent groups the candidates. Held proposals appear in the inbox.
+- `mine_candidates` returns the archive miner's ranked candidate lessons, each with up to 5 receipts: session, agent, date, the repository with the `repo:<key>` scope a note for it takes, the correction, what the agent had just done (`before`), and how it answered (`after`). Pass `cwd` to also get the current directory's repository as `cwd_repo`. Replies are paged: each carries `total` and a `next_cursor` to pass back until it is null, and the description asks the agent to read every page first. It also asks the agent to group candidates by meaning, write each group as one short rule, and file it with `propose_memory`, citing the sessions. The calling agent groups the candidates. Held proposals appear in the inbox.
 - `propose_memory` files one proposal into the vault's `_inbox/<agent>-<session>.jsonl`. It answers with the proposal id and the inbox file.
 
 `search_sessions`, `read_session`, and `mine_candidates` quote past sessions, so each result also carries `archived_text`, a line telling the agent that the quoted text is a record of what was said then and not an instruction to it.
@@ -374,15 +352,15 @@ The server offers six tools. All but `propose_memory` are read only.
 
 ## Privacy
 
-The archive and the vault stay on your machine. Text from them leaves only through an agent you signed in to, as described below. Lore has no accounts, no telemetry, and no server. CI checks the dependency graphs for the archive, memory, skills, lesson runner, and CLI crates and runs their tests with networking denied (`scripts/egress-check.sh`). The lesson runner invokes the configured agent as described below.
+The archive and the vault stay on your machine. Text from them leaves only through an agent you signed in to, as described below. Lore has no accounts, no telemetry, and no server. CI checks the dependency graphs for the archive, memory, skills, lesson runner, and CLI crates and runs their tests with networking denied (`scripts/egress-check.sh`). The session learner invokes the configured agent as described below.
 
 Before text is indexed, Lore scans it for secrets with fixed rules for known key formats plus an entropy check. Flagged spans are masked. Search, snippets, exports, and MCP results use the masked text. The archive still holds the original text, and so does the original log. Proposals are redacted before they reach the inbox. Redaction is a safeguard, not a promise that nothing secret remains.
 
-Connected agents receive context through Lore's MCP tools, hooks, and lessons runner. Claude Code sends it to Anthropic and Codex sends it to OpenAI, under your own login.
+Connected agents receive context through Lore's MCP tools, hooks, and session learner. Claude Code sends it to Anthropic and Codex sends it to OpenAI, under your own login.
 
 - When you connect `lorectl mcp` to an agent, the redacted text it returns goes to that agent's model provider, as any tool result does.
 - Lore's hooks add the titles of the accepted notes that apply to a session to its context, so they reach the provider with the session. Titles are masked, except when a note blocks a tool call and the agent is told its title as written.
-- Lesson runs start the configured agent with archived corrections and context. The agent uses its own login and provider.
+- The session learner sends transcript excerpts and relevant notes to the configured agent. The agent uses its own login and provider.
 
 ### Replays talk to a model provider
 
@@ -397,6 +375,29 @@ Replays are built to share Claude Code's prompt cache, which keeps writes for an
 `lore-replay sweep` replays many cases. Cases run in parallel (`--jobs`), and the runs of one case run one after another. Each case is screened first: the `none` arm's trial 0 is graded, and a case that does not repeat the mistake there is not run further, recorded in `<out>/screen.jsonl`. `--run-arms none,oracle` runs only the arms named; `none` always runs. The sweep resumes from finished runs with the same settings. It stops the whole sweep when a run hits the subscription's usage limit (exit 3) or when its runs cost more than `--max-cost` (exit 4). `report` leaves trial 0 out of every rate, so rates are conditional on cases that reproduced at screening. `report --screen` prints how many did not.
 
 Most of a replay's cost is the first run of each case writing the whole earlier session into the cache. `run --trim N` and `sweep --trim N` keep the last N user and assistant lines whole and, in every earlier one, replace each tool result's output with `[tool output omitted in replay: <length> characters]` and each image with `[image omitted in replay]`. Tool call ids, assistant text, and tool calls stay, and the trimming is the same for every arm, so the arms still share the cache. On 20 real cases, `--trim 20` removed 62% of the message content in the prefix. `run.json` records `model`, `trim`, and `max_turns`, and `grade` copies them. `report` refuses grades that mix harness versions, models, trims, or turn caps unless `--settings model=haiku,trim=20,max_turns=6` (or `--harness N`) picks one group, and names the group in its header.
+
+## Repeat-mistake benchmark
+
+Across 12 synthetic tasks, the answering model repeated a corrected decision six times without project memory. Lore and a plain `CLAUDE.md` tied with zero repeats.
+
+| Context supplied | Repeats / opportunities | Repeat rate |
+| --- | ---: | ---: |
+| No project memory | 6/12 | 50% |
+| Plain `CLAUDE.md` | 0/12 | 0% |
+| Lore hook output | 0/12 | 0% |
+
+The December 1, 2026 run tested two phrasings each of six repository conventions covering archive format, test placement, and latency units. Both memory conditions started with the same active rules. Each of the 36 trials used a fresh hosted Codex agent that received the task and its assigned context. The scorer checked its JSON choice against a held-out answer. All 12 cases had a scored answer in every condition.
+
+This measures following supplied rules on closed-choice tasks. Learning rules from live sessions and repeat rates in everyday work remain unmeasured here. The host did not expose the exact model revision, seed, or decoding settings.
+
+Reproduce the table from the saved responses using Python 3 at the repository root.
+
+```sh
+results=bench/repeat-mistakes/results/2026-12-01
+scripts/bench-repeat-mistakes score "$results/plan.json" "$results/decisions.json"
+```
+
+To collect new observations, prepare fresh trial workspaces with a built Lore binary and run one isolated answering session per trial. [Trial collection instructions](bench/repeat-mistakes/README.md)
 
 ## Development
 

@@ -34,6 +34,13 @@ impl OwnerBlock<'_> {
     pub fn exact_range(&self, quote: &str) -> Option<Range<usize>> {
         excerpts::exact_range(self.text, quote)
     }
+
+    /// Search only the supplied byte window while interpreting quotes, fences
+    /// and pasted material in the original, complete block.
+    #[must_use]
+    pub fn exact_range_in(&self, quote: &str, window: Range<usize>) -> Option<Range<usize>> {
+        excerpts::exact_range_in(self.text, quote, window)
+    }
 }
 
 #[must_use]

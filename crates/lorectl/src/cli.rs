@@ -53,7 +53,8 @@ pub enum Command {
     Connect,
     Install,
     Doctor,
-    Lessons,
+    /// Synchronize committed notes with an explicitly configured Git remote.
+    Sync,
 }
 
 /// Every command, in the order `--help` lists them.
@@ -75,7 +76,7 @@ pub const COMMANDS: &[Command] = &[
     Command::Connect,
     Command::Install,
     Command::Doctor,
-    Command::Lessons,
+    Command::Sync,
     Command::Report,
 ];
 
@@ -99,7 +100,7 @@ impl Command {
             Command::Mcp => "mcp",
             Command::Skills => "skills",
             Command::Mem => "mem",
-            Command::Lessons => "lessons",
+            Command::Sync => "sync",
             Command::Connect => "connect",
             Command::Install => "install",
             Command::Doctor => "doctor",
@@ -125,11 +126,9 @@ impl Command {
             Command::Mcp => "MCP server on stdin/stdout; run by an agent, not a person",
             Command::Skills => "`ls` every agent skill folder, or `doctor` to report problems",
             Command::Mem => "Memory notes in a git vault; see Memory below",
-            Command::Lessons => {
-                "Configure automatic lessons, check what is due, and read the run log"
-            }
             Command::Install => "Connect installed agents to Lore hooks and MCP",
             Command::Doctor => "Check agent integration settings and an optional native transcript",
+            Command::Sync => "Sync vault notes with a Git remote (configure with --remote URL)",
             Command::Connect => "Show whether Claude Code and Codex use Lore, and how to connect",
         }
     }
@@ -153,9 +152,9 @@ impl Command {
             | Command::Mcp
             | Command::Skills
             | Command::Mem
-            | Command::Lessons
             | Command::Install
             | Command::Doctor
+            | Command::Sync
             | Command::Connect
             | Command::Report => true,
         }
@@ -174,7 +173,7 @@ impl Command {
             Command::Inspect => Some("SESSION_ID"),
             Command::Hook => Some("EVENT"),
             Command::Skills => Some("SUBCOMMAND"),
-            Command::Lessons | Command::Mem | Command::Archive => Some("SUBCOMMAND"),
+            Command::Mem | Command::Archive => Some("SUBCOMMAND"),
             Command::Init
             | Command::Scan
             | Command::Ingest
@@ -185,6 +184,7 @@ impl Command {
             | Command::Mcp
             | Command::Install
             | Command::Doctor
+            | Command::Sync
             | Command::Connect => None,
         }
     }
@@ -229,7 +229,7 @@ pub struct Invocation {
     pub no_compact: bool,
     /// `--file <PATH>`. Native transcript to queue with `ingest` or check with `doctor`.
     pub file: Option<PathBuf>,
-    /// `--catch-up`. Only `ingest` takes it: drain the queue and reconcile.
+    /// `--catch-up`. Discover missed sessions for `learn` or drain the archive queue for `ingest`.
     pub catch_up: bool,
     /// Apply missing Codex config entries, only for `connect`.
     pub apply: bool,
@@ -300,19 +300,14 @@ where
                 );
             }
             Short('V') | Long("version") => version = true,
-            Long(flag @ ("enable" | "disable" | "agent"))
-                if command == Some(Command::Lessons) && operand.as_deref() == Some("settings") =>
-            {
-                rest.push(format!("--{flag}"));
-                if flag == "agent" {
-                    rest.push(
-                        parser
-                            .value()
-                            .map_err(usage)?
-                            .to_string_lossy()
-                            .into_owned(),
-                    );
-                }
+            Long("remote") if command == Some(Command::Sync) && rest.is_empty() => {
+                rest.push(
+                    parser
+                        .value()
+                        .map_err(usage)?
+                        .into_string()
+                        .map_err(|_| CliError::Usage("remote must be UTF-8".into()))?,
+                );
             }
             Long("json") => json = true,
             Long("patch") => patch = true,
@@ -384,7 +379,12 @@ where
             Some(command) => {
                 // Checked here, before anything opens an archive, so "you forgot
                 // the query" is not reported as an archive problem.
-                match (command.operand(), operand.is_some()) {
+                let required = if command == Command::Learn && catch_up {
+                    None
+                } else {
+                    command.operand()
+                };
+                match (required, operand.is_some()) {
                     (Some(name), false) => {
                         return Err(CliError::Usage(format!(
                             "`lorectl {}` needs a {name}",
@@ -418,24 +418,26 @@ where
                         command,
                         Command::Init
                             | Command::Mem
+                            | Command::Doctor
+                            | Command::Sync
                             | Command::Learn
                             | Command::Pause
                             | Command::Resume
-                            | Command::Lessons
                             | Command::Report
                     )
                 {
                     return Err(CliError::Usage(
-                        "--vault works only with `lorectl init`, `lorectl mem`, `lorectl learn`, `lorectl lessons`, and \
+                        "--vault works only with `lorectl init`, `lorectl mem`, `lorectl learn`, `lorectl pause`, `lorectl resume`, `lorectl sync`, and \
                          `lorectl report`"
                             .into(),
                     ));
                 }
-                if file.is_some() && !matches!(command, Command::Doctor | Command::Ingest)
-                    || catch_up && command != Command::Ingest
+                if file.is_some() && !matches!(command, Command::Ingest | Command::Doctor)
+                    || catch_up && !matches!(command, Command::Ingest | Command::Learn)
                 {
                     return Err(CliError::Usage(
-                        "--file requires ingest or doctor; --catch-up requires ingest".into(),
+                        "--file requires ingest or doctor; --catch-up requires ingest or learn"
+                            .into(),
                     ));
                 }
                 if dry_run && (command != Command::Connect || apply)
@@ -560,7 +562,7 @@ mod tests {
             [
                 "archive", "init", "scan", "ingest", "learn", "pause", "resume", "status",
                 "inspect", "search", "hook", "mcp", "skills", "mem", "connect", "install",
-                "doctor", "lessons", "report"
+                "doctor", "sync", "report"
             ]
         );
     }
@@ -703,7 +705,7 @@ mod tests {
         assert_eq!(exit::exit_code(&err), USAGE);
         assert_eq!(
             err.to_string(),
-            "--vault works only with `lorectl init`, `lorectl mem`, `lorectl learn`, `lorectl lessons`, and `lorectl report`"
+            "--vault works only with `lorectl init`, `lorectl mem`, `lorectl learn`, `lorectl pause`, `lorectl resume`, `lorectl sync`, and `lorectl report`"
         );
     }
 

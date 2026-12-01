@@ -26,10 +26,8 @@ mod hook;
 mod ingest;
 mod init;
 mod learn;
-mod lessons;
 mod mcp;
 mod mem;
-mod mine;
 mod pause;
 mod policy_history;
 mod query;
@@ -39,6 +37,7 @@ mod review;
 mod scan;
 mod skills;
 mod status;
+mod sync;
 mod worktree;
 
 use std::io::Write;
@@ -83,20 +82,24 @@ fn run() -> Result<u8, CliError> {
             Err(CliError::NotImplemented(command.name()))
         }
         Action::Run(cli::Command::Archive) => archive::run(&invocation),
-        Action::Run(cli::Command::Lessons) => lessons::run(&invocation),
         Action::Run(cli::Command::Init) => init::run(&invocation),
         Action::Run(cli::Command::Scan) => scan::run(&invocation),
         Action::Run(cli::Command::Ingest) => ingest::run(&invocation),
         Action::Run(cli::Command::Learn) => {
-            let file = invocation
-                .operand
-                .as_deref()
-                .ok_or_else(|| CliError::Usage("learn requires a transcript".into()))?;
             let vault = lore_memory::vault::resolve_dir(invocation.vault.as_deref())?;
-            let cwd = std::env::current_dir().map_err(|_| CliError::NotARepository)?;
-            learn::run(&vault, std::path::Path::new(file), &cwd).map_err(CliError::Learner)?;
+            if invocation.catch_up {
+                learn::catch_up::run(&vault).map_err(CliError::Learner)?;
+            } else {
+                let file = invocation
+                    .operand
+                    .as_deref()
+                    .ok_or_else(|| CliError::Usage("learn requires a transcript".into()))?;
+                let cwd = std::env::current_dir().map_err(|_| CliError::NotARepository)?;
+                learn::run(&vault, std::path::Path::new(file), &cwd).map_err(CliError::Learner)?;
+            }
             Ok(exit::OK)
         }
+        Action::Run(cli::Command::Sync) => sync::run(&invocation),
         Action::Run(command @ (cli::Command::Pause | cli::Command::Resume)) => {
             let path = lore_memory::vault::resolve_dir(invocation.vault.as_deref())?;
             let vault = lore_memory::vault::Vault::open(&path)?;

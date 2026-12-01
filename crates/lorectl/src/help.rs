@@ -17,14 +17,13 @@ use crate::exit;
 pub fn usage_for(topic: Option<Command>) -> String {
     match topic {
         Some(Command::Archive) => crate::archive::USAGE.to_string(),
-        Some(Command::Lessons) => crate::lessons::USAGE.to_string(),
         Some(Command::Mem) => crate::mem::USAGE.to_string(),
         Some(Command::Skills) => SKILLS_USAGE.to_string(),
         Some(Command::Mcp) => MCP_USAGE.to_string(),
         Some(Command::Hook) => HOOK_USAGE.to_string(),
         Some(Command::Install) => "lore install\nConnect detected Claude Code and Codex profiles to Lore hooks and MCP. Changed configuration files are backed up beside the original. Review new Codex hooks with /hooks.\n".into(),
-        Some(Command::Learn) => "Usage: lorectl learn TRANSCRIPT [--vault DIR]\nRead a Claude Code or Codex transcript and learn notes for the current repository.\n".to_owned(),
         Some(Command::Doctor) => "Usage: lorectl doctor [--file TRANSCRIPT]\nCheck native agent configuration and hook approvals. Optionally check a native transcript for format errors. Exits 1 when a check needs attention.\n".into(),
+        Some(Command::Learn) => "Usage: lorectl learn TRANSCRIPT [--vault DIR]\n       lorectl learn --catch-up [--vault DIR]\nRead one native transcript or catch up on missed Claude Code and Codex sessions in their original repositories.\n".to_owned(),
         Some(Command::Pause) => "Usage: lorectl pause [--vault DIR]\nPause learning for this vault. Recall remains available.\n".into(),
         Some(Command::Resume) => "Usage: lorectl resume [--vault DIR]\nResume learning. Turns recorded during the pause stay excluded.\n".into(),
         Some(Command::Connect) => CONNECT_USAGE.to_string(),
@@ -105,7 +104,7 @@ Hooks (lorectl hook <EVENT> [--archive <DIR>]):
                       and can add, update, or retire repository notes.
                       When an archive exists, the hook also queues the path
                       and starts `lorectl ingest --catch-up` detached.
-                      session-start also wakes archive catch-up.
+                      session-start also wakes the learner and archive to catch up on missed sessions.
     Notes are for `cwd` in the hook JSON on stdin, else the current
     directory. LORE_VAULT_DIR names the vault; otherwise ~/Lore.
     Agents run these hooks. Scans and learning run in the background.
@@ -193,7 +192,7 @@ Options:
     --json            Machine-readable output where a command supports it.
     --patch           With `inspect`: also print each recorded patch.
     --file <PATH>     With `ingest`: queue this transcript, then ingest it
-                      and anything else queued. With `doctor`: check its format.
+                      and anything else queued.
     --catch-up        With `ingest`: ingest what the queue names, then every
                       transcript changed since the last finished catch-up,
                       in bounded batches. Exits 5 when another Lore process
@@ -214,7 +213,7 @@ Options:
     --review          With `init`: offer each lesson to keep, skip, or edit.
                       Opt in at a terminal with `--review`. `--no-review`
                       turns it off. Refused without a terminal.
-    --vault <DIR>     With `init`, `mem`, `lessons`, and `report`: the vault directory.
+    --vault <DIR>     With `init`, `mem`, `learn`, `pause`, `resume`, `sync`, and `report`: the vault directory.
     -h, --help        Print this help.
     -V, --version     Print the version.
 
