@@ -88,7 +88,7 @@
 //! `session-end` detaches the learner when the hook supplies an absolute
 //! `transcript_path`. The learner reads that file directly and writes to the vault.
 //! With an archive database, the hook also queues the path and wakes detached
-//! archive catch-up (`crate::ingest`). `session-start` wakes archive catch-up
+//! archive catch-up (`crate::ingest`). `session-start` wakes learner and archive catch-up
 //! after its output to pick up sessions that ended while the archive was absent.
 //!
 //! No hook scans in the foreground. A scan is unbounded — it can walk hundreds
@@ -162,7 +162,7 @@ const WORKTREE_LIMIT: Duration = Duration::from_secs(1);
     clippy::zombie_processes,
     reason = "the hook exits and init reaps its detached worker"
 )]
-fn wake_learner(file: &Path, cwd: Option<&str>) {
+fn wake_learner(file: Option<&Path>, cwd: Option<&str>, active: Option<&str>) {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
 
@@ -179,10 +179,15 @@ fn wake_learner(file: &Path, cwd: Option<&str>) {
         }
         worker.current_dir(repo);
     }
+    if let Some(id) = active {
+        worker.env("LORE_LEARN_ACTIVE_SESSION", id);
+    }
+    worker.arg("learn");
+    match file {
+        Some(file) => worker.arg("--").arg(file),
+        None => worker.arg("--catch-up"),
+    };
     let _ = worker
-        .arg("learn")
-        .arg("--")
-        .arg(file)
         .env("LORE_LEARN_WORKER", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -204,11 +209,16 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
         if let Some(block) = memory_notes(cwd.as_deref(), input.session_id.as_deref()) {
             let _ = stdout.write_all(block.as_bytes());
         }
-        if let Some(id) = input.session_id.and_then(|id| archived(invocation, &id)) {
+        if let Some(id) = input
+            .session_id
+            .as_deref()
+            .and_then(|id| archived(invocation, id))
+        {
             let _ = writeln!(stdout, "Lore session: {id}");
         }
         let _ = stdout.flush();
         drop(stdout);
+        wake_learner(None, None, input.session_id.as_deref());
         crate::ingest::wake(invocation, None);
     } else if event == SESSION_END {
         let json = stdin_json().unwrap_or_default();
@@ -218,7 +228,11 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
             .filter(|path| !path.is_empty())
             .map(PathBuf::from);
         if let Some(file) = transcript.as_deref().filter(|file| file.is_absolute()) {
-            wake_learner(file, json.get("cwd").and_then(serde_json::Value::as_str));
+            wake_learner(
+                Some(file),
+                json.get("cwd").and_then(serde_json::Value::as_str),
+                None,
+            );
         }
         crate::ingest::wake(invocation, transcript.as_deref());
     } else if event == PRE_EDIT {

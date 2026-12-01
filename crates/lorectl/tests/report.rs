@@ -154,9 +154,10 @@ fn fixture(home: &Path) {
         "",
     ));
 
-    let mined: serde_json::Value =
-        serde_json::from_str(&ok(&lorectl(home, &["mem", "mine", "--json"], ""))).unwrap();
-    let read = mined[0]["receipts"][0]["correction_id"].as_str().unwrap();
+    let archive = lore_core::storage::open_read_only(&home.join("archive/lore.db")).unwrap();
+    let corrections = lore_memory::mine::corrections(&archive).unwrap();
+    let read = lore_memory::considered::CorrectionId::of(&corrections[0]);
+    let read = read.as_str();
     let lore = home.join("vault/.lore");
     std::fs::write(
         lore.join("considered.jsonl"),
@@ -200,7 +201,7 @@ fn report_counts_each_section_and_writes_nothing() {
          \x20 - codex: 5 sessions, 10 turns\n\
          \x20 top repositories by sessions: (no repository) 5\n\
          \n\
-         Corrections, from the `lorectl mem mine` miner over sessions active in the window\n\
+         Corrections, from correction rules over sessions active in the window\n\
          \x20 5 flagged by a rule (5 correction)\n\
          \x20 0 reply candidates no rule flagged\n\
          \x20 1 of these already read by a finished Find lessons run (considered.jsonl)\n\

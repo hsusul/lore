@@ -14,6 +14,8 @@ use crate::exit::{self, CliError};
 mod cursor;
 #[path = "install/gemini.rs"]
 mod gemini;
+#[path = "install/opencode.rs"]
+mod opencode;
 
 type Host = (&'static str, fn(&str) -> Result<bool, String>);
 
@@ -29,6 +31,7 @@ pub(crate) fn run() -> Result<u8, CliError> {
         ("Codex", codex),
         ("Cursor", cursor::install),
         ("Gemini CLI", gemini::install),
+        ("OpenCode", opencode::install),
     ];
     let mut failures = Vec::new();
     let mut found = false;
