@@ -21,15 +21,17 @@
 //! a note need not hold every word, only two of the text's content words.
 //! A text without content words recalls nothing.
 
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::Path;
 
 use crate::anchor::{Freshness, Located, WorkTree};
-use crate::index::{has_words, related_words};
-use crate::note::{Note, NoteError, RelPath, Scope};
+use crate::index::{has_words, related_words, Index, IndexError};
+use crate::note::{Note, NoteError, RelPath, RepoKey, Scope};
 use crate::repo::RepoContext;
 use crate::vault::{Vault, VaultError};
+use crate::vectors::{Embedding, NoteVector};
 
 /// One recalled note.
 #[derive(Debug, Clone, PartialEq)]
@@ -299,5 +301,288 @@ pub(crate) fn tier(freshness: Freshness) -> u8 {
         | Freshness::Unchecked => 0,
         Freshness::Changed => 1,
         Freshness::Gone => 2,
+    }
+}
+
+/// A candidate from the specified repository or global scope. Ranks are fused
+/// after excluding notes the caller has already shown. A missing channel score
+/// means that channel did not contribute to this candidate's rank.
+#[derive(Debug, PartialEq)]
+pub struct HybridCandidate {
+    pub path: String,
+    pub id: String,
+    /// SQLite BM25, lower is better.
+    pub bm25: Option<f64>,
+    /// Cosine similarity, higher is better.
+    pub cosine: Option<f32>,
+    pub rrf: f64,
+}
+
+/// Return up to `limit` candidates, using that same window for each ranking.
+/// The caller decides which scores warrant displaying a note. If the bundled
+/// encoder or its local cache is unavailable, retain the scoped lexical order.
+pub fn hybrid_candidates(
+    index: &Index,
+    text: &str,
+    repo: Option<&RepoKey>,
+    limit: usize,
+    excluded: impl Fn(&str) -> bool,
+) -> Result<Vec<HybridCandidate>, IndexError> {
+    candidates_with(index, text, repo, limit, excluded, || {
+        crate::encoder::Potion::bundled().map(|model| {
+            (crate::encoder::MODEL_REVISION, move |text: &str| {
+                model.encode(text)
+            })
+        })
+    })
+}
+
+fn candidates_with<F: Fn(&str) -> Embedding>(
+    index: &Index,
+    text: &str,
+    repo: Option<&RepoKey>,
+    limit: usize,
+    excluded: impl Fn(&str) -> bool,
+    encoder: impl FnOnce() -> Option<(&'static str, F)>,
+) -> Result<Vec<HybridCandidate>, IndexError> {
+    if limit == 0 || text.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let scope = repo.map(|key| format!("repo:{}", key.as_str()));
+    let scope = scope.as_deref();
+    let mut window = limit;
+    let lexical = loop {
+        let hits = index.search_active_related(text, scope, window)?;
+        let exhausted = hits.len() < window || window == usize::MAX;
+        let mut ids = HashSet::new();
+        let usable: Vec<_> = hits
+            .into_iter()
+            .filter(|h| !excluded(&h.id) && ids.insert(h.id.clone()))
+            .take(limit)
+            .collect();
+        if usable.len() == limit || exhausted {
+            break usable;
+        }
+        window = window.saturating_mul(2);
+    };
+
+    let dense = encoder()
+        .and_then(|(revision, encode)| {
+            cosine_candidates(index, text, scope, revision, encode, excluded)
+        })
+        .unwrap_or_default();
+
+    let vote = |rank: usize| 1. / (61. + rank as f64);
+    let mut found = HashMap::new();
+    for (rank, hit) in lexical.into_iter().enumerate() {
+        found.insert(
+            hit.id.clone(),
+            HybridCandidate {
+                path: hit.path,
+                id: hit.id,
+                bm25: Some(hit.score),
+                cosine: None,
+                rrf: vote(rank),
+            },
+        );
+    }
+    let mut ids = HashSet::new();
+    for (rank, (note, cosine)) in dense
+        .into_iter()
+        .filter(|(note, _)| ids.insert(note.id.clone()))
+        .take(limit)
+        .enumerate()
+    {
+        let candidate = found
+            .entry(note.id.clone())
+            .or_insert_with(|| HybridCandidate {
+                path: note.path,
+                id: note.id,
+                bm25: None,
+                cosine: None,
+                rrf: 0.,
+            });
+        candidate.cosine = Some(cosine);
+        candidate.rrf += vote(rank);
+    }
+    let mut ranked: Vec<_> = found.into_values().collect();
+    ranked.sort_unstable_by(|a, b| b.rrf.total_cmp(&a.rrf).then(a.path.cmp(&b.path)));
+    ranked.truncate(limit);
+    Ok(ranked)
+}
+
+fn cosine_candidates(
+    index: &Index,
+    text: &str,
+    scope: Option<&str>,
+    revision: &str,
+    encode: impl Fn(&str) -> Embedding,
+    excluded: impl Fn(&str) -> bool,
+) -> Option<Vec<(NoteVector, f32)>> {
+    let query = encode(text);
+    let query_norm = magnitude(&query);
+    if query_norm == 0.0 || !query_norm.is_finite() {
+        return None;
+    }
+    let mut ranked = Vec::new();
+    for note in index.note_vectors(scope, revision, encode).ok()? {
+        if excluded(&note.id) {
+            continue;
+        }
+        let denom = query_norm * magnitude(&note.embedding);
+        if denom > 0.0 && denom.is_finite() {
+            let dot: f32 = query.iter().zip(&note.embedding).map(|(a, b)| a * b).sum();
+            let cosine = dot / denom;
+            if cosine.is_finite() {
+                ranked.push((note, cosine.clamp(-1., 1.)));
+            }
+        }
+    }
+    ranked.sort_unstable_by(|(a, x), (b, y)| y.total_cmp(x).then(a.path.cmp(&b.path)));
+    Some(ranked)
+}
+
+fn magnitude(v: &Embedding) -> f32 {
+    v.iter().map(|x| x * x).sum::<f32>().sqrt()
+}
+
+#[cfg(test)]
+mod hybrid_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use crate::note::{NoteId, Status};
+
+    fn note(scope: &str, title: &str) -> Note {
+        Note::parse(&format!("---\nid: {}\ntype: fact\ntitle: {title}\nscope: {scope}\nstatus: active\ncreated: 2026-07-14\n---\n", NoteId::generate().as_str())).unwrap()
+    }
+
+    #[test]
+    fn both_rankings_exclude_other_repos_retirements_contests_and_shown_notes() {
+        let repo = RepoKey::parse("1111111111111111").unwrap();
+        let scope = format!("repo:{}", repo.as_str());
+        let both = note(&scope, "amber valve tuning");
+        let dense_only = note("global", "plumbing reference");
+        let seen = note(&scope, "amber valve");
+        let foreign = note("repo:2222222222222222", "amber valve foreign");
+        let mut retired = note("global", "amber valve retired");
+        retired.status = Status::Retired;
+        let mut contested = note("global", "amber valve disputed");
+        contested.contested_scopes.push(Scope::Repo(repo.clone()));
+        let index = Index::in_memory([
+            ("a.md", &seen),
+            ("b.md", &both),
+            ("c.md", &dense_only),
+            ("d.md", &foreign),
+            ("e.md", &retired),
+            ("f.md", &contested),
+        ])
+        .unwrap();
+        let result = candidates_with(
+            &index,
+            "amber valve",
+            Some(&repo),
+            2,
+            |id| id == seen.id.as_str(),
+            || {
+                Some(("fixture", |s: &str| {
+                    let mut v = [0.; 64];
+                    v[0] = 1.;
+                    if s.contains("tuning") {
+                        v[1] = 1.;
+                    }
+                    v
+                }))
+            },
+        )
+        .unwrap();
+        assert_eq!(result.len(), 2);
+        assert_eq!(result[0].id, both.id.as_str());
+        assert!(result[0].bm25.is_some());
+        assert!((result[0].cosine.unwrap() - 1.0 / 2f32.sqrt()).abs() < 1e-6);
+        assert!((result[0].rrf - (1. / 61. + 1. / 62.)).abs() < 1e-10);
+        assert_eq!(result[1].id, dense_only.id.as_str());
+        assert_eq!((result[1].cosine, result[1].bm25), (Some(1.), None));
+    }
+
+    #[test]
+    fn absent_encoder_or_zero_query_returns_the_same_lexical_order_and_scores() {
+        let visible = note("global", "amber valve");
+        let hidden = note("global", "amber valve");
+        let sparse = note("global", "bearings");
+        let index =
+            Index::in_memory([("a.md", &hidden), ("b.md", &visible), ("c.md", &sparse)]).unwrap();
+        let lexical = index.search_active_related("amber valve", None, 3).unwrap();
+        assert_eq!(lexical[0].id, hidden.id.as_str());
+        let exclude = |id: &str| id == hidden.id.as_str();
+        let missing = candidates_with::<fn(&str) -> Embedding>(
+            &index,
+            "amber valve",
+            None,
+            1,
+            exclude,
+            || None,
+        )
+        .unwrap();
+        let zero = candidates_with(&index, "amber valve", None, 1, exclude, || {
+            Some(("zero", |_: &str| [0.; 64]))
+        })
+        .unwrap();
+        assert_eq!(missing, zero);
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].id, visible.id.as_str());
+        assert_eq!(missing[0].bm25, Some(lexical[1].score));
+        assert_eq!(missing[0].cosine, None);
+    }
+
+    #[test]
+    fn packaged_potion_scores_match_model2vec_for_a_query_without_lexical_hits() {
+        let travel = note("global", "Book train tickets");
+        let bread = note("global", "Bake sourdough bread");
+        let cpu = note("global", "Measure processor temperature");
+        let index = Index::in_memory([
+            ("travel.md", &travel),
+            ("bread.md", &bread),
+            ("cpu.md", &cpu),
+        ])
+        .unwrap();
+        let hits = hybrid_candidates(
+            &index,
+            "Which rail service should we reserve?",
+            None,
+            3,
+            |_| false,
+        )
+        .unwrap();
+        // model2vec 0.11.0, StaticModel.encode(normalize=True), pinned Potion 2M.
+        let reference = [
+            ("travel.md", 0.24624129),
+            ("cpu.md", 0.23087934),
+            ("bread.md", -0.05079731),
+        ];
+        assert_eq!(hits.len(), reference.len());
+        for (hit, (path, cosine)) in hits.iter().zip(reference) {
+            assert_eq!(hit.path, path);
+            assert_eq!(hit.bm25, None);
+            assert!((hit.cosine.unwrap() - cosine).abs() < 0.00001);
+        }
+    }
+
+    #[test]
+    fn a_lexical_match_and_semantic_match_share_one_id_and_one_vote_per_channel() {
+        let original = note("global", "amber valve");
+        let index = Index::in_memory([("a.md", &original), ("duplicate.md", &original)]).unwrap();
+        let result = candidates_with(
+            &index,
+            "amber valve",
+            None,
+            2,
+            |_| false,
+            || Some(("unit", |_: &str| [1.; 64])),
+        )
+        .unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].path, "a.md");
+        assert_eq!(result[0].rrf, 2. / 61.);
     }
 }
