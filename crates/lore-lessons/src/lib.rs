@@ -1109,17 +1109,9 @@ mod tests {
         );
     }
 
-    /// A fake `claude` that prints `stdout` and exits with `code`.
-    fn fake_claude(dir: &Path, stdout: &str, code: i32) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-        let bin = dir.join("claude");
-        std::fs::write(
-            &bin,
-            format!("#!/bin/sh\ncat >/dev/null\nprintf '%s' '{stdout}'\nexit {code}\n"),
-        )
-        .unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        bin
+    fn fake_claude(stdout: &str, code: i32) -> [String; 5] {
+        let script = r#"cat >/dev/null; printf '%s' "$1"; exit "$2""#;
+        ["-c", script, "claude", stdout, &code.to_string()].map(str::to_owned)
     }
 
     fn ids(texts: &[&str]) -> BTreeSet<CorrectionId> {
@@ -1148,19 +1140,15 @@ mod tests {
         let (vault, _) = Vault::init(&dir.path().join("vault")).unwrap();
         let pinned = dir.path().join(PINNED_FILE);
         let pending = ids(&["cr-0123456789abcdef", "cr-aaaaaaaaaaaaaaaa"]);
-        let bin = fake_claude(
-            dir.path(),
-            r#"{"result":"Filed: 1 rule","is_error":false}"#,
-            0,
-        );
+        let args = fake_claude(r#"{"result":"Filed: 1 rule","is_error":false}"#, 0);
         let last = dir.path().join("last.txt");
         let result = run_pinned(&pending, &pinned, Some(&vault), "run-7", || {
             // The agent's MCP server reads exactly these while it runs.
             assert_eq!(considered::read_ids(&pinned).unwrap(), pending);
             run(
                 Agent::Claude,
-                &bin,
-                &[],
+                Path::new("/bin/sh"),
+                &args,
                 "skill",
                 dir.path(),
                 std::ffi::OsStr::new("/usr/bin:/bin"),
@@ -1191,12 +1179,12 @@ mod tests {
             (r#"{"result":"Not logged in","is_error":true}"#, 1),
             ("", 1),
         ] {
-            let bin = fake_claude(dir.path(), stdout, code);
+            let args = fake_claude(stdout, code);
             let result = run_pinned(&pending, &pinned, Some(&vault), "r", || {
                 run(
                     Agent::Claude,
-                    &bin,
-                    &[],
+                    Path::new("/bin/sh"),
+                    &args,
                     "skill",
                     dir.path(),
                     std::ffi::OsStr::new("/usr/bin:/bin"),
@@ -1208,24 +1196,17 @@ mod tests {
         assert!(considered::considered(&vault).unwrap().is_empty());
     }
 
-    /// A fake `claude` that starts a long-lived child holding its stdout,
-    /// writes its own pid and the child's to `dir`, prints `stdout`, then
-    /// either exits or sleeps for ten minutes.
-    fn fake_claude_with_child(dir: &Path, stdout: &str, hang: bool) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-        let bin = dir.join("claude");
-        let d = dir.display();
-        let tail = if hang { "sleep 600\n" } else { "exit 0\n" };
-        std::fs::write(
-            &bin,
-            format!(
-                "#!/bin/sh\ncat >/dev/null\nsleep 600 &\necho $! >'{d}/child.pid'\n\
-                 echo $$ >'{d}/self.pid'\nprintf '%s' '{stdout}'\n{tail}"
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        bin
+    /// The runner starts the shell in the fixture directory. Its child keeps
+    /// stdout open until the process group is stopped.
+    fn fake_claude_with_child(stdout: &str, hang: bool) -> [String; 5] {
+        let script = r#"cat >/dev/null
+sleep 600 &
+echo $! >child.pid
+echo $$ >self.pid
+printf '%s' "$1"
+if [ "$2" = hang ]; then sleep 600; fi"#;
+        let mode = if hang { "hang" } else { "exit" };
+        ["-c", script, "claude", stdout, mode].map(str::to_owned)
     }
 
     /// Whether the process `dir/<file>` names is still alive, after giving
@@ -1253,13 +1234,13 @@ mod tests {
         let (vault, _) = Vault::init(&dir.path().join("vault")).unwrap();
         let pinned = dir.path().join(PINNED_FILE);
         let pending = ids(&["cr-0123456789abcdef"]);
-        let bin = fake_claude_with_child(dir.path(), "", true);
+        let args = fake_claude_with_child("", true);
         let last = dir.path().join("last.txt");
         let result = run_pinned(&pending, &pinned, Some(&vault), "r", || {
             run_for(
                 Agent::Claude,
-                &bin,
-                &[],
+                Path::new("/bin/sh"),
+                &args,
                 "skill",
                 dir.path(),
                 std::ffi::OsStr::new("/usr/bin:/bin"),
@@ -1279,15 +1260,11 @@ mod tests {
     #[test]
     fn a_finished_run_leaves_no_process_behind() {
         let dir = tempfile::tempdir().unwrap();
-        let bin = fake_claude_with_child(
-            dir.path(),
-            r#"{"result":"Filed: 1 rule","is_error":false}"#,
-            false,
-        );
+        let args = fake_claude_with_child(r#"{"result":"Filed: 1 rule","is_error":false}"#, false);
         let result = run_for(
             Agent::Claude,
-            &bin,
-            &[],
+            Path::new("/bin/sh"),
+            &args,
             "skill",
             dir.path(),
             std::ffi::OsStr::new("/usr/bin:/bin"),
