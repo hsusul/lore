@@ -741,6 +741,8 @@ fn recall_memory(_ctx: &Ctx, arguments: &Value) -> Result<Value, Value> {
             "vault": "ok", "notes": notes, "total": total, "truncated": truncated
         });
         if notes.is_empty() || reply.to_string().chars().count() <= RECALL_REPLY_CHARS {
+            let ids = found.notes.iter().take(notes.len()).map(|r| &r.note.id);
+            let _ = lore_memory::usage::record_matches(&vault, ids);
             return Ok(reply);
         }
         notes.pop();
@@ -822,9 +824,11 @@ fn read_note(_ctx: &Ctx, arguments: &Value) -> Result<Value, Value> {
     }
     let body = redact(body.trim_end())?;
     let truncated = body.chars().count() > READ_NOTE_BODY_CHARS;
+    let title = redact(&note.title)?;
+    let _ = lore_memory::usage::record_matches(&vault, [&note.id]);
     Ok(json!({
         "id": note.id.as_str(),
-        "title": redact(&note.title)?,
+        "title": title,
         "scope": note.scope.to_string(),
         "status": note.status.as_str(),
         "freshness": freshness.label(),

@@ -1,9 +1,4 @@
-//! Canonical hashing algorithms and utilities for content fingerprints and deterministic identifiers.
-//!
-//! Lore uses 64-bit FNV-1a hex digests (`016x`, 16 hex characters) for fast inline
-//! source-artifact fingerprinting (`full_hash` and `prefix_hash`), deterministic
-//! entity IDs (`det_id`), secret fingerprints, and job deduplication. Cryptographic
-//! hashing (BLAKE3) is used for blob addresses (see `DATA_MODEL.md` §3 and §6).
+//! Stable FNV-1a fingerprints and opaque session identifiers.
 
 /// 64-bit FNV-1a offset basis.
 pub const FNV1A64_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;

@@ -191,51 +191,127 @@ fn the_cli_reports_its_workspace_version() {
     assert_eq!(help_text(&["--version"]), format!("lorectl {version}\n"));
 }
 
-/// Every `lorectl` command in the README's "Get started" section, and each of
-/// its flags, is one `lorectl --help` lists, and the first run's steps come
-/// in an order that works: the archive and vault exist before the agent mines.
+fn assert_readme_commands_listed(section: &str, binaries: &[&str]) {
+    let commands: Vec<_> = section
+        .lines()
+        .flat_map(|line| std::iter::once(line).chain(line.split('`').skip(1).step_by(2)))
+        .map(str::trim)
+        .filter_map(|example| {
+            let (binary, command) = example.split_once(char::is_whitespace)?;
+            if !matches!(binary, "lore" | "lorectl") {
+                return None;
+            }
+            assert!(
+                binaries.contains(&binary),
+                "first-run instructions do not install `{binary}` for `{example}`"
+            );
+            Some(command)
+        })
+        .collect();
+    assert!(!commands.is_empty(), "no Lore commands in:\n{section}");
+
+    let help = help_text(&["--help"]);
+    let command_list = help
+        .split_once("\nCommands:\n")
+        .expect("top-level help has a Commands section")
+        .1
+        .split("\n\n")
+        .next()
+        .unwrap();
+    let lists_command = |page: &str, name: &str| {
+        page.lines()
+            .any(|line| line.split_whitespace().next() == Some(name))
+    };
+    for command in commands {
+        let mut words = command.split_whitespace().take_while(|word| *word != "#");
+        let name = words
+            .next()
+            .expect("documented Lore invocation has arguments");
+        let topic_help = if name.starts_with('-') {
+            None
+        } else {
+            assert!(
+                lists_command(command_list, name),
+                "unknown command: `{command}`"
+            );
+            let page = help_text(&["help", name]);
+            if name == "mem" {
+                let subcommand = words
+                    .next()
+                    .expect("documented mem invocation has a subcommand");
+                assert!(
+                    lists_command(&page, subcommand),
+                    "unknown mem subcommand: `{command}`"
+                );
+            }
+            Some(page)
+        };
+        let page = topic_help.as_deref().unwrap_or(&help);
+        for flag in command
+            .split_whitespace()
+            .take_while(|word| *word != "#")
+            .filter(|word| word.starts_with('-') && *word != "-")
+        {
+            let flag = flag.split('=').next().unwrap();
+            assert!(
+                page.split(|c: char| c != '-' && !c.is_ascii_alphanumeric())
+                    .any(|word| word == flag),
+                "`{command}`: no `{flag}` in help"
+            );
+        }
+    }
+}
+
+fn assert_readme_step_order(mut section: &str, steps: &[&str]) {
+    for step in steps {
+        let remaining = section.split_once(step);
+        assert!(
+            remaining.is_some(),
+            "missing or out-of-order first-run step: `{step}`"
+        );
+        section = remaining.unwrap().1;
+    }
+}
+
 #[test]
 fn the_readme_first_run_uses_only_commands_the_cli_lists() {
     let readme =
         std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md")).unwrap();
-    let start = readme
-        .find("\n## Get started\n")
+    let (_, start) = readme
+        .split_once("\n## Get started\n")
         .expect("README has a Get started section");
-    let section = &readme[start + 1..];
-    let section = &section[..section[3..]
-        .find("\n## ")
-        .map_or(section.len(), |end| end + 3)];
-    let help = help_text(&["--help"]);
-    let commands: Vec<&str> = section
-        .lines()
-        .map(str::trim)
-        .filter(|l| l.starts_with("lorectl "))
-        .collect();
-    assert!(!commands.is_empty(), "{section}");
-    for command in &commands {
-        let words: Vec<&str> = command
-            .split_whitespace()
-            .take_while(|w| *w != "#")
-            .collect();
-        let sub = words[1];
-        assert!(
-            help.lines()
-                .any(|l| l.trim_start().starts_with(&format!("{sub} "))),
-            "`{command}`: no `{sub}` in --help"
-        );
-        for flag in words.iter().filter(|w| w.starts_with("--")) {
-            assert!(help.contains(flag), "`{command}`: no `{flag}` in --help");
-        }
+    let start = start.split("\n## ").next().unwrap();
+    let (_, install) = start
+        .split_once("\n### Install the released CLI\n")
+        .expect("Get started documents installing the released CLI");
+    let (released, source) = install
+        .split_once("\n### Use the current session learner\n")
+        .expect("Get started documents building the current session learner");
+    let source = source.split("\n### ").next().unwrap();
+
+    assert_readme_commands_listed(released, &["lorectl"]);
+    assert_readme_commands_listed(source, &["lore", "lorectl"]);
+    assert_readme_step_order(
+        released,
+        &[
+            "releases/download/",
+            "install -m 755",
+            "PATH",
+            "`lorectl init`",
+        ],
+    );
+    for first_command in ["`lorectl search ", "`lorectl connect`"] {
+        assert_readme_step_order(released, &["`lorectl init`", first_command]);
     }
-    let at = |needle: &str| {
-        section
-            .find(needle)
-            .unwrap_or_else(|| panic!("no `{needle}`:\n{section}"))
-    };
-    // Install comes first: a release download, with building from source as the
-    // alternative, both before the first `lorectl init`.
-    assert!(at("releases/download") < at("lorectl init\n"));
-    assert!(at("cargo build --release -p lorectl") < at("lorectl init --review"));
-    assert!(at("lorectl init\n") < at("/plugin install lore@lore"));
-    assert!(at("/plugin install lore@lore") < at("lorectl init --review"));
+    assert_readme_step_order(
+        source,
+        &[
+            "cargo build --release --locked -p lorectl",
+            "sh scripts/install-cli.sh",
+            "export PATH=",
+            "`lore install`",
+            "`/hooks`",
+            "`lore doctor`",
+        ],
+    );
 }

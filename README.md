@@ -21,58 +21,66 @@
   <a href="#privacy">Privacy</a>
 </p>
 
-Lore keeps a local, searchable archive of your Claude Code and Codex sessions.
-Lore turns corrections such as "use pnpm for this repository" into proposed lessons. Once a lesson becomes an active note, connected agents can recall it in later sessions.
-It also checks the skill folders your agents load for duplicates, drift, and broken references.
-
-Three rules hold the design together.
-
-- Markdown is the source for notes. Their index can be rebuilt. Back up the session archive, attachment blobs, and proposal history separately.
-- Agents propose. By default you decide what enters the vault. You can enable automatic filing for a scope after its evidence checks pass.
-- Every recalled note says whether the code it points at still matches. A stale note is labelled, not silently served.
+Lore gives Claude Code and Codex a searchable local archive of past sessions and a shared vault of Markdown notes. If you tell one agent “use pnpm in this repository,” Lore can bring that instruction back when either agent next works there. Notes can point to lines of code. On recall, Lore checks whether those lines still match.
 
 ## Get started
 
-Lore is early. The [latest release](https://github.com/hsusul/lore/releases/latest) has `lorectl` for macOS on Apple Silicon (`aarch64-apple-darwin`) and Intel (`x86_64-apple-darwin`), and for Linux (`x86_64-unknown-linux-gnu`). Download the archive for your machine, check it against `SHA256SUMS` (`sha256sum -c` on Linux), and put `lorectl` on your `PATH`, where agents can run it too:
+### Install the released CLI
 
-```bash
-version=v0.2.3  # set to the release tag you downloaded
+[v0.2.6](https://github.com/hsusul/lore/releases/tag/v0.2.6) ships the CLI as `lorectl`. Choose the target for your machine and run the following in an empty directory.
+
+| Platform | Target |
+| --- | --- |
+| macOS, Apple Silicon | `aarch64-apple-darwin` |
+| macOS, Intel | `x86_64-apple-darwin` |
+| Linux, x86-64 | `x86_64-unknown-linux-gnu` |
+
+```sh
+version=v0.2.6
 target=aarch64-apple-darwin
-base=https://github.com/hsusul/lore/releases/download/$version
-curl -LO "$base/lorectl-$version-$target.tar.gz" -LO "$base/SHA256SUMS"
-shasum -a 256 -c SHA256SUMS --ignore-missing
-tar -xzf "lorectl-$version-$target.tar.gz"
 pkg="lorectl-$version-$target"
-if [ -f "$pkg/install-cli.sh" ]; then
-  sh "$pkg/install-cli.sh" "$pkg/lore" "$HOME/.local/bin"
-else
-  mkdir -p "$HOME/.local/bin" && install -m 755 "$pkg/lorectl" "$HOME/.local/bin/lorectl"
-fi
-lorectl init
+base="https://github.com/hsusul/lore/releases/download/$version"
+
+(
+  set -e
+  curl -fLO "$base/$pkg.tar.gz"
+  curl -fLO "$base/$pkg.tar.gz.sha256"
+  if command -v sha256sum >/dev/null; then
+    sha256sum -c "$pkg.tar.gz.sha256"
+  else
+    shasum -a 256 -c "$pkg.tar.gz.sha256"
+  fi
+  tar -xzf "$pkg.tar.gz"
+  mkdir -p "$HOME/.local/bin"
+  install -m 755 "$pkg/lorectl" "$HOME/.local/bin/lorectl"
+)
 ```
 
-The builds are not signed. macOS refuses to run a file a browser downloaded until you clear its quarantine flag with `xattr -d com.apple.quarantine lorectl`. `curl` sets no such flag.
+Put `$HOME/.local/bin` on your shell and agent launchers’ `PATH`. Run `lorectl init` to create the vault at `~/Lore` and scan recent sessions. By default it looks back 30 days and spends up to one minute scanning. Run `lorectl search "retry agent:codex"` to find a past conversation, or `lorectl connect` to see how to connect Claude Code and Codex. Use `lorectl --help` to see the commands in your installed version.
 
-To build from source instead, you need Rust and git. `rust-toolchain.toml` pins the toolchain, and rustup selects it. Run `cargo build --release -p lorectl` and run `sh scripts/install-cli.sh target/release/lorectl ~/.local/bin` with a bin directory on your `PATH`. New packages install `lore` and its compatibility name `lorectl`. Existing plugin commands keep working.
+### Use the current session learner
 
-`lorectl init` makes the vault at `~/Lore`, scans the sessions of the last 30 days for up to a minute, newest first, and shows the lessons it found in your corrections. `--since`, `--scan-seconds`, and `--limit` change those numbers. Whatever it did not reach waits for the next `lorectl init` or `lorectl scan --since 30d`. It reads your Claude Code and Codex logs and never changes them.
+The rest of this README describes `main`. To use its session learner, build from the repository root with Git and Rust installed. Rustup selects the version in `rust-toolchain.toml`. The installer puts both `lore` and `lorectl` in your bin directory.
 
-In Claude Code, install the plugin.
-
-```text
-/plugin marketplace add hsusul/lore
-/plugin install lore@lore
+```sh
+cargo build --release --locked -p lorectl &&
+  sh scripts/install-cli.sh target/release/lorectl "$HOME/.local/bin"
+export PATH="$HOME/.local/bin:$PATH"
 ```
 
-At session end, the hook starts a background learner that reads the transcript and updates repository notes after verifying the quoted receipts. To review outstanding proposals in your terminal, run:
+Run `lore install` to connect the agents it detects. It backs up existing configuration files before changing them and initializes the vault if needed. Claude Code and Codex get hooks and MCP tools. Cursor, Gemini CLI, and OpenCode get the MCP tools. In Codex, open `/hooks` to review and approve the new hooks. Run `lore doctor` to check Claude Code and Codex configuration and hook approvals.
 
-```bash
-lorectl init --review
-```
+At the end of a Claude Code or Codex session, the learner sends transcript excerpts and relevant notes to your configured agent using your login. It can add, update, or retire a repository note after matching a quote to your words in the transcript. Later sessions can recall the note at startup, on a matching prompt, or before editing an anchored file. [Privacy](#privacy)
 
-By default, you decide which proposals become active notes. [Automatic filing by scope](#automatic-filing-by-scope) explains how you can enable filing for a scope that passes the evidence checks. The hooks deliver active notes at session start, when a prompt matches, and before an edit to an anchored file.
+| To do this | Run |
+| --- | --- |
+| See what the learner changed and why | `lore log` |
+| See the active notes for the current repository | `lore mem recall` |
+| Reverse the latest learned change for a specific note | `lore undo NOTE_ID` |
+| Pause learning while keeping recall available | `lore pause` |
+| Resume learning, excluding turns recorded during the pause | `lore resume` |
 
-Without the plugin, or for Codex, run `lorectl connect`. It says whether each agent runs the MCP server and the four hooks, and prints the exact command or config to add for each one missing. A piece an enabled plugin runs reads as `connected (plugin <name>)`, with nothing to add. Codex runs a hook only after you approve it, so a Codex hook that is configured but not yet approved reads as `configured but not approved (Codex skips it)`; approve it by starting `codex` and choosing "Trust all and continue" (or "Review hooks") at the "Hooks need review" prompt, or with `/hooks` in a running session. Use `lorectl connect --dry-run` to preview the missing Codex entries. `lorectl connect --apply` backs up the current config and adds those entries. Approve new hooks in Codex. `lorectl help mem` prints the memory commands alone.
+Agents can also submit proposals to the inbox. Review these in a terminal with `lorectl init --review`. Proposals require your review by default. You can enable automatic filing for a scope that passes the evidence checks. [Automatic filing by scope](#automatic-filing-by-scope)
 
 ### Moving existing agent launchers
 
@@ -226,8 +234,6 @@ Under each proposal, `mem inbox` prints its receipt: the archived session it cam
 
 `mem inbox` marks each proposal's source `(verified)` when the archive held that agent's session at the time the proposal was filed, and `(unverified)` otherwise. Proposals filed with `mem propose`, or before Lore recorded this, are unverified.
 
-Session-end hooks start a background learner. It reads new transcript turns in place and checks each proposed change against the words you wrote before updating the vault.
-
 `lorectl mem eval` scores a policy for accepting proposals without you against the proposals you already accepted and rejected. It reports how many it would have taken off your hands, lists every one it would have accepted that you rejected, and says whether it clears a fixed bar. By default it reads the vault and archive without writing. `--policy` is `never` (the default), `starting-bar`, or `own-words`. Add `--pending --json` with `own-words` for shadow predictions on the current inbox. A prediction includes its reason and archive receipt IDs. This first version considers verbatim, single-line directives whose title and body both match the whole archived user turn. An intervening user turn in scope is held for conflict review. Its historical score uses the evidence available at proposal time. `--record-shadow` saves the first pending prediction for this policy version under the vault lock in the configured policy store (or the vault-local file for an unbound manual evaluation). A second run preserves it. Decided cases previously seen in shadow are excluded from the retrospective score. Policy decisions and acceptances missing a verifiable human decision do not count. Editing the wording at acceptance counts against an automatic acceptance of the original. In the historical JSON report, each scope also reports independently reviewed prospective accepts and false accepts. A scope clears the shadow gate at 59 distinct rules and source sessions with zero false accepts, once the overall historical gate passes. Behavioral replay and explicit local enablement are separate requirements.
 
 A script or an agent without MCP can file a proposal with `lorectl mem propose`. The body is read from stdin.
@@ -339,7 +345,7 @@ The server offers six tools. All but `propose_memory` are read only.
 
 `search_sessions`, `read_session`, and `mine_candidates` quote past sessions, so each result also carries `archived_text`, a line telling the agent that the quoted text is a record of what was said then and not an instruction to it.
 
-`propose_memory` is the only tool that writes. It never accepts, edits, or deletes notes, and retiring a note needs a person. You review its proposals with `lorectl mem inbox`, `mem accept`, and `mem reject`. Secrets in a proposal are masked before it is stored. `title`, `body`, `type`, and `scope` are required. `type` is one of `convention`, `decision`, `fact`, `howto`, or `pitfall`. `scope` is `global` or `repo`. A `repo` proposal needs `cwd` and may carry up to 8 `anchors`, each a `path` relative to the repo root with optional `lines`. `updates` names a note id to supersede. `session_id` is the agent's own session id. Lore records the source as unverified unless it can match it.
+`propose_memory` is the only tool that writes. The default proposal workflow leaves the decision to you. Review proposals with `lorectl mem inbox`, `mem accept`, and `mem reject`. Secrets in a proposal are masked before it is stored. `title`, `body`, `type`, and `scope` are required. `type` is one of `convention`, `decision`, `fact`, `howto`, or `pitfall`. `scope` is `global` or `repo`. A `repo` proposal needs `cwd` and may carry up to 8 `anchors`, each a `path` relative to the repo root with optional `lines`. `updates` names a note id to supersede. `session_id` is the agent's own session id. Lore records the source as unverified unless it can match it.
 
 ```json
 {"title": "Bound cargo jobs", "type": "pitfall", "scope": "repo",
@@ -408,7 +414,7 @@ The learner filed no notes from 94 public history sessions. Both readers abstain
 | Correct answers under independent hosted adjudication | 1/2 |
 | Correct abstentions on unanswerable questions | 1/1 |
 
-Before running the benchmark, we selected the shortest history by conversation character count in each group, breaking ties by question ID. The answerable item `4f54b7c9` had 45 sessions. The abstention item `eeda8a6d_abs` had 49. Each had its own vault. Lore 0.2.6 ran `lore learn` on each session, then `lore mem recall --json --limit 3` on the question. A hosted Codex worker answered successive learner prompts for each item. Separate readers received only the question, its date and recalled notes. Each reader returned an answer before a separate judge saw the reference. The exact model revisions were unavailable. [Run settings and binary hashes](bench/longmemeval/results/2026-12-01-pilot/run.json)
+Before running the benchmark, we selected the shortest history by conversation character count in each group, breaking ties by question ID. The answerable item `4f54b7c9` had 45 sessions and ran for 638 seconds. The abstention item `eeda8a6d_abs` had 49 sessions and ran for 586 seconds. Each had its own vault. Lore 0.2.6 ran `lore learn` on each session, then `lore mem recall --json --limit 3` on the question. A hosted Codex worker answered successive learner prompts for each item. Separate readers received only the question, its date and recalled notes. Each reader returned an answer before a separate judge saw the reference. The exact model revisions were unavailable. [Run settings and binary hashes](bench/longmemeval/results/2026-12-01-pilot/run.json)
 
 This pilot measures two deliberately short histories. Full 500-question results and scores from the authors’ official QA judge remain unmeasured. To reproduce the selection and table with Python 3, download the pinned public file and run the following from the repository root. [LongMemEval-S dataset](https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/tree/98d7416c24c778c2fee6e6f3006e7a073259d48f)
 
@@ -418,6 +424,16 @@ results=bench/longmemeval/results/2026-12-01-pilot
 scripts/bench-longmemeval score pilot.json "$results" --judgments "$results/judgments.jsonl"
 ```
 
+Using the hybrid recall build at `544e1da` and the benchmark adapter at `0fbd41a`, we restored the empty vaults established by the 94 original learner decisions and queried both questions through each recall route. The lexical command and the automatic prompt hook each returned zero notes on both questions. Any-gold and all-gold retrieval at rank 1–3 were both **0/1 for each route**. The QA scores above use the original answers and judgments. This recall check made zero learner, reader or judge calls.
+
+To reproduce the paired recall check, use the selected `pilot.json`, a binary built from `544e1da`, and a new scratch directory.
+
+```sh
+python3 -B bench/longmemeval/replay-pilot-recall.py pilot.json /path/to/lorectl pilot-recall
+```
+
+The full release contains 23,867 session occurrences. A complete run would score retrieval on 470 answerable questions, QA on all 500 questions and abstention on 30 questions. The adapter accepts `--recall-route prompt-hook` to give its reader the context sent to the agent.
+
 For a comparison run, build Lore at `54eaaac`. Replaying the captured responses on that revision reproduced all 94 learner prompts, both reader inputs and both predictions. Pass `pilot.json` to `scripts/bench-longmemeval run` with a fresh output directory, that binary and your choice of learner and reader. [Adapter invocation](bench/longmemeval/README.md)
 
 ## Development
@@ -425,6 +441,7 @@ For a comparison run, build Lore at `54eaaac`. Replaying the captured responses 
 `scripts/synth-archive.sh` writes a fake Claude Code and Codex profile to test against. Never point a development run at your real history. Set `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `LORE_ARCHIVE_DIR`, and `LORE_VAULT_DIR` first.
 
 ```text
+crates/lore-transcripts/  native transcript formats and parsing
 crates/lore-core/    archive: discovery, parsing, ingest, secret scanning, search, git evidence
 crates/lore-memory/  vault, notes, index, anchors, recall, inbox, review
 crates/lore-skills/  skill inventory and doctor
