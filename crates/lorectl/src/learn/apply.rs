@@ -159,6 +159,89 @@ pub(crate) fn finish_pending(vault: &Vault, lock: &WriteLock) -> Result<(), Stri
     fs::remove_file(pending).map_err(err)
 }
 
+/// Publish a consolidation change only while the learned image is still current.
+pub(crate) fn consolidate(
+    vault: &Vault,
+    path: &str,
+    expected: &str,
+    note: &Note,
+    op: &str,
+    reason: &str,
+) -> Result<bool, String> {
+    let lock = vault.lock().map_err(err)?;
+    finish_pending(vault, &lock)?;
+    if Pauses::load(vault)?.paused() || vault.read(path).map_err(err)? != expected {
+        return Ok(false);
+    }
+    let before_note = Note::parse(expected).map_err(err)?;
+    if before_note.id != note.id
+        || before_note.status != Status::Active
+        || !before_note.enforce.is_empty()
+        || !before_note.enforce_errors.is_empty()
+        || !before_note.contested_scopes.is_empty()
+        || before_note.extra.unknown_keys().contains(&"pinned")
+        || vault
+            .notes()
+            .map_err(err)?
+            .iter()
+            .filter(|(_, n)| n.id == note.id)
+            .count()
+            != 1
+    {
+        return Ok(false);
+    }
+    let (_, events) = log(vault)?;
+    let Some(parent) = events.iter().rev().find(|e| e["id"] == note.id.as_str()) else {
+        return Ok(false);
+    };
+    let digest = hash(expected);
+    if parent["after_hash"] != digest || !matches!(parent["op"].as_str(), Some("add" | "update")) {
+        return Ok(false);
+    }
+    let after = note.render();
+    if after == expected {
+        return Ok(false);
+    }
+    match learner_write::check(vault, &lock, path, Some(expected)) {
+        Ok(()) => {}
+        Err(lore_memory::vault::VaultError::Conflict(_)) => return Ok(false),
+        Err(error) => return Err(err(error)),
+    }
+    let key = hash(
+        &json!([
+            "consolidation",
+            parent["key"],
+            digest,
+            op,
+            reason,
+            hash(&after)
+        ])
+        .to_string(),
+    );
+    if events.iter().any(|event| event["key"] == key) {
+        return Ok(false);
+    }
+    let date = NoteDate::today().to_string();
+    let event = json!({"op":op,"key":key,"id":note.id.as_str(),"title":note.title,
+        "scope":note.scope.as_str(),"repo":parent["repo"],"agent":"consolidation",
+        "session":key,"date":date,"reason":reason,"after_hash":hash(&after),
+        "parent_key":parent["key"]});
+    let change = Change {
+        path: path.into(),
+        before: Some(expected.into()),
+        after,
+        key,
+        event,
+    };
+    replace(
+        vault,
+        PENDING,
+        &serde_json::to_string(&[change]).map_err(err)?,
+    )?;
+    finish_pending(vault, &lock)?;
+    Ok(true)
+}
+
 pub(super) fn write(
     vault: &Vault,
     cwd: &Path,
@@ -456,6 +539,36 @@ mod tests {
             date: "2026-01-02".into(),
             source,
         }
+    }
+
+    #[test]
+    fn consolidation_requires_the_latest_learned_bytes_and_logs_one_reversible_change() {
+        let temp = tempfile::tempdir().unwrap();
+        let (vault, _) = Vault::init(&temp.path().join("vault")).unwrap();
+        let (note, _) = vault
+            .add("---\ntype: convention\ntitle: Fixture\nscope: global\n---\nA synthetic rule.\n")
+            .unwrap();
+        let path = note.rel_path();
+        let before = vault.read(&path).unwrap();
+        let mut retired = note.clone();
+        retired.status = Status::Retired;
+        let retire = || consolidate(&vault, &path, &before, &retired, "retire", "Anchors gone");
+        assert!(!retire().unwrap());
+        let event =
+            json!({"key":"seed", "op":"add", "id":note.id.as_str(), "after_hash":hash(&before)});
+        replace(&vault, LOG, &format!("{event}\n")).unwrap();
+        let file = vault.root().join(&path);
+        fs::write(&file, format!("{before}\nOwner annotation\n")).unwrap();
+        git(vault.root(), &["add", "--", &path]);
+        fs::write(&file, &before).unwrap();
+        assert!(!retire().unwrap());
+        git(vault.root(), &["restore", "--staged", "--", &path]);
+        assert!(retire().unwrap());
+        assert!(!retire().unwrap());
+        let events = log(&vault).unwrap().1;
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1]["parent_key"], "seed");
+        assert_eq!(events[1]["after_hash"], hash(&vault.read(&path).unwrap()));
     }
 
     #[test]
