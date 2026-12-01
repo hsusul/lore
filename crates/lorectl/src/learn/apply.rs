@@ -145,7 +145,7 @@ pub(super) fn write(
     pauses: &Pauses,
     ops: &[VerifiedOp],
     expected: &[ExistingNote],
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let (key, name) = repo(cwd)?;
     let scope = Scope::Repo(key.clone());
     let source = SourceRef::parse(&format!("{agent}:{session}")).map_err(err)?;
@@ -337,7 +337,7 @@ pub(super) fn write(
         )?;
         finish_pending(vault, &lock)?;
     }
-    Ok(())
+    Ok(!changes.is_empty())
 }
 
 #[cfg(test)]
