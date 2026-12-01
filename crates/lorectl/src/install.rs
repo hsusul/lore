@@ -42,9 +42,15 @@ pub(crate) fn run() -> Result<u8, CliError> {
             Err(reason) => failures.push(format!("{name}: {reason}")),
         }
     }
-    if found && !check_vault(&vault).map_err(CliError::Usage)? {
-        Vault::init(&vault).map_err(|e| CliError::Usage(e.to_string()))?;
-        println!("Initialized vault at {}", vault.display());
+    if found {
+        let vault = if check_vault(&vault).map_err(CliError::Usage)? {
+            Vault::open(&vault).map_err(|e| CliError::Usage(e.to_string()))?
+        } else {
+            let (created, _) = Vault::init(&vault).map_err(|e| CliError::Usage(e.to_string()))?;
+            println!("Initialized vault at {}", vault.display());
+            created
+        };
+        crate::learn::catch_up::initialize(&vault).map_err(CliError::Learner)?;
     }
     if !failures.is_empty() {
         return Err(CliError::Usage(failures.join("\n")));
