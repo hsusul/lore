@@ -138,8 +138,21 @@ fn syncable(path: &[u8]) -> bool {
                 .any(|part| part.starts_with(b".")))
 }
 
+// The enclosing worker has already persisted its cursor and released the learner lock.
+// A remote failure leaves the original local commit available for the next sync.
+pub(crate) fn after_learning(vault: &Vault) {
+    let _ = reconcile(vault, None, true);
+}
+
+pub(crate) fn at_session_start(vault: &Vault) {
+    let _ = reconcile(vault, None, false);
+}
+
 fn synchronize(vault: &Vault, remote: Option<&str>) -> Result<(), VaultError> {
-    let lock = vault.lock()?;
+    reconcile(vault, remote, true)
+}
+
+fn reconcile(vault: &Vault, remote: Option<&str>, push: bool) -> Result<(), VaultError> {
     let git = Git(vault.root());
     let url = match remote {
         Some(url) => url.to_owned(),
@@ -165,6 +178,35 @@ fn synchronize(vault: &Vault, remote: Option<&str>) -> Result<(), VaultError> {
             "vault upstream must be a branch".into(),
         ));
     }
+    let advertised = git.text(&["ls-remote", "--heads", "--", &url, &branch])?;
+    let incoming = advertised.split_whitespace().next();
+    if !push && incoming.is_none_or(|oid| oid == head) {
+        return Ok(());
+    }
+    let mut checked = HashSet::new();
+    git.check_history(&head, &mut checked)?;
+    if let Some(incoming) = incoming {
+        git.bytes(&[
+            "fetch",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--no-recurse-submodules",
+            "--",
+            &url,
+            &branch,
+        ])?;
+        git.check_history(incoming, &mut checked)?;
+    }
+    // Only local publication needs the vault writer lock. Neither remote operation
+    // may hold it while another hook attempts to index or learn a note.
+    let lock = vault.lock()?;
+    if git.text(&["rev-parse", "--verify", "HEAD"])? != head
+        || git.text(&["symbolic-ref", "--short", "HEAD"])? != local
+    {
+        return Err(VaultError::Conflict(
+            "vault branch changed during sync; retry".into(),
+        ));
+    }
     if !git
         .bytes(&["status", "--porcelain", "--untracked-files=all"])?
         .is_empty()
@@ -173,26 +215,13 @@ fn synchronize(vault: &Vault, remote: Option<&str>) -> Result<(), VaultError> {
             "commit or stash vault changes before syncing".into(),
         ));
     }
-    let mut checked = HashSet::new();
-    git.check_history(&head, &mut checked)?;
-    let advertised = git.text(&["ls-remote", "--heads", "--", &url, &branch])?;
-    if !advertised.is_empty() {
-        git.bytes(&[
-            "fetch",
-            "--no-tags",
-            "--no-recurse-submodules",
-            "--",
-            &url,
-            &branch,
-        ])?;
-        let incoming = git.text(&["rev-parse", "--verify", "FETCH_HEAD^{commit}"])?;
-        git.check_history(&incoming, &mut checked)?;
+    if let Some(incoming) = incoming.filter(|oid| *oid != head) {
         git.bytes(&[
             "merge-tree",
             "--write-tree",
             "--allow-unrelated-histories",
             &head,
-            &incoming,
+            incoming,
         ])
         .map_err(|_| {
             VaultError::Conflict(format!(
@@ -208,25 +237,29 @@ fn synchronize(vault: &Vault, remote: Option<&str>) -> Result<(), VaultError> {
             "--allow-unrelated-histories",
             "--no-edit",
             "--no-overwrite-ignore",
-            &incoming,
+            incoming,
         ])?;
     }
     let tip = git.text(&["rev-parse", "--verify", "HEAD"])?;
+    drop(lock);
     if tip != head {
         git.check_history(&tip, &mut checked)?;
     }
-    git.bytes(&[
-        "push",
-        "--recurse-submodules=no",
-        "--",
-        &url,
-        &format!("{tip}:{branch}"),
-    ])?;
+    if push {
+        git.bytes(&[
+            "push",
+            "--recurse-submodules=no",
+            "--",
+            &url,
+            &format!("{tip}:{branch}"),
+        ])?;
+    }
     if remote.is_some() {
         git.bytes(&["config", "--local", KEY, &url])?;
     }
-    drop(lock);
-    vault.reindex()?;
+    if push || tip != head {
+        vault.reindex()?;
+    }
     Ok(())
 }
 

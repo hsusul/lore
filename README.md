@@ -399,6 +399,29 @@ scripts/bench-repeat-mistakes score "$results/plan.json" "$results/decisions.jso
 
 To collect new observations, prepare fresh trial workspaces with a built Lore binary and run one isolated answering session per trial. [Trial collection instructions](bench/repeat-mistakes/README.md)
 
+## LongMemEval-S pilot
+
+The learner filed no notes from 94 public history sessions. Both readers abstained. One question had a recoverable answer in the original history.
+
+| Measure | Result |
+| --- | ---: |
+| Answerable questions retrieving any gold session at rank 1–3 | 0/1 |
+| Answerable questions retrieving all gold sessions at rank 1–3 | 0/1 |
+| Correct answers under independent hosted adjudication | 1/2 |
+| Correct abstentions on unanswerable questions | 1/1 |
+
+Before running the benchmark, we selected the shortest history by conversation character count in each group, breaking ties by question ID. The answerable item `4f54b7c9` had 45 sessions. The abstention item `eeda8a6d_abs` had 49. Each had its own vault. Lore 0.2.6 ran `lore learn` on each session, then `lore mem recall --json --limit 3` on the question. A hosted Codex worker answered successive learner prompts for each item. Separate readers received only the question, its date and recalled notes. Each reader returned an answer before a separate judge saw the reference. The exact model revisions were unavailable. [Run settings and binary hashes](bench/longmemeval/results/2026-12-01-pilot/run.json)
+
+This pilot measures two deliberately short histories. Full 500-question results and scores from the authors’ official QA judge remain unmeasured. To reproduce the selection and table with Python 3, download the pinned public file and run the following from the repository root. [LongMemEval-S dataset](https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/tree/98d7416c24c778c2fee6e6f3006e7a073259d48f)
+
+```sh
+python3 -B bench/longmemeval/select-pilot.py longmemeval_s_cleaned.json pilot.json
+results=bench/longmemeval/results/2026-12-01-pilot
+scripts/bench-longmemeval score pilot.json "$results" --judgments "$results/judgments.jsonl"
+```
+
+For a comparison run, build Lore at `54eaaac`. Replaying the captured responses on that revision reproduced all 94 learner prompts, both reader inputs and both predictions. Pass `pilot.json` to `scripts/bench-longmemeval run` with a fresh output directory, that binary and your choice of learner and reader. [Adapter invocation](bench/longmemeval/README.md)
+
 ## Development
 
 `scripts/synth-archive.sh` writes a fake Claude Code and Codex profile to test against. Never point a development run at your real history. Set `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `LORE_ARCHIVE_DIR`, and `LORE_VAULT_DIR` first.

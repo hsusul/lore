@@ -187,6 +187,148 @@ impl Fixture {
 }
 
 #[test]
+fn learned_blocks_require_recent_native_call_replay() {
+    use time::{format_description::well_known::Rfc3339, Duration as Days, OffsetDateTime};
+
+    let mut f = Fixture::new("claude");
+    let project = f.home.join("claude/projects/example");
+    let sessions = f.home.join("codex/sessions");
+    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(&sessions).unwrap();
+    f.file = project.join("session.jsonl");
+
+    let add = |title: &str, pattern: &str, receipt: &str| {
+        json!({"op":"add", "title":title, "body":receipt, "receipt":receipt,
+            "enforce":{"tool":"bash","pattern":pattern}})
+    };
+    let before = "Don't run cargo publish.";
+    f.turn(before);
+    f.answer(add("Missing history", "cargo publish", before));
+    success(f.learn());
+    assert!(f.vault.notes().unwrap()[0].1.enforce.is_empty());
+
+    let now = OffsetDateTime::now_utc();
+    let dated = |days| (now - Days::days(days)).format(&Rfc3339).unwrap();
+    for (days, command) in [
+        (31, "cargo publish"),
+        (2, "cargo publish --dry-run"),
+        (1, "cargo test"),
+    ] {
+        f.record(
+            json!({"type":"assistant","cwd":f.repo,"timestamp":dated(days),
+            "message":{"role":"assistant","content":[
+                {"type":"text","text":"The documentation says to run cargo publish."},
+                {"type":"tool_use","name":"Bash","input":{"command":command}}]}}),
+        );
+    }
+    let parallel = json!({"tool_uses":[{"recipient_name":"functions.exec_command","parameters":{"cmd":"cargo fmt"}}]});
+    let codex = [
+        json!({"type":"session_meta","payload":{"cwd":f.repo}}),
+        json!({"type":"response_item","timestamp":dated(29),"payload":{"type":"function_call","name":"multi_tool_use.parallel","arguments":parallel.to_string()}}),
+    ];
+    fs::write(
+        sessions.join("rollout-history.jsonl"),
+        format!("{}\n{}\n", codex[0], codex[1]),
+    )
+    .unwrap();
+    let receipts = [
+        "Never publish the crate.",
+        "Don't run any cargo commands.",
+        "Prevent formatting.",
+        "Skip deployment.",
+    ];
+    f.turn(&receipts.join(" "));
+    let mut publish = add("Publish", "cargo publish", receipts[0]);
+    publish["enforce"]["unless"] = json!("--dry-run");
+    fs::write(
+        f.home.join("answer"),
+        json!([
+            publish,
+            add("Cargo", "cargo", receipts[1]),
+            add("Format", "cargo fmt", receipts[2]),
+            add("Invalid", "[", receipts[3])
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    success(f.learn());
+    let notes = f.vault.notes().unwrap();
+    assert_eq!(notes.len(), 5);
+    let rules: Vec<_> = notes
+        .iter()
+        .filter(|(_, n)| !n.enforce.is_empty())
+        .collect();
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0].1.title, "Publish");
+    let mut hook = f
+        .command()
+        .args(["hook", "pre-tool"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    write!(
+        hook.stdin.take().unwrap(),
+        "{}",
+        json!({"cwd":f.repo, "tool_name":"Bash","tool_input":{"command":"cargo publish"}})
+    )
+    .unwrap();
+    let out = hook.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let decision: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(decision["hookSpecificOutput"]["permissionDecision"], "deny");
+
+    let change = "Preview and publish crates using the release job.";
+    f.turn(change);
+    f.answer(json!({"op":"update","id":rules[0].1.id.as_str(),"title":"Release workflow","body":change,"receipt":change}));
+    success(f.learn());
+    assert!(f
+        .vault
+        .notes()
+        .unwrap()
+        .iter()
+        .all(|(_, n)| n.enforce.is_empty()));
+
+    fs::write(sessions.join("rollout-incomplete.jsonl"), "{broken\n").unwrap();
+    let single = "Do not run the package uploader.";
+    f.turn(single);
+    f.answer(add("Single installed host", "upload", single));
+    success(
+        f.command()
+            .env_remove("CODEX_HOME")
+            .arg("learn")
+            .arg(&f.file)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        f.vault
+            .notes()
+            .unwrap()
+            .iter()
+            .find(|(_, n)| n.title == "Single installed host")
+            .unwrap()
+            .1
+            .enforce
+            .len(),
+        1
+    );
+
+    let partial = "Avoid releases.";
+    f.turn(partial);
+    f.answer(add("Partial history", "release", partial));
+    success(f.learn());
+    let notes = f.vault.notes().unwrap();
+    assert!(notes
+        .iter()
+        .find(|(_, n)| n.title == "Partial history")
+        .unwrap()
+        .1
+        .enforce
+        .is_empty());
+}
+
+#[test]
 fn both_session_end_hooks_file_update_and_retire_through_the_model() {
     for provider in ["claude", "codex"] {
         let f = Fixture::new(provider);
@@ -368,143 +510,120 @@ fn a_pause_and_fast_resume_invalidate_an_inflight_provider_result() {
 }
 
 #[test]
-fn learned_blocks_require_recent_native_call_replay() {
-    use time::{format_description::well_known::Rfc3339, Duration as Days, OffsetDateTime};
+fn session_hooks_sync_committed_notes_without_waiting_for_the_remote() {
+    use std::os::unix::fs::PermissionsExt;
 
-    let mut f = Fixture::new("claude");
-    let project = f.home.join("claude/projects/example");
-    let sessions = f.home.join("codex/sessions");
-    fs::create_dir_all(&project).unwrap();
-    fs::create_dir_all(&sessions).unwrap();
-    f.file = project.join("session.jsonl");
-
-    let add = |title: &str, pattern: &str, receipt: &str| {
-        json!({"op":"add", "title":title, "body":receipt, "receipt":receipt,
-            "enforce":{"tool":"bash","pattern":pattern}})
-    };
-    let before = "Don't run cargo publish.";
-    f.turn(before);
-    f.answer(add("Missing history", "cargo publish", before));
-    success(f.learn());
-    assert!(f.vault.notes().unwrap()[0].1.enforce.is_empty());
-
-    let now = OffsetDateTime::now_utc();
-    let dated = |days| (now - Days::days(days)).format(&Rfc3339).unwrap();
-    for (days, command) in [
-        (31, "cargo publish"),
-        (2, "cargo publish --dry-run"),
-        (1, "cargo test"),
-    ] {
-        f.record(
-            json!({"type":"assistant","cwd":f.repo,"timestamp":dated(days),
-            "message":{"role":"assistant","content":[
-                {"type":"text","text":"The documentation says to run cargo publish."},
-                {"type":"tool_use","name":"Bash","input":{"command":command}}]}}),
-        );
-    }
-    let parallel = json!({"tool_uses":[{"recipient_name":"functions.exec_command","parameters":{"cmd":"cargo fmt"}}]});
-    let codex = [
-        json!({"type":"session_meta","payload":{"cwd":f.repo}}),
-        json!({"type":"response_item","timestamp":dated(29),"payload":{"type":"function_call","name":"multi_tool_use.parallel","arguments":parallel.to_string()}}),
-    ];
-    fs::write(
-        sessions.join("rollout-history.jsonl"),
-        format!("{}\n{}\n", codex[0], codex[1]),
-    )
-    .unwrap();
-    let receipts = [
-        "Never publish the crate.",
-        "Don't run any cargo commands.",
-        "Prevent formatting.",
-        "Skip deployment.",
-    ];
-    f.turn(&receipts.join(" "));
-    let mut publish = add("Publish", "cargo publish", receipts[0]);
-    publish["enforce"]["unless"] = json!("--dry-run");
-    fs::write(
-        f.home.join("answer"),
-        json!([
-            publish,
-            add("Cargo", "cargo", receipts[1]),
-            add("Format", "cargo fmt", receipts[2]),
-            add("Invalid", "[", receipts[3])
-        ])
-        .to_string(),
-    )
-    .unwrap();
-    success(f.learn());
-    let notes = f.vault.notes().unwrap();
-    assert_eq!(notes.len(), 5);
-    let rules: Vec<_> = notes
-        .iter()
-        .filter(|(_, n)| !n.enforce.is_empty())
-        .collect();
-    assert_eq!(rules.len(), 1);
-    assert_eq!(rules[0].1.title, "Publish");
-    let mut hook = f
-        .command()
-        .args(["hook", "pre-tool"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    write!(
-        hook.stdin.take().unwrap(),
-        "{}",
-        json!({"cwd":f.repo, "tool_name":"Bash","tool_input":{"command":"cargo publish"}})
-    )
-    .unwrap();
-    let out = hook.wait_with_output().unwrap();
-    assert!(out.status.success());
-    let decision: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(decision["hookSpecificOutput"]["permissionDecision"], "deny");
-
-    let change = "Preview and publish crates using the release job.";
-    f.turn(change);
-    f.answer(json!({"op":"update","id":rules[0].1.id.as_str(),"title":"Release workflow","body":change,"receipt":change}));
-    success(f.learn());
-    assert!(f
-        .vault
-        .notes()
-        .unwrap()
-        .iter()
-        .all(|(_, n)| n.enforce.is_empty()));
-
-    fs::write(sessions.join("rollout-incomplete.jsonl"), "{broken\n").unwrap();
-    let single = "Do not run the package uploader.";
-    f.turn(single);
-    f.answer(add("Single installed host", "upload", single));
+    let f = Fixture::new("claude");
+    let bare = f._root.path().join("private.git");
     success(
-        f.command()
-            .env_remove("CODEX_HOME")
-            .arg("learn")
-            .arg(&f.file)
+        Command::new("git")
+            .args(["init", "--bare"])
+            .arg(&bare)
             .output()
             .unwrap(),
     );
-    assert_eq!(
-        f.vault
-            .notes()
-            .unwrap()
-            .iter()
-            .find(|(_, n)| n.title == "Single installed host")
-            .unwrap()
-            .1
-            .enforce
-            .len(),
-        1
-    );
+    let (peer, _) = Vault::init(&f._root.path().join("peer")).unwrap();
+    for vault in [&f.vault, &peer] {
+        success(
+            f.command()
+                .arg("sync")
+                .arg("--remote")
+                .arg(&bare)
+                .env("LORE_VAULT_DIR", vault.root())
+                .output()
+                .unwrap(),
+        );
+    }
 
-    let partial = "Avoid releases.";
-    f.turn(partial);
-    f.answer(add("Partial history", "release", partial));
+    fn wait_until(ready: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !ready() {
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "sync worker did not finish"
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+    let wrapper = f.bin.join("git");
+    fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+for arg do
+    if [ "$arg" = merge-tree ]; then
+        /usr/bin/git "$@" || { touch "$LORE_TEST_MODEL_DIR/merge-refused"; exit 1; }
+        exit 0
+    fi
+    if [ "$arg" = ls-remote ] && [ -e "$LORE_TEST_MODEL_DIR/hold-remote" ]; then
+        touch "$LORE_TEST_MODEL_DIR/remote-started"
+        for i in $(seq 1 300); do
+            [ -e "$LORE_TEST_MODEL_DIR/hold-remote" ] || break
+            sleep 0.05
+        done
+        [ ! -e "$LORE_TEST_MODEL_DIR/hold-remote" ] || exit 1
+    fi
+done
+exec /usr/bin/git "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let sentence = "Always use the release label.";
+    f.turn(sentence);
+    f.answer(json!({"op":"add","title":"Release label","body":sentence,"receipt":sentence}));
+    f.hook();
+    f.wait_seen();
+    let rel = f.vault.notes().unwrap()[0].0.clone();
+    wait_until(|| {
+        Command::new("git")
+            .current_dir(&bare)
+            .args(["cat-file", "-e", &format!("HEAD:{rel}")])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    });
+
+    // Keep the transport blocked until the session-start process has released both pipes.
+    let gate = f.home.join("hold-remote");
+    fs::write(&gate, "").unwrap();
+    let start = || {
+        f.command()
+            .args(["hook", "session-start"])
+            .env("LORE_VAULT_DIR", peer.root())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    success(start());
+    wait_until(|| f.home.join("remote-started").exists());
+    // Other local writers can proceed while remote I/O is blocked.
+    let local = peer.lock().unwrap();
+    drop(local);
+    fs::remove_file(gate).unwrap();
+    wait_until(|| peer.root().join(&rel).is_file());
+    assert_eq!(peer.read(&rel).unwrap(), f.vault.read(&rel).unwrap());
+
+    let mut peer_note = peer.notes().unwrap().remove(0).1;
+    let mut remote_note = peer_note.clone();
+    peer_note.body = "Peer correction.".into();
+    remote_note.body = "Remote correction.".into();
+    peer.write(&rel, &peer_note).unwrap();
+    f.vault.write(&rel, &remote_note).unwrap();
+    success(f.command().arg("sync").output().unwrap());
+    success(start());
+    wait_until(|| f.home.join("merge-refused").exists());
+    assert_eq!(peer.read(&rel).unwrap(), peer_note.render());
+    assert_eq!(f.vault.read(&rel).unwrap(), remote_note.render());
+
+    // An offline remote leaves the next learned note and its cursor durable.
+    fs::rename(&bare, bare.with_extension("offline")).unwrap();
+    let other = "Always use a separate changelog.";
+    f.turn(other);
+    f.answer(json!({"op":"add","title":"Separate changelog","body":other,"receipt":other}));
     success(f.learn());
-    let notes = f.vault.notes().unwrap();
-    assert!(notes
-        .iter()
-        .find(|(_, n)| n.title == "Partial history")
-        .unwrap()
-        .1
-        .enforce
-        .is_empty());
+    assert_eq!(f.events().len(), 2);
+    assert_eq!(f.seen(), f.file.metadata().unwrap().len());
+    assert_eq!(f.vault.notes().unwrap().len(), 2);
 }
