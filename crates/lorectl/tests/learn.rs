@@ -187,6 +187,148 @@ impl Fixture {
 }
 
 #[test]
+fn learned_blocks_require_recent_native_call_replay() {
+    use time::{format_description::well_known::Rfc3339, Duration as Days, OffsetDateTime};
+
+    let mut f = Fixture::new("claude");
+    let project = f.home.join("claude/projects/example");
+    let sessions = f.home.join("codex/sessions");
+    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(&sessions).unwrap();
+    f.file = project.join("session.jsonl");
+
+    let add = |title: &str, pattern: &str, receipt: &str| {
+        json!({"op":"add", "title":title, "body":receipt, "receipt":receipt,
+            "enforce":{"tool":"bash","pattern":pattern}})
+    };
+    let before = "Don't run cargo publish.";
+    f.turn(before);
+    f.answer(add("Missing history", "cargo publish", before));
+    success(f.learn());
+    assert!(f.vault.notes().unwrap()[0].1.enforce.is_empty());
+
+    let now = OffsetDateTime::now_utc();
+    let dated = |days| (now - Days::days(days)).format(&Rfc3339).unwrap();
+    for (days, command) in [
+        (31, "cargo publish"),
+        (2, "cargo publish --dry-run"),
+        (1, "cargo test"),
+    ] {
+        f.record(
+            json!({"type":"assistant","cwd":f.repo,"timestamp":dated(days),
+            "message":{"role":"assistant","content":[
+                {"type":"text","text":"The documentation says to run cargo publish."},
+                {"type":"tool_use","name":"Bash","input":{"command":command}}]}}),
+        );
+    }
+    let parallel = json!({"tool_uses":[{"recipient_name":"functions.exec_command","parameters":{"cmd":"cargo fmt"}}]});
+    let codex = [
+        json!({"type":"session_meta","payload":{"cwd":f.repo}}),
+        json!({"type":"response_item","timestamp":dated(29),"payload":{"type":"function_call","name":"multi_tool_use.parallel","arguments":parallel.to_string()}}),
+    ];
+    fs::write(
+        sessions.join("rollout-history.jsonl"),
+        format!("{}\n{}\n", codex[0], codex[1]),
+    )
+    .unwrap();
+    let receipts = [
+        "Never publish the crate.",
+        "Don't run any cargo commands.",
+        "Prevent formatting.",
+        "Skip deployment.",
+    ];
+    f.turn(&receipts.join(" "));
+    let mut publish = add("Publish", "cargo publish", receipts[0]);
+    publish["enforce"]["unless"] = json!("--dry-run");
+    fs::write(
+        f.home.join("answer"),
+        json!([
+            publish,
+            add("Cargo", "cargo", receipts[1]),
+            add("Format", "cargo fmt", receipts[2]),
+            add("Invalid", "[", receipts[3])
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    success(f.learn());
+    let notes = f.vault.notes().unwrap();
+    assert_eq!(notes.len(), 5);
+    let rules: Vec<_> = notes
+        .iter()
+        .filter(|(_, n)| !n.enforce.is_empty())
+        .collect();
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0].1.title, "Publish");
+    let mut hook = f
+        .command()
+        .args(["hook", "pre-tool"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    write!(
+        hook.stdin.take().unwrap(),
+        "{}",
+        json!({"cwd":f.repo, "tool_name":"Bash","tool_input":{"command":"cargo publish"}})
+    )
+    .unwrap();
+    let out = hook.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let decision: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(decision["hookSpecificOutput"]["permissionDecision"], "deny");
+
+    let change = "Preview and publish crates using the release job.";
+    f.turn(change);
+    f.answer(json!({"op":"update","id":rules[0].1.id.as_str(),"title":"Release workflow","body":change,"receipt":change}));
+    success(f.learn());
+    assert!(f
+        .vault
+        .notes()
+        .unwrap()
+        .iter()
+        .all(|(_, n)| n.enforce.is_empty()));
+
+    fs::write(sessions.join("rollout-incomplete.jsonl"), "{broken\n").unwrap();
+    let single = "Do not run the package uploader.";
+    f.turn(single);
+    f.answer(add("Single installed host", "upload", single));
+    success(
+        f.command()
+            .env_remove("CODEX_HOME")
+            .arg("learn")
+            .arg(&f.file)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        f.vault
+            .notes()
+            .unwrap()
+            .iter()
+            .find(|(_, n)| n.title == "Single installed host")
+            .unwrap()
+            .1
+            .enforce
+            .len(),
+        1
+    );
+
+    let partial = "Avoid releases.";
+    f.turn(partial);
+    f.answer(add("Partial history", "release", partial));
+    success(f.learn());
+    let notes = f.vault.notes().unwrap();
+    assert!(notes
+        .iter()
+        .find(|(_, n)| n.title == "Partial history")
+        .unwrap()
+        .1
+        .enforce
+        .is_empty());
+}
+
+#[test]
 fn both_session_end_hooks_file_update_and_retire_through_the_model() {
     for provider in ["claude", "codex"] {
         let f = Fixture::new(provider);
@@ -484,4 +626,63 @@ exec /usr/bin/git "$@"
     assert_eq!(f.events().len(), 2);
     assert_eq!(f.seen(), f.file.metadata().unwrap().len());
     assert_eq!(f.vault.notes().unwrap().len(), 2);
+}
+
+#[test]
+fn codex_stock_receipt_needs_completion_and_replays_once() {
+    let f = Fixture::new("codex");
+    let mut rows: Vec<Value> =
+        include_str!("../../lore-transcripts/tests/fixtures/codex-0.162.1/aqua.jsonl")
+            .lines()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
+    fs::remove_file(&f.file).unwrap();
+    rows[0]["payload"]["cwd"] = json!(f.repo);
+    f.record(rows[0].clone());
+    f.record(rows[1].clone());
+
+    // The same words in a paste-marked completion are ineligible.
+    let mut pasted = rows[2].clone();
+    pasted["payload"]["id"] = json!("msg_pasted");
+    let mut marked = rows[3].clone();
+    marked["payload"]["item"]["content"][0]["text_elements"] =
+        json!([{"byte_range":{"start":0,"end":16}}]);
+    f.record(pasted);
+    f.record(marked);
+    let quote = "Use aqua stamps.";
+    f.answer(json!({"op":"add","title":"Stamp color","body":quote,"receipt":quote}));
+    success(f.learn());
+    assert!(f.events().is_empty());
+    assert!(!f.home.join("calls").exists());
+
+    let old = f.seen();
+    f.record(rows[2].clone());
+    success(f.learn());
+    assert_eq!(f.seen(), old);
+    assert!(!f.home.join("calls").exists());
+    f.record(rows[3].clone());
+    success(f.learn());
+    success(f.learn());
+    assert_eq!(f.seen(), f.file.metadata().unwrap().len());
+    let events = f.events();
+    assert_eq!(events.len(), 1);
+    let source = &events[0]["receipt_source"];
+    assert_eq!(source["record_id"], rows[2]["payload"]["id"]);
+    assert_eq!(source["turn_id"], rows[1]["payload"]["turn_id"]);
+    assert_eq!(source["line"], 4);
+    assert_eq!(source["block"], 0);
+    assert_eq!(source["start_byte"], 0);
+    assert_eq!(source["end_byte"], quote.len());
+    let notes = f.vault.notes().unwrap();
+    assert_eq!(notes.len(), 1);
+    let markdown = f.vault.read(&notes[0].0).unwrap();
+    assert!(markdown.contains(quote));
+    assert!(markdown.contains(rows[0]["payload"]["id"].as_str().unwrap()));
+    assert_eq!(
+        fs::read_to_string(f.home.join("calls"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
 }

@@ -3,6 +3,7 @@ mod apply;
 mod budget;
 pub(crate) mod catch_up;
 mod context;
+mod enforcement;
 mod provider;
 mod remember;
 pub(crate) use remember::Remember;
@@ -27,6 +28,8 @@ const MAX_BODY_BYTES: usize = 8_000;
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Operation {
     Add {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        enforce: Option<Value>,
         title: String,
         body: String,
         receipt: String,
@@ -47,6 +50,7 @@ pub(super) enum Operation {
 
 pub(super) struct VerifiedOp {
     pub op: Operation,
+    pub enforcement: Option<lore_memory::enforce::Enforcement>,
     pub date: String,
     pub source: ReceiptSource,
 }
@@ -357,14 +361,15 @@ fn process(
                 .join("\n");
             let existing = apply::existing(vault, cwd, &query, &pauses)?;
             let prompt = format!(
-                "{}\nINPUT\n{}",
-                INSTRUCTIONS,
+                "{INSTRUCTIONS} {}\nINPUT\n{}",
+                enforcement::ADD_INSTRUCTION,
                 json!({"owner_turns":input,"existing_notes":existing})
             );
             pauses.check_current(vault)?;
             let ops = budget::ask(&mut seen, vault, &prompt)?;
-            let verified = verify(ops, &batch, &rows, &existing)?;
+            let mut verified = verify(ops, &batch, &rows, &existing)?;
             if !verified.is_empty() {
+                enforcement::approve(&mut verified, cwd, &transcript);
                 ensure_unchanged(&transcript, &snapshot)?;
                 *wrote |= apply::write(vault, cwd, label, session, &pauses, &verified, &existing)?;
             }
@@ -566,6 +571,7 @@ fn verify(
                 title,
                 body,
                 receipt,
+                ..
             }
             | Operation::Update {
                 title,
@@ -630,6 +636,7 @@ fn verify(
         });
         verified.push(VerifiedOp {
             op,
+            enforcement: None,
             date: ts.date().to_string(),
             source: ReceiptSource {
                 turn_id: block.turn_id.filter(|id| !id.is_empty()).map(str::to_owned),
@@ -660,6 +667,7 @@ mod tests {
 
     fn add(receipt: &str) -> Operation {
         Operation::Add {
+            enforce: None,
             title: "Tags".into(),
             body: "Keep release tags.".into(),
             receipt: receipt.into(),
