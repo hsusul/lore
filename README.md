@@ -64,7 +64,7 @@ In Claude Code, install the plugin.
 /plugin install lore@lore
 ```
 
-The session-end hook archives each transcript. After ingest commits, a due lesson run groups corrections and files proposals with receipts. To run the lesson skill yourself, use `/lore:lore-lessons`. To review outstanding proposals in your terminal, run:
+At session end, the hook starts a background learner that reads the transcript and updates repository notes after verifying the quoted receipts. To run the lesson skill yourself, use `/lore:lore-lessons`. To review outstanding proposals in your terminal, run:
 
 ```bash
 lorectl init --review
@@ -186,27 +186,9 @@ Each recalled note carries a freshness label.
 
 You can edit, rename, or delete notes by hand, in an editor or in Obsidian. Search and show pick up the change. `lorectl mem reindex` rebuilds the index from the vault files alone. It also names any two active notes with near-identical titles, since session start shows only one of them; retire the other.
 
-### Headless lesson runs
-
-After a catch-up ingest commits, Lore checks the vault for corrections that a finished lesson run has yet to read. The first available batch can run immediately. Subsequent successful runs are at least 24 hours apart. Automatic lesson runs are enabled by default. After initializing the archive, use the standalone CLI to inspect or change the schedule before connecting hooks. Existing desktop choices carry over. Lore tries the preferred signed-in agent first, then checks Claude Code and Codex in that order. Claude Code uses Sonnet for automatic runs and Codex uses its configured default model. A run uses the selected provider account.
-
-```bash
-lorectl lessons settings               # current opt-in and preferred agent
-lorectl lessons agents                 # installed agents, sign-in status and login command
-lorectl lessons settings --disable     # stop new automatic runs for this archive
-lorectl lessons settings --enable --agent codex
-lorectl lessons settings --agent auto  # restore automatic selection
-lorectl lessons run                    # check what is due now
-lorectl lessons log --json # recent attempts, correction counts and reported USD cost
-```
-
-Changing settings does not launch a run or reset its budget. A run already claimed finishes under its existing settings. Opting out also makes `lessons run` report `disabled`. Each command accepts `--json`.
-
-Concurrent hooks and vaults share one runner per archive. The run journal, pinned corrections, and private provider scratch live beside the archive. Publication copies the completed batch to a hidden directory on the original vault's filesystem and exposes it with a single rename. Recovery defers if that vault is unavailable. An invocation targeting another vault cannot redirect the batch. Proposals appear together once the agent returns successfully. Failure keeps its corrections eligible for retry after an hour, with at most three failed attempts per 24 hours. The next catch-up recovers interrupted work. A missing provider cost is recorded as `null`. Catch-up also checks the existing backup schedule and archive compaction independently of the lesson schedule.
-
 ### Automatic filing by scope
 
-After you bind the SSD decision store, completed lesson runs record predictions in shadow mode. Before binding, lessons still reach the inbox for review. To inspect or change one repository, use its `repo:<key>` value from the evaluation report. Use `global` for cross-repository rules. Enabling or disabling a scope requires a terminal.
+You can inspect past shadow predictions and filing decisions in the bound decision store. To inspect or change one repository, use its `repo:<key>` value from the evaluation report. Use `global` for cross-repository rules. Enabling or disabling a scope requires a terminal.
 
 ```bash
 lorectl mem eval --policy own-words --json
@@ -370,15 +352,15 @@ The server offers six tools. All but `propose_memory` are read only.
 
 ## Privacy
 
-The archive and the vault stay on your machine. Text from them leaves only through an agent you signed in to, as described below. Lore has no accounts, no telemetry, and no server. CI checks the dependency graphs for the archive, memory, skills, lesson runner, and CLI crates and runs their tests with networking denied (`scripts/egress-check.sh`). The lesson runner invokes the configured agent as described below.
+The archive and the vault stay on your machine. Text from them leaves only through an agent you signed in to, as described below. Lore has no accounts, no telemetry, and no server. CI checks the dependency graphs for the archive, memory, skills, lesson runner, and CLI crates and runs their tests with networking denied (`scripts/egress-check.sh`). The session learner invokes the configured agent as described below.
 
 Before text is indexed, Lore scans it for secrets with fixed rules for known key formats plus an entropy check. Flagged spans are masked. Search, snippets, exports, and MCP results use the masked text. The archive still holds the original text, and so does the original log. Proposals are redacted before they reach the inbox. Redaction is a safeguard, not a promise that nothing secret remains.
 
-Connected agents receive context through Lore's MCP tools, hooks, and lessons runner. Claude Code sends it to Anthropic and Codex sends it to OpenAI, under your own login.
+Connected agents receive context through Lore's MCP tools, hooks, and session learner. Claude Code sends it to Anthropic and Codex sends it to OpenAI, under your own login.
 
 - When you connect `lorectl mcp` to an agent, the redacted text it returns goes to that agent's model provider, as any tool result does.
 - Lore's hooks add the titles of the accepted notes that apply to a session to its context, so they reach the provider with the session. Titles are masked, except when a note blocks a tool call and the agent is told its title as written.
-- Lesson runs start the configured agent with archived corrections and context. The agent uses its own login and provider.
+- The session learner sends transcript excerpts and relevant notes to the configured agent. The agent uses its own login and provider.
 
 ### Replays talk to a model provider
 

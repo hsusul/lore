@@ -54,7 +54,6 @@ pub enum Command {
     Install,
     /// Synchronize committed notes with an explicitly configured Git remote.
     Sync,
-    Lessons,
 }
 
 /// Every command, in the order `--help` lists them.
@@ -76,7 +75,6 @@ pub const COMMANDS: &[Command] = &[
     Command::Connect,
     Command::Install,
     Command::Sync,
-    Command::Lessons,
     Command::Report,
 ];
 
@@ -100,7 +98,6 @@ impl Command {
             Command::Mcp => "mcp",
             Command::Skills => "skills",
             Command::Mem => "mem",
-            Command::Lessons => "lessons",
             Command::Sync => "sync",
             Command::Connect => "connect",
             Command::Install => "install",
@@ -126,9 +123,6 @@ impl Command {
             Command::Mcp => "MCP server on stdin/stdout; run by an agent, not a person",
             Command::Skills => "`ls` every agent skill folder, or `doctor` to report problems",
             Command::Mem => "Memory notes in a git vault; see Memory below",
-            Command::Lessons => {
-                "Configure automatic lessons, check what is due, and read the run log"
-            }
             Command::Install => "Connect installed agents to Lore hooks and MCP",
             Command::Sync => "Sync vault notes with a Git remote (configure with --remote URL)",
             Command::Connect => "Show whether Claude Code and Codex use Lore, and how to connect",
@@ -154,7 +148,6 @@ impl Command {
             | Command::Mcp
             | Command::Skills
             | Command::Mem
-            | Command::Lessons
             | Command::Install
             | Command::Sync
             | Command::Connect
@@ -175,7 +168,7 @@ impl Command {
             Command::Inspect => Some("SESSION_ID"),
             Command::Hook => Some("EVENT"),
             Command::Skills => Some("SUBCOMMAND"),
-            Command::Lessons | Command::Mem | Command::Archive => Some("SUBCOMMAND"),
+            Command::Mem | Command::Archive => Some("SUBCOMMAND"),
             Command::Init
             | Command::Scan
             | Command::Ingest
@@ -301,20 +294,6 @@ where
                 );
             }
             Short('V') | Long("version") => version = true,
-            Long(flag @ ("enable" | "disable" | "agent"))
-                if command == Some(Command::Lessons) && operand.as_deref() == Some("settings") =>
-            {
-                rest.push(format!("--{flag}"));
-                if flag == "agent" {
-                    rest.push(
-                        parser
-                            .value()
-                            .map_err(usage)?
-                            .to_string_lossy()
-                            .into_owned(),
-                    );
-                }
-            }
             Long("remote") if command == Some(Command::Sync) && rest.is_empty() => {
                 rest.push(
                     parser
@@ -437,12 +416,11 @@ where
                             | Command::Learn
                             | Command::Pause
                             | Command::Resume
-                            | Command::Lessons
                             | Command::Report
                     )
                 {
                     return Err(CliError::Usage(
-                        "--vault works only with `lorectl init`, `lorectl mem`, `lorectl learn`, `lorectl lessons`, and \
+                        "--vault works only with `lorectl init`, `lorectl mem`, `lorectl learn`, `lorectl pause`, `lorectl resume`, `lorectl sync`, and \
                          `lorectl report`"
                             .into(),
                     ));
@@ -576,7 +554,7 @@ mod tests {
             [
                 "archive", "init", "scan", "ingest", "learn", "pause", "resume", "status",
                 "inspect", "search", "hook", "mcp", "skills", "mem", "connect", "install", "sync",
-                "lessons", "report"
+                "report"
             ]
         );
     }
@@ -719,7 +697,7 @@ mod tests {
         assert_eq!(exit::exit_code(&err), USAGE);
         assert_eq!(
             err.to_string(),
-            "--vault works only with `lorectl init`, `lorectl mem`, `lorectl learn`, `lorectl lessons`, and `lorectl report`"
+            "--vault works only with `lorectl init`, `lorectl mem`, `lorectl learn`, `lorectl pause`, `lorectl resume`, `lorectl sync`, and `lorectl report`"
         );
     }
 
