@@ -178,17 +178,10 @@ fn help_mem_is_still_the_memory_section_of_the_full_help() {
 }
 
 #[test]
-fn the_version_is_set_and_matches_the_desktop_app_and_ui() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let json = |rel: &str| -> serde_json::Value {
-        serde_json::from_str(&std::fs::read_to_string(root.join(rel)).unwrap()).unwrap()
-    };
+fn the_cli_reports_its_workspace_version() {
     let version = env!("CARGO_PKG_VERSION");
     assert!(!version.is_empty() && version != "0.0.0", "{version}");
     assert_eq!(help_text(&["--version"]), format!("lorectl {version}\n"));
-    assert_eq!(json("src-tauri/tauri.conf.json")["version"], version);
-    assert_eq!(json("package.json")["version"], version);
-    assert_eq!(json("package-lock.json")["version"], version);
 }
 
 /// Every `lorectl` command in the README's "Get started" section, and each of

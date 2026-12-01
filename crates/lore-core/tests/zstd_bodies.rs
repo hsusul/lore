@@ -609,7 +609,6 @@ fn no_sql_outside_the_writers_reads_a_compressed_column_raw() {
             rust_files(&src, &mut files);
         }
     }
-    rust_files(&root.join("src-tauri/src"), &mut files);
     assert!(files.len() > 50, "found the sources");
     let mut offenders = Vec::new();
     for file in files {

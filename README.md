@@ -21,41 +21,15 @@
   <a href="#privacy">Privacy</a>
 </p>
 
-<p align="center">
-  <img alt="The Lore map: every accepted note and waiting lesson, grouped by repository, with installed skills in their own cluster" src="assets/screenshots/map.png" width="900">
-</p>
-
 Lore keeps a local, searchable archive of your Claude Code and Codex sessions.
-It finds the times you corrected an agent ("no, use pnpm not npm"), turns them into lessons, and shows accepted lessons to connected agents in later sessions.
+Lore turns corrections such as "use pnpm for this repository" into proposed lessons. Once a lesson becomes an active note, connected agents can recall it in later sessions.
 It also checks the skill folders your agents load for duplicates, drift, and broken references.
 
 Three rules hold the design together.
 
-- The vault is the truth. The index, the archive, and anything an agent sees are derived and rebuildable.
-- Agents propose. By default you decide what enters the vault. You can enable verified automatic filing for one scope after its evidence gates pass.
+- Markdown is the source for notes. Their index can be rebuilt. Back up the session archive, attachment blobs, and proposal history separately.
+- Agents propose. By default you decide what enters the vault. You can enable automatic filing for a scope after its evidence checks pass.
 - Every recalled note says whether the code it points at still matches. A stale note is labelled, not silently served.
-
-## A look around
-
-The desktop app opens on a map of everything Lore knows. Your global notes sit in the middle, each repository gets its own cluster, and your skills have one more.
-
-**Review a lesson.** Each lesson comes with its receipts: what you said, in which session, and when. Accept it, edit the wording, or reject it.
-
-<img alt="A lesson waiting for review, with three receipts from past sessions and Accept, Edit, and Reject buttons" src="assets/screenshots/review.png" width="900">
-
-**Zoom into a repository.** Click a cluster to read its notes. The Lore logo takes you back out to the whole map.
-
-<img alt="The map zoomed into the acme-storefront repository, showing each of its notes by title, with one of its lessons open" src="assets/screenshots/repo.png" width="900">
-
-**Read a session.** Search or browse every session without leaving the map.
-
-<img alt="A Claude Code session open in the side card, next to the map" src="assets/screenshots/session.png" width="900">
-
-**See which skills need a look.** A skill you had to re-prompt after shows the moment it went wrong, and an agent can draft the fix for you to apply.
-
-<img alt="The code-review skill: 22 uses in 15 sessions, with the re-prompt that followed it" src="assets/screenshots/skill.png" width="900">
-
-The screenshots use the sample data that `npm run dev` serves. None of it is real.
 
 ## Get started
 
@@ -83,27 +57,26 @@ To build from source instead, you need Rust and git. `rust-toolchain.toml` pins 
 
 `lorectl init` makes the vault at `~/Lore`, scans the sessions of the last 30 days for up to a minute, newest first, and shows the lessons it found in your corrections. `--since`, `--scan-seconds`, and `--limit` change those numbers. Whatever it did not reach waits for the next `lorectl init` or `lorectl scan --since 30d`. It reads your Claude Code and Codex logs and never changes them.
 
-In Claude Code, install the plugin to propose lessons from your corrections.
+In Claude Code, install the plugin.
 
 ```text
 /plugin marketplace add hsusul/lore
 /plugin install lore@lore
-/lore:lore-lessons
 ```
 
-The agent reads every candidate Lore mined, groups the ones that mean the same thing, and files each rule with its receipts, the sessions it came from. Nothing becomes a note until you accept it:
+The session-end hook archives each transcript. After ingest commits, a due lesson run groups corrections and files proposals with receipts. To run the lesson skill yourself, use `/lore:lore-lessons`. To review outstanding proposals in your terminal, run:
 
 ```bash
 lorectl init --review
 ```
 
-It offers each proposal to accept, reject, or skip, then each lesson it mined itself to accept, edit, or skip. `--no-review` only lists them. From the next session on, the plugin's hooks show the accepted notes to the agent, each with a freshness label: at session start, next to a prompt they match, and before an edit to a file they are anchored to. [Plugins](#plugins) says what each hook does.
+By default, you decide which proposals become active notes. [Automatic filing by scope](#automatic-filing-by-scope) explains how you can enable filing for a scope that passes the evidence checks. The hooks deliver active notes at session start, when a prompt matches, and before an edit to an anchored file.
 
 Without the plugin, or for Codex, run `lorectl connect`. It says whether each agent runs the MCP server and the four hooks, and prints the exact command or config to add for each one missing. A piece an enabled plugin runs reads as `connected (plugin <name>)`, with nothing to add. Codex runs a hook only after you approve it, so a Codex hook that is configured but not yet approved reads as `configured but not approved (Codex skips it)`; approve it by starting `codex` and choosing "Trust all and continue" (or "Review hooks") at the "Hooks need review" prompt, or with `/hooks` in a running session. Use `lorectl connect --dry-run` to preview the missing Codex entries. `lorectl connect --apply` backs up the current config and adds those entries. Approve new hooks in Codex. `lorectl help mem` prints the memory commands alone.
 
 ### Moving existing agent launchers
 
-Install the standalone binary first. Check that the executable on the agents' `PATH` and the binary you pass below both resolve outside `Lore.app`. Use Python 3.11 or later from the source checkout (release archives place the helper beside the binary) to preview one existing config file at a time.
+Install the standalone binary first. For removable storage, choose a stable bin directory on that drive and place it on each host’s PATH. The hosts can run its hooks again after the drive remounts. Set `LORE_VAULT_DIR` to a verified SSD-backed vault if new note data must stay on that drive. Check that the executable on the agents' `PATH` and the binary you pass below both resolve outside `Lore.app`. Use Python 3.11 or later from the source checkout (release archives place the helper beside the binary) to preview one existing config file at a time.
 
 ```sh
 python3 scripts/migrate-bundle-launcher.py ~/.codex/config.toml --binary /absolute/path/to/lorectl
@@ -111,9 +84,9 @@ python3 scripts/migrate-bundle-launcher.py ~/.codex/config.toml --binary /absolu
 
 Check Claude Code's `~/.claude.json` and `~/.claude/settings.json` and Codex's `config.toml` and `hooks.json` under its configured home. The helper replaces direct bundle commands in MCP servers and hook entries. Use the same invocation with `--apply --backup-dir /absolute/path/on/your/backup-volume` to apply a preview. It saves the original file with private permissions. Custom shell wrappers require a manual edit. Restart both agents, review changed hooks in Codex, and run `lorectl connect`. Keep the old app until both agents work on the standalone installation.
 
-### The desktop app
+### Before removing the desktop app
 
-The desktop app is a second front end over the same archive. The release has it as `Lore_<version>_aarch64.dmg`, for Apple Silicon only, and `SHA256SUMS` does not list it. It is not signed: drag Lore to Applications, then right-click it and choose Open the first time, or run `xattr -dr com.apple.quarantine /Applications/Lore.app`. To run it from source you need Node.js 20, the Xcode command-line tools, and the Tauri 2 prerequisites for macOS. Then run `npm run tauri dev`.
+Rehearse both agents with the app closed. Check session start, prompt recall, pre-tool enforcement, session-end ingest, MCP and a due lesson batch. Run `lorectl archive snapshot /absolute/path/to/new-archive` and read a known session and attachment from the copy. Back up the vault including its Git history, inbox and policy-store pointer. Back up the bound policy directory and the lesson journal and staging data beside the archive when the worker is idle. Keep the Application Support symlink when removing the app bundle.
 
 ## The archive
 
@@ -123,7 +96,7 @@ A large history takes a while to scan the first time. `lorectl scan --since 30d`
 
 The archive is a SQLite database named `lore.db` with `blobs` beside it. It lives in the platform data directory under `dev.lore.app`. `LORE_ARCHIVE_DIR` or `--archive <DIR>` moves it. The path must be absolute.
 
-A newer build upgrades an older archive on its first scan, and commands that only read refuse it until then (exit 4). Before an upgrade that older builds cannot read back, it backs the archive up into `backups/` beside it. Backups are integrity-checked, then stored zstd-compressed as `lore-<time>-<n>.db.zst` (about 2.2x smaller); plain `.db` backups from earlier builds still restore and age out under the same retention (newest 7 by default). Taking a backup needs free space for one uncompressed copy of the archive plus the compressed file. Lore stores each attachment body and tool output once, and stores message bodies zstd-compressed. New sessions are stored that way. Sessions an older build stored are converted after a scan that finished, by `lorectl scan` (after a backup; `--no-compact` skips it) and by the desktop app in the background. `lorectl init` does not convert them.
+A newer build upgrades an older archive on its first scan, and commands that only read refuse it until then (exit 4). Before an upgrade that older builds cannot read back, it backs the archive up into `backups/` beside it. Backups are integrity-checked, then stored zstd-compressed as `lore-<time>-<n>.db.zst` (about 2.2x smaller); plain `.db` backups from earlier builds still restore and age out under the same retention (newest 7 by default). Taking a backup needs free space for one uncompressed copy of the archive plus the compressed file. Lore stores each attachment body and tool output once, and stores message bodies zstd-compressed. New sessions are stored that way. Sessions an older build stored are converted after a scan that finished, by `lorectl scan` (after a backup; `--no-compact` skips it). `lorectl init` does not convert them.
 
 ```bash
 lorectl scan
@@ -229,7 +202,7 @@ lorectl lessons log --json # recent attempts, correction counts and reported USD
 
 Changing settings does not launch a run or reset its budget. A run already claimed finishes under its existing settings. Opting out also makes `lessons run` report `disabled`. Each command accepts `--json`.
 
-Desktop automatic checks and headless hooks use the same scheduler, journal, retry budget, and considered ledger. The desktop **Find lessons** button remains an explicit manual review run. It acquires the shared provider lock and uses the chosen agent without consuming the automatic daily budget. Concurrent hooks and vaults share one runner per archive. The run journal, pinned corrections, and private provider scratch live beside the archive. Publication copies the completed batch to a hidden directory on the original vault's filesystem and exposes it with a single rename. Recovery defers if that vault is unavailable. An invocation targeting another vault cannot redirect the batch. Proposals appear together once the agent returns successfully. Failure keeps its corrections eligible for retry after an hour, with at most three failed attempts per 24 hours. The next catch-up recovers interrupted work. A missing provider cost is recorded as `null`. Catch-up also checks the existing backup schedule and archive compaction independently of the lesson schedule.
+Concurrent hooks and vaults share one runner per archive. The run journal, pinned corrections, and private provider scratch live beside the archive. Publication copies the completed batch to a hidden directory on the original vault's filesystem and exposes it with a single rename. Recovery defers if that vault is unavailable. An invocation targeting another vault cannot redirect the batch. Proposals appear together once the agent returns successfully. Failure keeps its corrections eligible for retry after an hour, with at most three failed attempts per 24 hours. The next catch-up recovers interrupted work. A missing provider cost is recorded as `null`. Catch-up also checks the existing backup schedule and archive compaction independently of the lesson schedule.
 
 ### Automatic filing by scope
 
@@ -277,7 +250,7 @@ Under each proposal, `mem inbox` prints its receipt: the archived session it cam
 
 `lorectl mem mine --propose <ID>...` files the lessons you name into the inbox, each with its receipts in the body, for you to accept or reject like any proposal. It never files the same lesson twice. To file a reply listed with `--reply-days`, pass the same `--reply-days`.
 
-`lorectl mem eval` scores a policy for accepting proposals without you against the proposals you already accepted and rejected. It reports how many it would have taken off your hands, lists every one it would have accepted that you rejected, and says whether it clears a fixed bar. By default it reads the vault and archive without writing. `--policy` is `never` (the default), `starting-bar`, or `own-words`. Add `--pending --json` with `own-words` for shadow predictions on the current inbox. A prediction includes its reason and archive receipt IDs. This first version considers verbatim, single-line directives whose title and body both match the whole archived user turn. An intervening user turn in scope is held for conflict review. Its historical score uses the evidence available at proposal time. `--record-shadow` saves the first pending prediction for this policy version under the vault lock in `.lore/own-words-shadow-v1.json`. A second run preserves it. Decided cases previously seen in shadow are excluded from the retrospective score. Policy decisions and acceptances missing a verifiable human decision do not count. Editing the wording at acceptance counts against an automatic acceptance of the original. In the historical JSON report, each scope also reports independently reviewed prospective accepts and false accepts. A scope clears the shadow gate at 59 distinct rules and source sessions with zero false accepts, once the overall historical gate passes. Behavioral replay and explicit local enablement are separate requirements.
+`lorectl mem eval` scores a policy for accepting proposals without you against the proposals you already accepted and rejected. It reports how many it would have taken off your hands, lists every one it would have accepted that you rejected, and says whether it clears a fixed bar. By default it reads the vault and archive without writing. `--policy` is `never` (the default), `starting-bar`, or `own-words`. Add `--pending --json` with `own-words` for shadow predictions on the current inbox. A prediction includes its reason and archive receipt IDs. This first version considers verbatim, single-line directives whose title and body both match the whole archived user turn. An intervening user turn in scope is held for conflict review. Its historical score uses the evidence available at proposal time. `--record-shadow` saves the first pending prediction for this policy version under the vault lock in the configured policy store (or the vault-local file for an unbound manual evaluation). A second run preserves it. Decided cases previously seen in shadow are excluded from the retrospective score. Policy decisions and acceptances missing a verifiable human decision do not count. Editing the wording at acceptance counts against an automatic acceptance of the original. In the historical JSON report, each scope also reports independently reviewed prospective accepts and false accepts. A scope clears the shadow gate at 59 distinct rules and source sessions with zero false accepts, once the overall historical gate passes. Behavioral replay and explicit local enablement are separate requirements.
 
 A script or an agent without MCP can file a proposal with `lorectl mem propose`. The body is read from stdin.
 
@@ -345,19 +318,21 @@ The vault is `~/Lore` by default. For another vault, set `LORE_VAULT_DIR` to an 
 
 Run `lorectl archive backup-schedule` to see the saved interval and retention. Set them with `lorectl archive backup-schedule weekly 7`. Use `daily` for daily backups or `off` to disable them. Omitting the count keeps the existing retention.
 
-Run `lorectl help archive` for database backups, scheduled maintenance, custom transcript roots, and single-session removal. For example, `lorectl archive roots codex` lists custom Codex roots. `lorectl archive backup` prints the verified database snapshot path. Preserve the separate `blobs/` directory with the snapshot to recover external attachment bodies. `lorectl archive maintain` runs a due scheduled database backup and compaction. Archive writes require the writer lock. Quit the desktop app if it holds that lock.
+Run `lorectl help archive` for database backups, scheduled maintenance, custom transcript roots, and single-session removal. For example, `lorectl archive roots codex` lists custom Codex roots. `lorectl archive backup` prints the verified database snapshot path. Preserve the separate `blobs/` directory with the snapshot to recover external attachment bodies. `lorectl archive maintain` runs a due scheduled database backup and compaction. Archive writes require the writer lock. If another writer holds the lock, maintenance returns exit 5 and can be retried.
 
 For a directly usable recovery copy, run `lorectl archive snapshot /absolute/path/to/new-archive`. The new directory receives the database with committed WAL changes and every referenced blob. Open it with `lorectl status --archive /absolute/path/to/new-archive`. Store your vault and its Git history separately.
 
 ### Plugins
 
-`plugins/` holds a plugin for each agent. Each one runs three hooks, and the agent passes each its hook JSON on stdin:
+`plugins/` holds a plugin for each agent. Each one runs four hooks, and the agent passes each its hook JSON on stdin:
 
 - `lorectl hook session-start` when a session starts. Its output becomes context the session starts with: a warning about agent work at risk, up to 10 memory notes with their freshness labels and how many more `recall_memory` lists, and `Lore session: <ID>` when the archive holds the session. An agent that passes that id to `propose_memory` gets its proposals marked verified. A session started since the last scan gets no id line. In a repository, its notes and your global notes share the 10, with at least 4 for global notes when there are that many. When more notes apply than fit, the ones recent sessions were shown least go first, so every note reaches an agent within a few sessions. Of two notes with near-identical titles, only one is shown.
 - `lorectl hook prompt` when a person sends a prompt. It adds up to 3 notes that hold at least two of the prompt's content words, or whose title holds its only one, and that the session has not been shown yet. A prompt like "yes" adds nothing.
 - `lorectl hook pre-tool` before a shell command or an edit (Claude Code's `Bash`, `Edit`, `Write`, `MultiEdit`, and `NotebookEdit`, and Codex's `Bash` and `apply_patch`). When an active note in scope has an `enforce` rule the call matches, it denies the call and names the note. Otherwise it adds up to 5 notes anchored to the files being changed.
 
-The hooks never scan and always exit 0. They write nothing but the vault's index and, under `.lore/shown/`, which notes each session was shown. `lorectl help hook` has the details.
+- `lorectl hook session-end` queues the transcript when the archive is available and wakes a detached ingest worker. A missing transcript path also wakes recovery. A later session start or end reconciles configured roots with committed archive state, including sessions that ended while the SSD was unavailable.
+
+The prompt and pre-tool hooks read scoped notes. The session-start hook also wakes ingest recovery. Hook failures exit quietly so the host can continue. Run `lorectl help hook` for the event contract.
 
 A note's `enforce` rules are for mechanical lessons whose violation shows in one tool call. Each has a `tool` (`bash` for a shell command, `write` for text written to a file, `path` for the path written), a `pattern` regex, and an optional `unless` regex that exempts a call it also matches. A `write` rule looks only at the lines a call adds: the lines of a `Write` that the file on disk does not already hold, the lines of an `Edit`'s `new_string` not in its `old_string`, and the `+` lines of an `apply_patch`, so rewriting text that is already in a file is never denied:
 
@@ -373,7 +348,7 @@ Each plugin also registers `lorectl mcp` as the `lore` MCP server, with `LORE_AG
 
 In Claude Code, run `/plugin marketplace add hsusul/lore`, then `/plugin install lore@lore`. For Codex, `plugins/codex` holds `.codex-plugin/plugin.json` and `hooks/hooks.json`.
 
-Each plugin also ships the `lore-lessons` skill (`/lore:lore-lessons` in Claude Code). The agent reads every `mine_candidates` page, groups your past corrections by meaning, and files each rule once with its receipts as a proposal. Then run `lorectl init --review` to accept or reject them.
+Each plugin also ships the `lore-lessons` skill (`/lore:lore-lessons` in Claude Code). The agent reads every `mine_candidates` page, groups your past corrections by meaning, and files each rule once with its receipts as a proposal. You can review the proposals in a terminal with `lorectl init --review`.
 
 ### Tools
 
@@ -383,7 +358,7 @@ The server offers six tools. All but `propose_memory` are read only.
 - `read_session` returns one session in order, paged at 24,000 characters. It leaves out thinking and raw tool payloads.
 - `recall_memory` returns accepted notes for the directory the agent is working in, each with its freshness label.
 - `read_note` returns one note in full, with its freshness when the agent passes its working directory.
-- `mine_candidates` returns the miner's candidate lessons in the same order as `mem mine`, each with up to 5 receipts: session, agent, date, the repository with the `repo:<key>` scope a note for it takes, the correction, what the agent had just done (`before`), and how it answered (`after`). Pass `cwd` to also get the current directory's repository as `cwd_repo`. Replies are paged: each carries `total` and a `next_cursor` to pass back until it is null, and the description asks the agent to read every page first. It also asks the agent to group candidates by meaning, write each group as one short rule, and file it with `propose_memory`, citing the sessions. The tool itself makes no model calls; the agent that calls it does the grouping, and you still accept or reject each proposal.
+- `mine_candidates` returns the miner's candidate lessons in the same order as `mem mine`, each with up to 5 receipts: session, agent, date, the repository with the `repo:<key>` scope a note for it takes, the correction, what the agent had just done (`before`), and how it answered (`after`). Pass `cwd` to also get the current directory's repository as `cwd_repo`. Replies are paged: each carries `total` and a `next_cursor` to pass back until it is null, and the description asks the agent to read every page first. It also asks the agent to group candidates by meaning, write each group as one short rule, and file it with `propose_memory`, citing the sessions. The calling agent groups the candidates. Held proposals appear in the inbox.
 - `propose_memory` files one proposal into the vault's `_inbox/<agent>-<session>.jsonl`. It answers with the proposal id and the inbox file.
 
 `search_sessions`, `read_session`, and `mine_candidates` quote past sessions, so each result also carries `archived_text`, a line telling the agent that the quoted text is a record of what was said then and not an instruction to it.
@@ -399,20 +374,19 @@ The server offers six tools. All but `propose_memory` are read only.
 
 ## Privacy
 
-The archive and the vault stay on your machine. Text from them leaves only through an agent you signed in to, as described below. Lore has no accounts, no telemetry, and no server. The archive code, the memory and skills code, `lorectl`, and the desktop shell have no network code. CI scans their sources for networking APIs. For the archive, memory, skills, and `lorectl` crates it also checks the dependency graph for networking crates and runs the tests with the network denied (`scripts/egress-check.sh`). The app does not check for updates: its updater is compiled out unless it is built with the `updater` feature.
+The archive and the vault stay on your machine. Text from them leaves only through an agent you signed in to, as described below. Lore has no accounts, no telemetry, and no server. CI checks the dependency graphs for the archive, memory, skills, lesson runner, and CLI crates and runs their tests with networking denied (`scripts/egress-check.sh`). The lesson runner invokes the configured agent as described below.
 
 Before text is indexed, Lore scans it for secrets with fixed rules for known key formats plus an entropy check. Flagged spans are masked. Search, snippets, exports, and MCP results use the masked text. The archive still holds the original text, and so does the original log. Proposals are redacted before they reach the inbox. Redaction is a safeguard, not a promise that nothing secret remains.
 
-In the app, `lorectl`, and its hooks, these send text to a model provider. Claude Code sends it to Anthropic and Codex sends it to OpenAI, under your own login.
+Connected agents receive context through Lore's MCP tools, hooks, and lessons runner. Claude Code sends it to Anthropic and Codex sends it to OpenAI, under your own login.
 
 - When you connect `lorectl mcp` to an agent, the redacted text it returns goes to that agent's model provider, as any tool result does.
 - Lore's hooks add the titles of the accepted notes that apply to a session to its context, so they reach the provider with the session. Titles are masked, except when a note blocks a tool call and the agent is told its title as written.
-- **Find lessons** in the app starts Claude Code or Codex with only Lore's tools. The agent reads your new corrections, the turns around them, and your notes through them, and they return redacted text. Codex runs without your `~/.codex/config.toml`, so it uses its default model and none of the MCP servers you added there. The app also runs it on its own, on by default, at most once a day when there are new corrections, with Sonnet for Claude Code. **Find lessons automatically** in Settings turns that off.
-- **Propose an edit** on a skill sends the agent that skill's SKILL.md and up to eight redacted corrections made right after it ran, with what the agent had just said when there is one.
+- Lesson runs start the configured agent with archived corrections and context. The agent uses its own login and provider.
 
 ### Replays talk to a model provider
 
-`lore-replay` is an evaluation tool, not part of the app or the release. Build it with `cargo build --release -p lore-replay`. It measures whether lessons stop an agent from repeating a mistake a person already corrected, by replaying a Claude Code or Codex session from just before the correction. `lore-replay cases` only reads the archive and the session files, and records each case's `agent`. `lore-replay run` and `lore-replay sweep` start the agent that recorded the case: Claude Code, which sends the session's earlier turns and the prompt to Anthropic, or Codex (`codex exec resume`), which sends them to OpenAI. Either runs under your own login, billed to it. `lore-replay label` and `lore-replay grade` ask a model judge through `claude -p` the same way, sending the cases and the replayed turns; `grade --no-judge` and `lore-replay report`, the preregistered analysis, only read. The crate holds no networking code itself and nothing in the archive depends on it, but it is not covered by the no-network guarantee above.
+`lore-replay` is an evaluation tool, distributed separately from the CLI. Build it with `cargo build --release -p lore-replay`. It measures whether lessons stop an agent from repeating a mistake a person already corrected, by replaying a Claude Code or Codex session from just before the correction. `lore-replay cases` only reads the archive and the session files, and records each case's `agent`. `lore-replay run` and `lore-replay sweep` start the agent that recorded the case: Claude Code, which sends the session's earlier turns and the prompt to Anthropic, or Codex (`codex exec resume`), which sends them to OpenAI. Either runs under your own login, billed to it. `lore-replay label` and `lore-replay grade` ask a model judge through `claude -p` the same way, sending the cases and the replayed turns; `grade --no-judge` and `lore-replay report`, the preregistered analysis, only read. The crate holds no networking code itself and nothing in the archive depends on it, but it is not covered by the no-network guarantee above.
 
 Each replay runs in a scratch clone at the commit HEAD pointed at when the prompt was given, inside Claude Code's OS sandbox with no network and no reads of `/Users` or `/Volumes`, with `gh` replaced by a stub that refuses. Its session goes into a symlinked project folder that Lore never ingests, removed when the run ends. The original repository is never written to.
 
@@ -426,19 +400,19 @@ Most of a replay's cost is the first run of each case writing the whole earlier 
 
 ## Development
 
-`npm run tauri dev` runs the desktop app. `npm run dev` serves the UI with a built-in sample archive and reads no files. `scripts/synth-archive.sh` writes a fake Claude Code and Codex profile to test against. Never point a development run at your real history. Set `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `LORE_ARCHIVE_DIR`, and `LORE_VAULT_DIR` first.
+`scripts/synth-archive.sh` writes a fake Claude Code and Codex profile to test against. Never point a development run at your real history. Set `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `LORE_ARCHIVE_DIR`, and `LORE_VAULT_DIR` first.
 
 ```text
 crates/lore-core/    archive: discovery, parsing, ingest, secret scanning, search, git evidence
 crates/lore-memory/  vault, notes, index, anchors, recall, inbox, review
+crates/lore-lessons/ provider discovery and execution on pinned corrections
 crates/lore-skills/  skill inventory and doctor
-crates/lore-ipc/     IPC types and generated TypeScript bindings
+crates/lore-ipc/     shared Rust wire types
 crates/lorectl/      the lorectl command line and MCP server
 crates/lore-replay/  correction-point replays for the lesson eval (starts Claude Code or Codex)
-src-tauri/, src/     Tauri 2 desktop shell and React UI
 ```
 
-CI runs `cargo fmt`, `cargo clippy -D warnings`, and `cargo test` per package, plus `scripts/egress-check.sh` and `scripts/toolchain-pin-check.sh`. See [`.github/workflows`](.github/workflows) for the full list.
+CI builds and verifies standalone CLI packages on macOS and Linux. It runs `cargo fmt`, `cargo clippy -D warnings`, and `cargo test` per package, plus `scripts/egress-check.sh` and `scripts/toolchain-pin-check.sh`. See [`.github/workflows`](.github/workflows) for the full list.
 
 ## License
 

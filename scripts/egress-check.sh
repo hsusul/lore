@@ -15,10 +15,6 @@
 #      connections. For lore-core that is the whole archive workflow (discover,
 #      scan, ingest, search, export, forget); for lorectl it is the CLI surface.
 #
-# Adding a package here is the point: `lorectl` ships as a second binary a user
-# can install without the desktop app, so an unaudited dependency in it would
-# reach exactly the machines the archive promise is about.
-#
 # Runs on macOS (sandbox-exec) and Linux (unshare or bwrap / CI). Exit non-zero on
 # any violation.
 set -euo pipefail
