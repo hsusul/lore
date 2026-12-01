@@ -1,4 +1,5 @@
 use super::{ExistingNote, Operation, VerifiedOp, MAX_BODY_BYTES};
+use crate::pause::Pauses;
 use lore_memory::learner_write;
 use lore_memory::note::{Note, NoteDate, NoteId, RepoKey, RepoName, Scope, SourceRef, Status};
 use lore_memory::recall::hybrid_candidates;
@@ -35,10 +36,12 @@ pub(super) fn existing(
     vault: &Vault,
     cwd: &Path,
     query: &str,
+    pauses: &Pauses,
 ) -> Result<Vec<ExistingNote>, String> {
     let (key, _) = repo(cwd)?;
     {
         let lock = vault.lock().map_err(err)?;
+        pauses.check_current(vault)?;
         finish_pending(vault, &lock)?;
     }
     let index = vault.index().map_err(err)?;
@@ -160,7 +163,7 @@ pub(super) fn write(
     cwd: &Path,
     agent: &str,
     session: &str,
-    _date: &str,
+    pauses: &Pauses,
     ops: &[VerifiedOp],
     expected: &[ExistingNote],
 ) -> Result<(), String> {
@@ -168,6 +171,7 @@ pub(super) fn write(
     let scope = Scope::Repo(key.clone());
     let source = SourceRef::parse(&format!("{agent}:{session}")).map_err(err)?;
     let lock = vault.lock().map_err(err)?;
+    pauses.check_current(vault)?;
     finish_pending(vault, &lock)?;
     let all = vault.notes().map_err(err)?;
     let (_, events) = log(vault)?;
@@ -397,6 +401,7 @@ mod tests {
             &vault,
             &cwd,
             "Include rollback procedures for every database migration.",
+            &Pauses::default(),
         )
         .unwrap();
         assert_eq!(notes.len(), 20);
@@ -436,7 +441,7 @@ mod tests {
                 &cwd,
                 "codex",
                 "demo",
-                "2026-01-02",
+                &Pauses::default(),
                 &[verified(op)],
                 snapshot,
             )
@@ -448,7 +453,13 @@ mod tests {
         };
         apply(add(), &[]).unwrap();
         apply(add(), &[]).unwrap();
-        let snaps = existing(&v, &cwd, "Fixture labels and handwritten notes").unwrap();
+        let snaps = existing(
+            &v,
+            &cwd,
+            "Fixture labels and handwritten notes",
+            &Pauses::default(),
+        )
+        .unwrap();
         assert_eq!(snaps.len(), 1);
         assert_eq!(log(&v).unwrap().1.len(), 1);
         let id = &snaps[0].id;
@@ -473,9 +484,14 @@ mod tests {
         fs::remove_file(v.lore_dir().join(LOG)).unwrap();
         replace(&v, PENDING, &serde_json::to_string(&[pending]).unwrap()).unwrap();
         assert_eq!(
-            existing(&v, &cwd, "Fixture labels and handwritten notes")
-                .unwrap()
-                .len(),
+            existing(
+                &v,
+                &cwd,
+                "Fixture labels and handwritten notes",
+                &Pauses::default()
+            )
+            .unwrap()
+            .len(),
             1
         );
         assert_eq!(head, git(v.root(), &["rev-parse", "HEAD"]));
@@ -498,7 +514,13 @@ mod tests {
         .is_err());
         git(v.root(), &["add", "--", path]);
         git(v.root(), &["commit", "-qm", "owner edit", "--", path]);
-        let changed = existing(&v, &cwd, "Fixture labels and handwritten notes").unwrap();
+        let changed = existing(
+            &v,
+            &cwd,
+            "Fixture labels and handwritten notes",
+            &Pauses::default(),
+        )
+        .unwrap();
         assert!(apply(
             Operation::Update {
                 id: id.clone(),
@@ -518,9 +540,14 @@ mod tests {
             &changed,
         )
         .unwrap();
-        assert!(existing(&v, &cwd, "Fixture labels and handwritten notes")
-            .unwrap()
-            .is_empty());
+        assert!(existing(
+            &v,
+            &cwd,
+            "Fixture labels and handwritten notes",
+            &Pauses::default()
+        )
+        .unwrap()
+        .is_empty());
         assert!(v.read(path).unwrap().contains("Owner annotation"));
         assert_eq!(git(v.root(), &["show", ":unrelated"]), "staged");
         assert_eq!(
@@ -538,7 +565,13 @@ mod tests {
         );
         let (repo_key, _) = repo(&cwd).unwrap();
         let (handwritten, _) = v.add(&format!("---\ntype: convention\ntitle: Handwritten\nscope: repo:{}\n---\nMy original text.\n", repo_key.as_str())).unwrap();
-        let snapshot = existing(&v, &cwd, "Fixture labels and handwritten notes").unwrap();
+        let snapshot = existing(
+            &v,
+            &cwd,
+            "Fixture labels and handwritten notes",
+            &Pauses::default(),
+        )
+        .unwrap();
         let replace_owner_note = Operation::Update {
             id: handwritten.id.as_str().into(),
             title: "Replacement".into(),

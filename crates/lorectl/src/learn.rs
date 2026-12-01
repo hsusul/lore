@@ -147,6 +147,10 @@ pub(crate) fn run(vault: &Path, transcript: &Path, cwd: &Path) -> Result<(), Str
     )?;
     // Hooks detach first. Another session can finish its own batch before this worker reads the cursor.
     disk(lock.lock())?;
+    let pauses = crate::pause::Pauses::load(&vault)?;
+    if pauses.paused() {
+        return Ok(());
+    }
     let transcript = disk(transcript.canonicalize())?;
     let mut file = disk(File::open(&transcript))?;
     let snapshot = stamp(&file)?;
@@ -193,11 +197,23 @@ pub(crate) fn run(vault: &Path, transcript: &Path, cwd: &Path) -> Result<(), Str
     } else {
         end
     };
-    let all = owner_blocks(agent, &rows);
-    let mut rest = all
-        .iter()
-        .filter(|b| starts[b.line] >= offset && starts[b.line] < finish)
-        .peekable();
+    let mut eligible = Vec::new();
+    for block in owner_blocks(agent, &rows) {
+        if starts[block.line] >= offset
+            && starts[block.line] < finish
+            && pauses.allows(rows[block.line]["timestamp"].as_str())?
+        {
+            eligible.push(block);
+        }
+    }
+    let mut rest = eligible.iter().peekable();
+    let context = |row: &Value| {
+        pauses
+            .allows(row["timestamp"].as_str())
+            .unwrap_or(false)
+            .then(|| assistant_text(agent, row))
+            .flatten()
+    };
     let mut dirs = Vec::with_capacity(rows.len());
     let mut dir = None;
     for row in &rows {
@@ -255,29 +271,30 @@ pub(crate) fn run(vault: &Path, transcript: &Path, cwd: &Path) -> Result<(), Str
                     return Err("owner turn belongs to another session".into());
                 }
                 input.push(json!({"line":b.line,"block":b.block,"text":b.text,
-                    "assistant_before":rows[..b.line].iter().rev().take(12).find_map(|v| assistant_text(agent,v)),
-                    "assistant_after":rows[b.line+1..].iter().take(12).find_map(|v| assistant_text(agent,v))}));
+                    "assistant_before":rows[..b.line].iter().rev().take(12).find_map(context),
+                    "assistant_after":rows[b.line+1..].iter().take(12).find_map(context)}));
             }
             let query = input
                 .iter()
                 .filter_map(|turn| turn["text"].as_str())
                 .collect::<Vec<_>>()
                 .join("\n");
-            let existing = apply::existing(&vault, cwd, &query)?;
+            let existing = apply::existing(&vault, cwd, &query, &pauses)?;
             let prompt = format!(
                 "{}\nINPUT\n{}",
                 INSTRUCTIONS,
                 json!({"owner_turns":input,"existing_notes":existing})
             );
+            pauses.check_current(&vault)?;
             seen.charge(&vault)?;
             let ops = provider::ask(&prompt)?;
             let verified = verify(ops, &batch, &rows, &existing)?;
             if !verified.is_empty() {
                 ensure_unchanged(&transcript, &snapshot)?;
-                let date = verified.last().map(|v| v.date.as_str()).unwrap_or_default();
-                apply::write(&vault, cwd, label, session, date, &verified, &existing)?;
+                apply::write(&vault, cwd, label, session, &pauses, &verified, &existing)?;
             }
         }
+        pauses.check_current(&vault)?;
         ensure_unchanged(&transcript, &snapshot)?;
         seen.files.insert(
             transcript.clone(),
