@@ -22,6 +22,7 @@ pub fn usage_for(topic: Option<Command>) -> String {
         Some(Command::Skills) => SKILLS_USAGE.to_string(),
         Some(Command::Mcp) => MCP_USAGE.to_string(),
         Some(Command::Hook) => HOOK_USAGE.to_string(),
+        Some(Command::Install) => "lore install\nConnect detected Claude Code and Codex profiles to Lore hooks and MCP. Changed configuration files are backed up beside the original. Review new Codex hooks with /hooks.\n".into(),
         Some(Command::Learn) => "Usage: lorectl learn TRANSCRIPT [--vault DIR]\nRead a Claude Code or Codex transcript and learn notes for the current repository.\n".to_owned(),
         Some(Command::Connect) => CONNECT_USAGE.to_string(),
         Some(Command::Log) => crate::log::USAGE.to_string(),
