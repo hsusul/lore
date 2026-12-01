@@ -12,7 +12,8 @@ use crate::{cli::Invocation, exit, exit::CliError};
 pub(crate) const USAGE: &str = "\
 Learn log (lorectl log [--vault <DIR>] [--json]):
     Lists note changes in filing order, including the action, note ID, title,
-    and reason. --json prints the original event objects in an array.
+    and reason, followed by recorded learner calls and their reported costs.
+    --json prints the original note event objects in an array.
     Reads .lore/log.jsonl in --vault, LORE_VAULT_DIR, or ~/Lore.
     A missing log is empty. An invalid event reports its line on stderr.
 ";
@@ -88,10 +89,61 @@ fn display(path: &Path, json: bool) -> Result<String, VaultError> {
     }
 }
 
+fn usage_summary(path: &Path) -> Result<String, VaultError> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(e) => return Err(unreadable(e)),
+    };
+    let mut calls = 0_usize;
+    let mut priced = 0_usize;
+    let mut usd = 0.0;
+    for (index, line) in BufReader::new(file).lines().enumerate() {
+        let line = line.map_err(unreadable)?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let invalid = || {
+            unreadable(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("invalid learner usage at line {}", index + 1),
+            ))
+        };
+        let row: Value = serde_json::from_str(&line).map_err(|_| invalid())?;
+        if row["call"].as_u64().is_none_or(|n| n == 0) || row["provider"].as_str().is_none() {
+            return Err(invalid());
+        }
+        let cost = row.get("cost_usd").ok_or_else(invalid)?;
+        if !cost.is_null() {
+            usd += cost.as_f64().filter(|x| *x >= 0.0).ok_or_else(invalid)?;
+            priced += 1;
+        }
+        calls += 1;
+    }
+    if calls == 0 {
+        return Ok(String::new());
+    }
+    let mut text = format!("Recorded learner calls: {calls}\n");
+    if priced > 0 {
+        text.push_str(&format!(
+            "    Reported cost (USD): {usd:.6}\n    Calls with reported cost: {priced}\n"
+        ));
+    }
+    if priced < calls {
+        text.push_str(&format!(
+            "    Calls with unknown cost: {}\n",
+            calls - priced
+        ));
+    }
+    Ok(text)
+}
+
 pub(crate) fn run(invocation: &Invocation) -> Result<u8, CliError> {
-    let path = resolve_dir(invocation.vault.as_deref())?
-        .join(LORE_DIR)
-        .join("log.jsonl");
-    print!("{}", display(&path, invocation.json)?);
+    let dir = resolve_dir(invocation.vault.as_deref())?.join(LORE_DIR);
+    let mut text = display(&dir.join("log.jsonl"), invocation.json)?;
+    if !invocation.json {
+        text.push_str(&usage_summary(&dir.join("usage.jsonl"))?);
+    }
+    print!("{text}");
     Ok(exit::OK)
 }
