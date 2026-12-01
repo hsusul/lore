@@ -26,6 +26,7 @@ mod hook;
 mod ingest;
 mod init;
 mod learn;
+mod log;
 mod mcp;
 mod mem;
 mod pause;
@@ -125,6 +126,7 @@ fn run() -> Result<u8, CliError> {
         Action::Run(cli::Command::Install) => connect::install::run(),
         Action::Run(cli::Command::Doctor) => doctor::run(&invocation),
         Action::Run(cli::Command::Connect) => connect::run(&invocation),
+        Action::Run(cli::Command::Log) => log::run(&invocation),
         Action::Run(cli::Command::Report) => report::run(&invocation),
     }
 }

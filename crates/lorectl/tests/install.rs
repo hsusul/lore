@@ -196,3 +196,106 @@ fn previously_enabled_claude_plugin_satisfies_all_five_entries() {
     assert!(!dir.join(".claude.json").exists());
     assert!(backup(&dir.join("settings.json")).is_empty());
 }
+
+#[test]
+fn install_sets_cutoff_before_the_first_catch_up_and_preserves_existing_progress() {
+    use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    fs::create_dir(home.join("claude")).unwrap();
+    let before = OffsetDateTime::now_utc();
+    let out = install(home);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let state = home.join("vault/.lore/seen.json");
+    let bytes = fs::read(&state).unwrap();
+    let initial: Value = serde_json::from_slice(&bytes).unwrap();
+    let cutoff = OffsetDateTime::parse(initial["started_at"].as_str().unwrap(), &Rfc3339).unwrap();
+    assert!((before..=OffsetDateTime::now_utc()).contains(&cutoff));
+    assert!(install(home).status.success());
+    assert_eq!(fs::read(&state).unwrap(), bytes);
+
+    // Upgrade the cursor written by a session-end learner predating activation timestamps.
+    let legacy = json!({"day":"2026-06-01","calls":3,"files":{"/synthetic/session.jsonl":{"offset":73,"hash":"saved-prefix","stamp":"saved-stamp"}}});
+    fs::write(&state, legacy.to_string()).unwrap();
+    assert!(install(home).status.success());
+    let mut upgraded: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    let timestamp = upgraded
+        .as_object_mut()
+        .unwrap()
+        .remove("started_at")
+        .unwrap();
+    assert!(OffsetDateTime::parse(timestamp.as_str().unwrap(), &Rfc3339).is_ok());
+    assert_eq!(upgraded, legacy);
+}
+
+#[test]
+fn first_catch_up_includes_a_session_that_ended_after_install() {
+    use std::os::unix::fs::PermissionsExt;
+    use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let projects = home.join("claude/projects/synthetic");
+    fs::create_dir_all(&projects).unwrap();
+    let out = install(home);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let repo = home.join("project");
+    assert!(Command::new("git")
+        .args(["init", "-q"])
+        .arg(&repo)
+        .status()
+        .unwrap()
+        .success());
+    assert!(Command::new("git")
+        .current_dir(&repo)
+        .args([
+            "remote",
+            "add",
+            "origin",
+            "https://example.invalid/repo.git"
+        ])
+        .status()
+        .unwrap()
+        .success());
+    let id = "03000000-0000-4000-8000-000000000001";
+    let rule = "Use stable release tags.";
+    let date = OffsetDateTime::now_utc().format(&Rfc3339).unwrap();
+    let row = json!({"type":"user","userType":"external","sessionId":id,"timestamp":date,"cwd":repo,"message":{"role":"user","content":rule}});
+    fs::write(projects.join(format!("{id}.jsonl")), format!("{row}\n")).unwrap();
+    let bin = home.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let provider = bin.join("claude");
+    fs::write(&provider, "#!/bin/sh\ncat > \"$HOME/prompt\"\nprintf '%s\\n' '{\"result\":\"[{\\\"op\\\":\\\"none\\\"}]\"}'\n").unwrap();
+    fs::set_permissions(&provider, fs::Permissions::from_mode(0o755)).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_lorectl"))
+        .args(["learn", "--catch-up"])
+        .env_clear()
+        .env("HOME", home)
+        .env("TMPDIR", home)
+        .env("CLAUDE_CONFIG_DIR", home.join("claude"))
+        .env("LORE_VAULT_DIR", home.join("vault"))
+        .env(
+            "PATH",
+            std::env::join_paths([bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")])
+                .unwrap(),
+        )
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(fs::read_to_string(home.join("prompt"))
+        .unwrap()
+        .contains(rule));
+}

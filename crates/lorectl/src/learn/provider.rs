@@ -61,7 +61,10 @@ fn command(agent: Agent, last: &Path, model: Option<&str>) -> Command {
     }
 }
 
-pub(super) fn ask(prompt: &str) -> Result<Vec<Operation>, String> {
+pub(super) fn ask(
+    prompt: &str,
+    usage: &mut super::budget::Usage,
+) -> Result<Vec<Operation>, String> {
     let agent = match std::env::var("LORE_LEARN_PROVIDER").as_deref() {
         Ok("codex") => Agent::Codex,
         Err(_) | Ok("claude" | "claude-code") => Agent::Claude,
@@ -88,11 +91,14 @@ pub(super) fn ask(prompt: &str) -> Result<Vec<Operation>, String> {
         .process_group(0)
         .spawn()
         .map_err(|_| "could not start learner provider")?;
+    usage.provider = Some(match agent {
+        Agent::Claude => "claude",
+        Agent::Codex => "codex",
+    });
     let deadline = Instant::now() + Duration::from_secs(180);
-    loop {
+    let succeeded = loop {
         match child.try_wait() {
-            Ok(Some(status)) if status.success() => break,
-            Ok(Some(_)) => return Err("learner provider failed; transcript remains pending".into()),
+            Ok(Some(status)) => break status.success(),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
             _ => {
                 if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
@@ -103,6 +109,9 @@ pub(super) fn ask(prompt: &str) -> Result<Vec<Operation>, String> {
                 return Err("learner provider timed out or stopped responding".into());
             }
         }
+    };
+    if !succeeded && agent == Agent::Codex {
+        return Err("learner provider failed; transcript remains pending".into());
     }
     let mut reply = String::new();
     let output = match agent {
@@ -119,7 +128,8 @@ pub(super) fn ask(prompt: &str) -> Result<Vec<Operation>, String> {
     if agent == Agent::Claude {
         let envelope: Value =
             serde_json::from_str(&reply).map_err(|_| "invalid Claude learner response")?;
-        if envelope["is_error"] == true {
+        usage.cost_usd = envelope["total_cost_usd"].as_f64().filter(|n| *n >= 0.0);
+        if !succeeded || envelope["is_error"] == true {
             return Err("learner provider returned an error".into());
         }
         reply = envelope["result"]

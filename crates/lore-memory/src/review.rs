@@ -91,8 +91,8 @@ pub fn inbox(vault: &Vault) -> Result<Pending, ReviewError> {
     Ok(Pending { proposals, skipped })
 }
 
-/// An acceptance commit survives even when its decision-cache append was interrupted.
-pub(crate) fn retain_unreviewed<T>(
+/// Remove decided proposals, including accepts committed before the decision cache was updated.
+pub fn retain_unreviewed<T>(
     vault: &Vault,
     pending: &mut Vec<T>,
     id: impl Fn(&T) -> &NoteId,
