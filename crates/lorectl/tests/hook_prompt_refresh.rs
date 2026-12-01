@@ -63,11 +63,33 @@ fn missing_then_edited_index_converges_after_the_prompt_exits() {
         .unwrap();
     fs::remove_file(vault.lore_dir().join(INDEX_FILE)).unwrap();
 
+    // A blocked Git config include forces repository discovery to time out.
+    // A missing cache can still be built without discovering a repository.
+    assert!(Command::new("git")
+        .args(["init", "-q"])
+        .env("HOME", home.path())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .current_dir(home.path())
+        .status()
+        .unwrap()
+        .success());
+    let fifo = home.path().join(".git/blocked");
+    assert!(Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap()
+        .success());
+    let config = home.path().join(".git/config");
+    let original = fs::read_to_string(&config).unwrap();
+    let blocked = format!("{original}\n[include]\n    path = blocked\n");
+    fs::write(&config, &blocked).unwrap();
+
     let lock = vault.lock().unwrap();
     assert!(prompt(&vault, home.path(), "shown", "retry migrations").is_empty());
     assert!(!vault.lore_dir().join(INDEX_FILE).exists());
     drop(lock);
     await_cached(&vault, "retry migrations");
+    fs::write(&config, &original).unwrap();
     assert!(prompt(&vault, home.path(), "shown", "retry migrations").contains("Retry migrations"));
 
     let lock = vault.lock().unwrap();
@@ -76,10 +98,12 @@ fn missing_then_edited_index_converges_after_the_prompt_exits() {
         .unwrap()
         .replace("Retry migrations", "Vacuum checkpoints");
     fs::write(&path, text).unwrap();
+    fs::write(&config, &blocked).unwrap();
     assert!(prompt(&vault, home.path(), "waiting", "retry migrations").is_empty());
     assert!(prompt(&vault, home.path(), "waiting", "vacuum checkpoints").is_empty());
     drop(lock);
     await_cached(&vault, "vacuum checkpoints");
+    fs::write(&config, original).unwrap();
     assert!(
         prompt(&vault, home.path(), "waiting", "vacuum checkpoints").contains("Vacuum checkpoints")
     );
