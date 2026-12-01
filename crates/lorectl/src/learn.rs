@@ -299,7 +299,7 @@ fn ensure_unchanged(path: &Path, expected: &str) -> Result<(), String> {
     }
 }
 
-fn identity(rows: &[Value]) -> Result<(Agent, &str), String> {
+pub(crate) fn identity(rows: &[Value]) -> Result<(Agent, &str), String> {
     if let Some(header) = rows.first().filter(|v| v["type"] == "session_meta") {
         return header["payload"]["id"]
             .as_str()

@@ -50,6 +50,7 @@ pub enum Command {
     /// Whether Claude Code and Codex are connected to Lore, and how to.
     Connect,
     Install,
+    Doctor,
     Lessons,
 }
 
@@ -69,6 +70,7 @@ pub const COMMANDS: &[Command] = &[
     Command::Mem,
     Command::Connect,
     Command::Install,
+    Command::Doctor,
     Command::Lessons,
     Command::Report,
 ];
@@ -94,6 +96,7 @@ impl Command {
             Command::Lessons => "lessons",
             Command::Connect => "connect",
             Command::Install => "install",
+            Command::Doctor => "doctor",
         }
     }
 
@@ -118,6 +121,7 @@ impl Command {
                 "Configure automatic lessons, check what is due, and read the run log"
             }
             Command::Install => "Connect installed agents to Lore hooks and MCP",
+            Command::Doctor => "Check agent integration settings and an optional native transcript",
             Command::Connect => "Show whether Claude Code and Codex use Lore, and how to connect",
         }
     }
@@ -141,6 +145,7 @@ impl Command {
             | Command::Mem
             | Command::Lessons
             | Command::Install
+            | Command::Doctor
             | Command::Connect
             | Command::Report => true,
         }
@@ -167,6 +172,7 @@ impl Command {
             | Command::Report
             | Command::Mcp
             | Command::Install
+            | Command::Doctor
             | Command::Connect => None,
         }
     }
@@ -209,7 +215,7 @@ pub struct Invocation {
     pub since: Option<String>,
     /// `--no-compact`. Only `scan` takes it: skip compacting after the scan.
     pub no_compact: bool,
-    /// `--file <PATH>`. Only `ingest` takes it: the transcript to queue.
+    /// `--file <PATH>`. Native transcript to queue with `ingest` or check with `doctor`.
     pub file: Option<PathBuf>,
     /// `--catch-up`. Only `ingest` takes it: drain the queue and reconcile.
     pub catch_up: bool,
@@ -411,9 +417,11 @@ where
                             .into(),
                     ));
                 }
-                if (file.is_some() || catch_up) && command != Command::Ingest {
+                if file.is_some() && !matches!(command, Command::Doctor | Command::Ingest)
+                    || catch_up && command != Command::Ingest
+                {
                     return Err(CliError::Usage(
-                        "--file and --catch-up work only with `lorectl ingest`".into(),
+                        "--file requires ingest or doctor; --catch-up requires ingest".into(),
                     ));
                 }
                 if dry_run && (command != Command::Connect || apply)
@@ -537,7 +545,8 @@ mod tests {
             implemented,
             [
                 "archive", "init", "scan", "ingest", "learn", "status", "inspect", "search",
-                "hook", "mcp", "skills", "mem", "connect", "install", "lessons", "report"
+                "hook", "mcp", "skills", "mem", "connect", "install", "doctor", "lessons",
+                "report"
             ]
         );
     }

@@ -24,6 +24,7 @@ pub fn usage_for(topic: Option<Command>) -> String {
         Some(Command::Hook) => HOOK_USAGE.to_string(),
         Some(Command::Install) => "lore install\nConnect detected Claude Code and Codex profiles to Lore hooks and MCP. Changed configuration files are backed up beside the original. Review new Codex hooks with /hooks.\n".into(),
         Some(Command::Learn) => "Usage: lorectl learn TRANSCRIPT [--vault DIR]\nRead a Claude Code or Codex transcript and learn notes for the current repository.\n".to_owned(),
+        Some(Command::Doctor) => "Usage: lorectl doctor [--file TRANSCRIPT]\nCheck native agent configuration and hook approvals. Optionally check a native transcript for format errors. Exits 1 when a check needs attention.\n".into(),
         Some(Command::Connect) => CONNECT_USAGE.to_string(),
         Some(Command::Report) => crate::report::USAGE.to_string(),
         _ => usage(),
@@ -190,7 +191,7 @@ Options:
     --json            Machine-readable output where a command supports it.
     --patch           With `inspect`: also print each recorded patch.
     --file <PATH>     With `ingest`: queue this transcript, then ingest it
-                      and anything else queued.
+                      and anything else queued. With `doctor`: check its format.
     --catch-up        With `ingest`: ingest what the queue names, then every
                       transcript changed since the last finished catch-up,
                       in bounded batches. Exits 5 when another Lore process
