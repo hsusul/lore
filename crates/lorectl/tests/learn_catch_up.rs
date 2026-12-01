@@ -253,3 +253,49 @@ fn public_catch_up_recovers_a_remounted_source() {
     ok(f.catch_up());
     f.check_result();
 }
+
+#[test]
+fn public_catch_up_resumes_partial_utf8_without_reprocessing_complete_records() {
+    const LATER: &str = "Label the café menu with the current date.";
+    let f = Fixture::new();
+    let path = f.write_session(false, SESSION);
+    let tail = format!(
+        "{}\n",
+        json!({"type":"user","userType":"external","sessionId":SESSION,"timestamp":DATE,"cwd":f.source,"message":{"role":"user","content":LATER}})
+    );
+    let split = tail.find('é').unwrap() + 1;
+    let (prefix, suffix) = tail.as_bytes().split_at(split);
+    assert!(std::str::from_utf8(prefix).is_err());
+    let mut source = File::options().append(true).open(path).unwrap();
+    source.write_all(prefix).unwrap();
+
+    ok(f.catch_up());
+    ok(f.catch_up());
+    f.check_result();
+    let home = f.root.path().join("home");
+    assert!(!fs::read_to_string(home.join("prompts"))
+        .unwrap()
+        .contains("Label the"));
+
+    let add = json!([{"op":"add","title":"Menu dating","body":LATER,"receipt":LATER}]);
+    fs::write(
+        home.join("answer"),
+        json!({"result":add.to_string(),"is_error":false}).to_string(),
+    )
+    .unwrap();
+    source.write_all(suffix).unwrap();
+
+    ok(f.catch_up());
+    ok(f.catch_up());
+    assert_eq!(
+        fs::read_to_string(home.join("calls")).unwrap(),
+        "call\ncall\n"
+    );
+    let log = fs::read_to_string(f.vault.lore_dir().join("log.jsonl")).unwrap();
+    let receipts: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap()["receipt"].clone())
+        .collect();
+    assert_eq!(receipts, [json!(AFTER), json!(LATER)]);
+    assert_eq!(f.vault.notes().unwrap().len(), 2);
+}

@@ -82,6 +82,34 @@ fn archive_maintenance_is_absent_from_help_and_dispatch() {
 }
 
 #[test]
+fn standalone_ingest_is_absent_from_help_and_dispatch() {
+    let help = help_text(&["--help"]);
+    assert!(!help
+        .lines()
+        .any(|line| line.split_whitespace().next() == Some("ingest")));
+    assert!(help.contains("--file <PATH>     With `doctor`"));
+    assert!(help.contains("--catch-up        With `learn`"));
+
+    let fixture = tempfile::tempdir().unwrap();
+    let archive = fixture.path().join("archive");
+    for args in [
+        &["ingest", "--file", "transcript.jsonl"][..],
+        &["ingest", "--catch-up"],
+        &["ingest", "--help"],
+        &["help", "ingest"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_lorectl"))
+            .args(args)
+            .env("LORE_ARCHIVE_DIR", &archive)
+            .output()
+            .expect("spawn lorectl");
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("unknown command `ingest`"));
+        assert!(!archive.exists());
+    }
+}
+
+#[test]
 fn migration_help_requires_writers_to_stop_for_cutover_and_rollback() {
     assert_topic_page(
         "migrate-v1",

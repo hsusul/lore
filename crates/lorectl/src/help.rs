@@ -182,12 +182,8 @@ Options:
                       directory, not the database file.
     --json            Machine-readable output where a command supports it.
     --patch           With `inspect`: also print each recorded patch.
-    --file <PATH>     With `ingest`: queue this transcript, then ingest it
-                      and anything else queued. With `doctor`: check its format.
-    --catch-up        With `ingest`: ingest what the queue names, then every
-                      transcript changed since the last finished catch-up,
-                      in bounded batches. Exits 5 when another Lore process
-                      holds the archive past a short wait; the queue stays.
+    --file <PATH>     With `doctor`, check the format of a native transcript.
+    --catch-up        With `learn`, discover and learn from missed native sessions.
     --since <DUR>     With `scan`: only sources modified in the last DUR,
                       such as 30d, 12h, or 90m, newest first. With `init`:
                       the window to scan, default 30d. With `report`: the

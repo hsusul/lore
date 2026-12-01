@@ -25,8 +25,6 @@ pub enum Command {
     Init,
     /// Ingest new agent sessions into the archive.
     Scan,
-    /// Ingest one ended session, or catch up after the archive was away.
-    Ingest,
     /// Learn from a completed native transcript in the current repository.
     Learn,
     MigrateV1,
@@ -61,7 +59,6 @@ pub enum Command {
 pub const COMMANDS: &[Command] = &[
     Command::Init,
     Command::Scan,
-    Command::Ingest,
     Command::Learn,
     Command::MigrateV1,
     Command::Pause,
@@ -101,7 +98,6 @@ impl Command {
         match self {
             Command::Init => "init",
             Command::Scan => "scan",
-            Command::Ingest => "ingest",
             Command::Learn => "learn",
             Command::MigrateV1 => "migrate-v1",
             Command::Pause => "pause",
@@ -128,7 +124,6 @@ impl Command {
         match self {
             Command::Init => "First run: make the vault, scan recent sessions, show lessons",
             Command::Scan => "Ingest new agent sessions into the archive",
-            Command::Ingest => "Ingest one transcript (--file) or catch up (--catch-up)",
             Command::Learn => "Learn repository notes from one completed agent transcript",
             Command::MigrateV1 => {
                 "Migrate a v1 vault and its pending proposals, or restore the original vault"
@@ -160,7 +155,6 @@ impl Command {
         match self {
             Command::Init
             | Command::Scan
-            | Command::Ingest
             | Command::Learn
             | Command::MigrateV1
             | Command::Pause
@@ -197,7 +191,6 @@ impl Command {
             Command::Mem => Some("SUBCOMMAND"),
             Command::Init
             | Command::Scan
-            | Command::Ingest
             | Command::Pause
             | Command::Resume
             | Command::Undo
@@ -250,9 +243,9 @@ pub struct Invocation {
     pub since: Option<String>,
     /// `--no-compact`. Only `scan` takes it: skip compacting after the scan.
     pub no_compact: bool,
-    /// `--file <PATH>`. Native transcript to queue with `ingest` or check with `doctor`.
+    /// `--file <PATH>`. Native transcript to check with `doctor`.
     pub file: Option<PathBuf>,
-    /// `--catch-up`. Discover missed sessions for `learn` or drain the archive queue for `ingest`.
+    /// `--catch-up`. Discover missed sessions for `learn`.
     pub catch_up: bool,
     /// Apply missing Codex config entries, only for `connect`.
     pub apply: bool,
@@ -442,13 +435,11 @@ where
                         names.join(", ")
                     )));
                 }
-                if file.is_some() && !matches!(command, Command::Ingest | Command::Doctor)
-                    || catch_up && !matches!(command, Command::Ingest | Command::Learn)
-                {
-                    return Err(CliError::Usage(
-                        "--file requires ingest or doctor; --catch-up requires ingest or learn"
-                            .into(),
-                    ));
+                if file.is_some() && command != Command::Doctor {
+                    return Err(CliError::Usage("--file requires doctor".into()));
+                }
+                if catch_up && command != Command::Learn {
+                    return Err(CliError::Usage("--catch-up requires learn".into()));
                 }
                 if dry_run && (command != Command::Connect || apply)
                     || allow_target.is_some() && !apply
@@ -577,7 +568,6 @@ mod tests {
             [
                 "init",
                 "scan",
-                "ingest",
                 "learn",
                 "migrate-v1",
                 "pause",
