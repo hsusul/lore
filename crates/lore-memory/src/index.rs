@@ -257,6 +257,17 @@ impl Index {
         Ok(stamps)
     }
 
+    pub(crate) fn file_stamp(&self, path: &str) -> Result<Option<(u64, i64)>, IndexError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT size, mtime FROM files WHERE path = ?1",
+                [path],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
     /// Apply what changed on disk in one transaction: re-read files (with the
     /// note when the file is one), files that are gone, and the new
     /// fingerprint. A reader sees the index before or after, never between.
