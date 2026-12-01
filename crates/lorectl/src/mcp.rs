@@ -347,6 +347,8 @@ fn propose_schema() -> Value {
             "cwd": { "type": "string",
                 "description": "Absolute path you are working in. Required for scope repo, \
     unless session_id names an archived session and there are no anchors." },
+            "receipt_ids":{"type":"array","maxItems":64,"uniqueItems":true,"items":{"type":"string","pattern":"^cr-[0-9a-f]{16}$"},
+              "description":"Stable correction_id values from mine_candidates, preserved separately from the note text."},
             "anchors": { "type": "array", "maxItems": PROPOSE_MAX_ANCHORS, "items": {
                 "type": "object",
                 "properties": {
@@ -944,7 +946,22 @@ fn propose_memory(ctx: &Ctx, arguments: &Value) -> Result<Value, Value> {
             return Err(tool_error("already_filed", filed, ALREADY_FILED_FIX));
         }
     }
+    let receipt_ids = Proposal::receipt_ids(arguments.get("receipt_ids"))
+        .map_err(|e| invalid_argument("receipt_ids", &e.to_string()))?;
+    if !receipt_ids.is_empty() {
+        if let Some(path) = std::env::var_os(CANDIDATES_FILE_ENV) {
+            let pinned = considered::read_ids(Path::new(&path))
+                .map_err(|e| tool_error("internal", e, INTERNAL_FIX))?;
+            if !receipt_ids.iter().any(|id| pinned.contains(id)) {
+                return Err(invalid_argument(
+                    "receipt_ids",
+                    "at least one cited correction must be new in this pinned run",
+                ));
+            }
+        }
+    }
     let proposal = Proposal {
+        receipt_ids,
         id: NoteId::generate(),
         agent,
         session,

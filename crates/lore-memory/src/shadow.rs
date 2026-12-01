@@ -55,6 +55,23 @@ impl Shadow {
         policy_store::replace(&policy_store::dir(vault)?.join(FILE), text.as_bytes())
     }
 
+    /// Sessions used as source or support for any frozen prediction. A
+    /// behavioral holdout cannot reuse a model or human evaluation example.
+    pub fn observed_sessions(&self) -> BTreeSet<String> {
+        let mut ids = BTreeSet::new();
+        for row in self.rows.values() {
+            if let Some(source) = row["source_session"].as_str() {
+                ids.insert(source.to_owned());
+            }
+            for r in row["receipts"].as_array().into_iter().flatten() {
+                if let Some(source) = r["session"].as_str() {
+                    ids.insert(source.to_owned());
+                }
+            }
+        }
+        ids
+    }
+
     /// A prospective case never contributes to the retrospective gate, even
     /// if it was edited, unlabeled or belongs to an earlier policy version.
     pub fn has_observation(&self, p: &Proposal) -> bool {

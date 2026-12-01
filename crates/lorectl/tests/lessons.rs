@@ -12,7 +12,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 const PROVIDER: &str = r#"#!/usr/bin/env python3
-import json, os, pathlib, subprocess, sys, time
+import json, os, pathlib, re, subprocess, sys, time
 root = pathlib.Path(os.environ["HOME"])
 claude = pathlib.Path(sys.argv[0]).name == "claude"
 if sys.argv[1:3] == ["auth","status"]:
@@ -23,20 +23,33 @@ if sys.argv[1:3] == ["login","status"]:
 assert "lore-lessons" in sys.stdin.read()
 with (root/"calls").open("a") as f:
     print("claude" if claude else "codex",file=f)
-if not claude:
+if claude:
+    cfg = json.load(open(sys.argv[sys.argv.index("--mcp-config")+1]))["mcpServers"]["lore"]
+    assert "--strict-mcp-config" in sys.argv and "sonnet" in sys.argv
+else:
     assert "--ignore-user-config" in sys.argv and "--strict-config" in sys.argv
-    assert any("LORE_LESSON_RUN=" in s and "LORE_VAULT_DIR=" in s for s in sys.argv)
+    props=dict(arg.split("=",1) for arg in sys.argv if arg.startswith("mcp_servers.lore."))
+    env={k:json.loads(v) for k,v in re.findall(r'(\w+)=("(?:\\.|[^"\\])*")',props["mcp_servers.lore.env"])}
+    cfg={"command":json.loads(props["mcp_servers.lore.command"]), "args":json.loads(props["mcp_servers.lore.args"]), "env":env}
+assert pathlib.Path(cfg["env"]["LORE_CANDIDATES_FILE"]).read_text().startswith("cr-")
+def call(name,args):
+    rpc = {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}}
+    o=subprocess.run([cfg["command"],*cfg["args"]],input=json.dumps(rpc)+"\n",text=True,capture_output=True,env={**os.environ,**cfg["env"]},check=True)
+    result=json.loads(o.stdout)["result"]
+    assert not result.get("isError"),result
+    return result["structuredContent"]
+if (root/"verbatim").exists():
+    candidates=call("mine_candidates",{})["candidates"]
+    receipt=next(r for c in candidates for r in c["receipts"] if r["new"] and r["correction"].startswith("Always "))
+    args={"title":receipt["correction"],"body":receipt["correction"],"scope":"repo","type":"convention",
+          "session_id":receipt["session"],"receipt_ids":[receipt["correction_id"]]}
+    call("propose_memory",args)
+elif claude:
+    call("propose_memory",{"title":"Use pnpm to install workspace dependencies","body":"Use pnpm to install JS dependencies.",
+        "scope":"global","type":"convention","session_id":"test-session"})
+if not claude:
     pathlib.Path(sys.argv[sys.argv.index("-o")+1]).write_text("finished")
     sys.exit(0)
-cfg = json.load(open(sys.argv[sys.argv.index("--mcp-config")+1]))["mcpServers"]["lore"]
-assert "--strict-mcp-config" in sys.argv and "sonnet" in sys.argv
-assert pathlib.Path(cfg["env"]["LORE_CANDIDATES_FILE"]).read_text().startswith("cr-")
-args = {"title":"Use pnpm to install workspace dependencies","body":"Use pnpm to install JS dependencies.",
-        "scope":"global","type":"convention","session_id":"test-session"}
-rpc = {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"propose_memory","arguments":args}}
-o=subprocess.run([cfg["command"],*cfg["args"]],input=json.dumps(rpc)+"\n",text=True,capture_output=True,env={**os.environ,**cfg["env"]},check=True)
-reply=json.loads(o.stdout)["result"]
-assert not reply.get("isError"),reply
 (root/"staged").touch()
 while (root/"hold").exists():
     time.sleep(.02)
@@ -337,6 +350,71 @@ fn due_backup_runs_after_ingest_even_when_there_are_no_candidates() {
 }
 
 #[test]
+fn both_providers_file_a_verbatim_pinned_receipt_outside_the_note_body() {
+    let rule = "Always use pnpm to install workspace dependencies";
+    for agent in ["claude-code", "codex"] {
+        let f = Fixture::new();
+        lore_memory::policy_store::relocate(&f.vault, &f.archive).unwrap();
+        fs::write(f.root().join("verbatim"), "").unwrap();
+        let file = if agent == "claude-code" {
+            let file = f.transcript();
+            let text = fs::read_to_string(&file)
+                .unwrap()
+                .replace("No, use pnpm instead of npm.", rule);
+            fs::write(&file, text).unwrap();
+            file
+        } else {
+            let dir = f.root().join("codex/sessions/2026/11/30");
+            fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("rollout-019e0000-0000-7000-8000-000000000001.jsonl");
+            let mut lines = vec![
+                json!({"type":"session_meta","timestamp":"2026-11-30T10:00:00Z","payload":{"id":"019e0000-0000-7000-8000-000000000001","cwd":"/repo","cli_version":"0.133.0","model_provider":"openai"}}),
+            ];
+            for (i, (role, text)) in [
+                ("user", "install dependencies"),
+                ("assistant", "I will use npm"),
+                ("user", rule),
+            ]
+            .iter()
+            .enumerate()
+            {
+                lines.push(json!({"type":"response_item","timestamp":format!("2026-11-30T10:00:0{i}Z"),"payload":{"type":"message","role":role,"content":[{"type":if *role=="user"{"input_text"}else{"output_text"},"text":text}]}}));
+            }
+            fs::write(
+                &file,
+                lines.iter().map(|l| format!("{l}\n")).collect::<String>(),
+            )
+            .unwrap();
+            file
+        };
+        f.ok(&["ingest", "--file", file.to_str().unwrap(), "--json"]);
+        let db = storage::open(&f.archive.join(ARCHIVE_DB_FILENAME)).unwrap();
+        db.execute_batch("INSERT INTO repository(id,identity_key,display_name,created_at,updated_at) VALUES('repo','repo','example',0,0);
+            INSERT INTO repository_identity_evidence(id,repository_id,kind,value_hash,display_value,confidence,first_seen_at,last_seen_at) VALUES('remote','repo','remote','hash','https://example.test/repo','high',0,0);
+            UPDATE session_segment SET repository_id='repo',resolution_confidence='high';").unwrap();
+        settings::set(&db, "lessons.auto", &json!({"agent":agent}).to_string()).unwrap();
+        assert_eq!(f.run()["status"], "finished");
+        let (mut ps, skipped) = inbox::proposals(&f.vault).unwrap();
+        assert!(skipped.is_empty());
+        let p = ps.pop().unwrap();
+        assert_eq!(p.title, rule);
+        assert_eq!(p.body, rule);
+        assert_eq!(p.receipt_ids.len(), 1);
+        let audit = lore_memory::policy_log::events(&f.vault)
+            .unwrap()
+            .into_iter()
+            .find(|e| e["outcome"] == "shadow")
+            .unwrap();
+        assert!(
+            audit["reason"].as_str().unwrap().starts_with("accept"),
+            "{audit}"
+        );
+        assert_eq!(audit["receipts"][0], p.receipt_ids[0].as_str());
+        assert!(f.vault.notes().unwrap().is_empty());
+    }
+}
+
+#[test]
 fn recovery_uses_the_original_vault_after_a_partial_destination_copy() {
     if !cfg!(debug_assertions) {
         return;
@@ -382,4 +460,14 @@ fn recovery_uses_the_original_vault_after_a_partial_destination_copy() {
     assert!(inbox::proposals(&f.vault).unwrap().0.is_empty());
     assert!(considered::considered(&f.vault).unwrap().is_empty());
     assert_eq!(considered::considered(&target).unwrap().len(), 1);
+}
+
+#[test]
+fn unbound_vault_can_receive_a_batch_without_automatic_policy_writes() {
+    let f = Fixture::new();
+    f.ingest();
+    assert_eq!(f.run()["status"], "finished");
+    assert_eq!(inbox::proposals(&f.vault).unwrap().0.len(), 1);
+    assert!(!f.vault.lore_dir().join("policy-history.db").exists());
+    assert!(!f.vault.lore_dir().join("own-words-shadow-v1.json").exists());
 }

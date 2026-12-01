@@ -37,6 +37,8 @@ pub const TIMELINE_HEADING: &str = "## Timeline";
 /// would be global, and anchors only mean something inside one repository.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proposal {
+    /// Correction IDs cited by the proposer, separate from the editable note body.
+    pub receipt_ids: Vec<crate::considered::CorrectionId>,
     pub id: NoteId,
     pub agent: AgentKind,
     pub session: SessionId,
@@ -192,6 +194,19 @@ impl Proposal {
 
     /// Refuse anything that would not become a valid note byte for byte.
     pub fn validate(&self) -> Result<(), InboxError> {
+        if self.receipt_ids.len() > 64
+            || self
+                .receipt_ids
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                != self.receipt_ids.len()
+        {
+            return Err(field(
+                "receipt_ids",
+                "expected at most 64 distinct correction IDs",
+            ));
+        }
         check_line("title", &self.title)?;
         if self.body.trim().is_empty() {
             return Err(field("body", "must not be empty"));
@@ -241,6 +256,13 @@ impl Proposal {
             "anchors": anchors,
             "proposed_at": self.proposed_at.format(&Rfc3339).unwrap_or_default(),
         });
+        if !self.receipt_ids.is_empty() {
+            line["receipt_ids"] = json!(self
+                .receipt_ids
+                .iter()
+                .map(|id| id.as_str())
+                .collect::<Vec<_>>());
+        }
         if let (Some(relation), Some(map)) = (&self.relation, line.as_object_mut()) {
             map.insert(
                 "relation".into(),
@@ -252,6 +274,31 @@ impl Proposal {
             map.insert("enforce".into(), Value::Array(rules));
         }
         line.to_string()
+    }
+
+    /// Parse structured references, with an empty list for legacy proposals.
+    pub fn receipt_ids(
+        value: Option<&Value>,
+    ) -> Result<Vec<crate::considered::CorrectionId>, InboxError> {
+        let Some(raw) = value else {
+            return Ok(Vec::new());
+        };
+        let rows = raw
+            .as_array()
+            .filter(|rows| rows.len() <= 64)
+            .ok_or_else(|| field("receipt_ids", "expected at most 64 correction IDs"))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let id = row
+                .as_str()
+                .and_then(crate::considered::CorrectionId::parse)
+                .ok_or_else(|| field("receipt_ids", "invalid correction ID"))?;
+            if out.contains(&id) {
+                return Err(field("receipt_ids", "duplicate correction ID"));
+            }
+            out.push(id);
+        }
+        Ok(out)
     }
 
     /// Parse one inbox line.
@@ -306,7 +353,9 @@ impl Proposal {
                 .collect::<Result<_, _>>()?,
             Some(_) => return Err(field("enforce", "expected a list")),
         };
+        let receipt_ids = Self::receipt_ids(value.get("receipt_ids"))?;
         Ok(Self {
+            receipt_ids,
             id: NoteId::parse(text("id")?).map_err(|e| field("id", e))?,
             agent: AgentKind::parse(text("agent")?).map_err(|e| field("agent", e))?,
             session: SessionId::parse(text("session")?).map_err(|e| field("session", e))?,

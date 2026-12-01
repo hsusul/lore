@@ -11,6 +11,7 @@ use time::OffsetDateTime;
 
 fn proposal(id: &str, title: &str, at: i64) -> Proposal {
     Proposal {
+        receipt_ids: Vec::new(),
         id: NoteId::parse(id).unwrap(),
         agent: AgentKind::Codex,
         session: SessionId::parse("s-1").unwrap(),

@@ -57,15 +57,17 @@ Write each rule as one short imperative sentence in plain words, such as "Run th
 
 - Name the thing the rule is about. Write "Keep docs out of git", not "Never track them".
 - Never start with it, this, that, they, cause, because, so, yes, or no. Lore refuses those titles.
-- Build the rule from what you worked out in step 3, not from the person's words alone. Fix wording and typos.
+- For a narrative proposal, use step 3 to clarify the wording. Preserve the exact spelling, conditions and exceptions in a verbatim proposal.
 - Leave out branch, PR, and file names unless the rule is about them. Keep it under 120 characters.
 
 ## 8. File each rule once
 
-Call `propose_memory` once per rule with these fields. If the person's complete, single-line turn already states the standing rule exactly, copy it unchanged as both title and body. Only use this form for a direct instruction, with its qualifiers intact. Quoted or pasted material, examples, tool output, relayed text and agent-written summaries require human review. Use the narrative body below for other proposals.
+Choose the proposal format from the archived turn. For an explicit, standalone instruction in the person's own words, copy the **complete** turn unchanged into both `title` and `body`. Pass its mined `correction_id` in the separate `receipt_ids` array. Include any supporting archived correction IDs. Keep every qualifier and exception. The policy resolves those IDs against the archive and records verified references outside the editable note. A quote, pasted passage, tool result, generated summary, relayed message or paraphrase needs human review.
 
-- `title` is the rule.
-- `body` is one sentence on what the agent did and what the person wanted instead, then a Receipts list with every new receipt in the group. Each item quotes the person's words and names the agent, session, and date from one receipt.
+For a narrative proposal, write a short title and explain in the body what the agent did and what the person requested. Include the Receipts list shown below, with the quoted corrections and their agent, session and date. Pass the mined IDs in `receipt_ids` when available.
+
+Call `propose_memory` once per rule.
+
 - `type` is `convention`, or `pitfall` when the rule warns against a mistake.
 - `scope` is `repo` when every receipt's `repo.scope` is the same and not null, even when it is not `cwd_repo.scope`. Set `cwd` to the current directory when `cwd_repo.scope` matches, else to the `repo_path` of a receipt whose `repo_path` is not null. Choose `global` only for an explicit cross-repository instruction with independent receipts in at least two identified repositories. Leave ambiguous or unidentified scope for review and report the reason. If `propose_memory` refuses that `cwd`, try the other receipts' `repo_path`s. If it refuses them all, or none is set, drop the rule and say why. Never file it as `global` instead.
 - `session_id` is the session of the newest receipt that your own agent recorded (Claude Code receipts when you are Claude Code, Codex receipts when you are Codex). Leave it out when no receipt in the group is your agent's: Lore refuses another agent's session.
@@ -75,7 +77,9 @@ If `propose_memory` refuses the session because another agent recorded it, use t
 
 If `propose_memory` answers `already_filed` naming a note, call it again with `updates` set to that note's id, as step 2 says for a repeated rule. If it names a proposal, that rule is already waiting for review: skip it and count it as already filed in your report.
 
-A body looks like this.
+For a verbatim instruction such as `Always run cargo fmt`, both fields contain exactly `Always run cargo fmt`.
+
+A narrative body looks like this.
 
 ```
 The agent pushed without formatting, and the person wanted `cargo fmt` run first.
@@ -92,7 +96,7 @@ End with two short lists.
 - Filed: each rule with its proposal id.
 - Dropped: each candidate or group you left out, with the reason.
 
-Then tell the person to run `lorectl init --review` to accept or reject the proposals.
+Use `lorectl mem log` to inspect the resulting decisions.
 
 ## Hard rules
 

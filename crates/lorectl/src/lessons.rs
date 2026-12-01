@@ -110,7 +110,7 @@ fn log(archive: &Path) -> Result<Value> {
     Ok(json!(rows))
 }
 
-fn schedule(archive: &Path, vault: &Vault, changed: bool) -> Result<Value> {
+pub(crate) fn schedule(archive: &Path, vault: &Vault, changed: bool) -> Result<Value> {
     let conn = lore_core::storage::open_read_only(&archive.join(ARCHIVE_DB_FILENAME))?;
     let Some(guard) = lore_lessons::try_guard(archive)? else {
         return Ok(json!({"status":"busy"}));
@@ -121,6 +121,11 @@ fn schedule(archive: &Path, vault: &Vault, changed: bool) -> Result<Value> {
     let original = original.to_str().ok_or("vault path must be valid UTF-8")?;
     let pinned_vault = Vault::open(Path::new(original))?;
     let vault = &pinned_vault;
+    if lore_memory::policy_store::configured(vault)? {
+        let now = time::OffsetDateTime::now_utc();
+        lore_memory::policy_log::recover(vault, now)?;
+        lore_memory::policy_log::expire(vault, now)?;
+    }
     let preferences: Value = lore_core::settings::get(&conn, "lessons.auto")?
         .map(|raw| serde_json::from_str(&raw))
         .transpose()?
@@ -396,6 +401,7 @@ fn finalize(db: &Connection, vault: &Vault, archive: &Path, id: &str) -> Result<
     considered::record(vault, ids.difference(&seen), id)?;
     File::open(vault.lore_dir().join(considered::CONSIDERED_FILE))?.sync_all()?;
     fault("considered");
+    crate::activation::apply_batch(vault, archive, id)?;
     db.execute(
         "UPDATE run SET status='finished',ended=?1 WHERE id=?2",
         params![lore_core::now_ms(), id],

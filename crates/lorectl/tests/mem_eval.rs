@@ -202,6 +202,7 @@ fn eval_with_archive_verifies_sessions_by_native_id() {
     let vault = lore_memory::vault::Vault::open(&home.path().join("vault")).unwrap();
 
     let p1 = lore_memory::inbox::Proposal {
+        receipt_ids: Vec::new(),
         id: lore_memory::note::NoteId::parse("01JD0000000000000000000001").unwrap(),
         agent: lore_memory::note::AgentKind::Codex,
         session: lore_memory::note::SessionId::parse("s_arch_1").unwrap(),
@@ -223,6 +224,7 @@ fn eval_with_archive_verifies_sessions_by_native_id() {
         proposed_at: time::OffsetDateTime::from_unix_timestamp(1_800_000_001).unwrap(),
     };
     let p2 = lore_memory::inbox::Proposal {
+        receipt_ids: Vec::new(),
         id: lore_memory::note::NoteId::parse("01JD0000000000000000000002").unwrap(),
         agent: lore_memory::note::AgentKind::Codex,
         session: lore_memory::note::SessionId::parse("rollout-2026-08-27-test").unwrap(),

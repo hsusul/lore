@@ -35,6 +35,7 @@ fn attach(conn: &Connection, session: &str, repo: &str) {
 
 fn p(session: &str, title: &str, scope: Scope) -> Proposal {
     Proposal {
+        receipt_ids: Vec::new(),
         id: NoteId::generate(),
         agent: AgentKind::Codex,
         session: SessionId::parse(session).unwrap(),
@@ -66,6 +67,10 @@ fn exact_complete_standing_turn_has_archive_ids_and_cannot_be_broadened() {
         .as_str()
         .unwrap()
         .starts_with("cr-"));
+    proposal.receipt_ids =
+        vec![lore_memory::considered::CorrectionId::parse("cr-0000000000000000").unwrap()];
+    assert_eq!(predict(Some(&db), &proposal, i64::MAX, &[]).verdict, "hold");
+    proposal.receipt_ids.clear();
     proposal.scope = Scope::Global;
     assert_eq!(predict(Some(&db), &proposal, i64::MAX, &[]).verdict, "hold");
     proposal.scope = Scope::Repo(repo_key(FIRST).unwrap());
