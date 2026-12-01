@@ -981,6 +981,47 @@ fn prompt_needs_a_word_most_notes_do_not_share() {
 }
 
 #[test]
+fn adding_history_to_other_notes_cannot_hide_a_matching_lesson() {
+    let (home, vault, repo) = memory_home();
+    let others: Vec<String> = (20..26).map(deploy_note).collect();
+    let mut notes: Vec<&str> = others.iter().map(String::as_str).collect();
+    notes.push(RETRY);
+    add_notes(home.path(), &vault, &repo, &notes);
+    let request = |session| {
+        hook(
+            "prompt",
+            &repo,
+            home.path(),
+            &vault,
+            &prompt_json(&repo, session, "retry migration"),
+        )
+    };
+    assert_eq!(stdout(&request("before")), prompt_reply(RETRY_FOR_PROMPT));
+
+    // None of these owner edits changes what any note advises.
+    let opened = lore_memory::vault::Vault::open(&vault).unwrap();
+    for (i, (rel, _)) in opened
+        .notes()
+        .unwrap()
+        .into_iter()
+        .filter(|(_, n)| n.title.starts_with("Deploy rule"))
+        .enumerate()
+    {
+        let file = vault.join(rel);
+        let text = std::fs::read_to_string(&file).unwrap();
+        let extra = if i % 2 == 0 {
+            "\nReceipts:\n- Retry the migration.\n"
+        } else {
+            "\n## Timeline\n- Investigated a migration retry.\n"
+        };
+        std::fs::write(file, format!("{text}{extra}")).unwrap();
+    }
+
+    assert_eq!(stdout(&request("after")), prompt_reply(RETRY_FOR_PROMPT));
+    assert_eq!(stdout(&request("before")), "");
+}
+
+#[test]
 fn prompt_skips_a_note_the_session_was_already_shown() {
     let (home, vault, repo) = memory_home();
     add_notes(home.path(), &vault, &repo, &[RETRY]);
