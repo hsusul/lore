@@ -17,7 +17,6 @@ use crate::exit;
 pub fn usage_for(topic: Option<Command>) -> String {
     match topic {
         Some(Command::Archive) => crate::archive::USAGE.to_string(),
-        Some(Command::Lessons) => crate::lessons::USAGE.to_string(),
         Some(Command::Mem) => crate::mem::USAGE.to_string(),
         Some(Command::Skills) => SKILLS_USAGE.to_string(),
         Some(Command::Mcp) => MCP_USAGE.to_string(),
@@ -213,7 +212,7 @@ Options:
     --review          With `init`: offer each lesson to keep, skip, or edit.
                       Opt in at a terminal with `--review`. `--no-review`
                       turns it off. Refused without a terminal.
-    --vault <DIR>     With `init`, `mem`, `lessons`, and `report`: the vault directory.
+    --vault <DIR>     With `init`, `mem`, `learn`, `pause`, `resume`, `sync`, and `report`: the vault directory.
     -h, --help        Print this help.
     -V, --version     Print the version.
 

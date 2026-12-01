@@ -114,7 +114,12 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
     let status = write_status(&archive_dir, &report);
     drop(lock);
     if invocation.catch_up {
-        crate::lessons::after_ingest(&archive_dir, report.drained.ingested > 0);
+        if let Err(error) = reconcile_vault(&archive_dir) {
+            eprintln!("lorectl: note reconciliation deferred: {error}");
+        }
+        if let Err(error) = maintain_archive(&archive_dir) {
+            eprintln!("lorectl: archive maintenance deferred: {error}");
+        }
     }
     let mut stdout = std::io::stdout().lock();
     let text = if invocation.json {
@@ -124,6 +129,55 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
     };
     let _ = writeln!(stdout, "{text}");
     Ok(exit::OK)
+}
+
+fn reconcile_vault(archive: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    use lore_memory::vault::{self, Vault};
+    let Some(vault) = vault::resolve_dir(None)
+        .ok()
+        .and_then(|dir| Vault::open(&dir).ok())
+    else {
+        return Ok(());
+    };
+    let db = storage::open_read_only(&archive.join(ARCHIVE_DB_FILENAME))?;
+    lore_memory::contest::apply_verified(&vault, &db)?;
+    if lore_memory::policy_store::configured(&vault)? {
+        let now = time::OffsetDateTime::now_utc();
+        lore_memory::policy_log::recover(&vault, now)?;
+        lore_memory::policy_log::expire(&vault, now)?;
+    }
+    Ok(())
+}
+
+fn maintain_archive(archive: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    const HOUR: i64 = 3_600_000;
+    const KEY: &str = "maintenance.headless.completed_ms";
+    let recent = |conn: &rusqlite::Connection| -> Result<bool, Box<dyn std::error::Error>> {
+        Ok(lore_core::settings::get(conn, KEY)?
+            .and_then(|s| s.parse::<i64>().ok())
+            .is_some_and(|t| lore_core::now_ms().saturating_sub(t) < HOUR))
+    };
+    let path = archive.join(ARCHIVE_DB_FILENAME);
+    if recent(&lore_core::storage::open_read_only(&path)?)? {
+        return Ok(());
+    }
+    let _writer = match lore_core::lock::ScanLock::acquire(archive) {
+        Ok(lock) => lock,
+        Err(lore_core::lock::LockError::Held) => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    let conn = lore_core::storage::open(&path)?;
+    if recent(&conn)? {
+        return Ok(());
+    }
+    lore_core::backup::run_scheduled_backup(
+        &conn,
+        &archive.join(lore_core::paths::BACKUPS_DIRNAME),
+        lore_core::now_ms(),
+    )?;
+    lore_core::compact::compact(&conn, &std::sync::atomic::AtomicBool::new(false))?;
+    lore_core::settings::set(&conn, KEY, &lore_core::now_ms().to_string())?;
+    Ok(())
 }
 
 /// Queue `transcript` (when given) and start a detached catch-up worker, for
