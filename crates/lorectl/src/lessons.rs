@@ -223,7 +223,9 @@ pub(crate) fn schedule(archive: &Path, vault: &Vault, changed: bool) -> Result<V
             id,
         )?;
         prepared.run_batch(&guard)?;
-        seal_proposals(&scratch.join("staged"))?;
+        if !seal_proposals(&scratch.join("staged"))? {
+            return Err("incomplete staged proposals. The batch will be retried".into());
+        }
         File::open(&scratch)?.sync_all()?;
         File::open(scratch.parent().ok_or("missing run directory")?)?.sync_all()?;
         let cost = match fs::read_to_string(scratch.join("cost-usd")) {
@@ -242,7 +244,7 @@ pub(crate) fn schedule(archive: &Path, vault: &Vault, changed: bool) -> Result<V
         return Err(error);
     }
     fault("ready");
-    finalize(&db, vault, archive, id)?;
+    finalize(&db, vault, archive, id, false)?;
     Ok(json!({"status":"finished","run":id,"candidates":ids.len()}))
 }
 
@@ -360,7 +362,7 @@ fn recover(db: &Connection, archive: &Path) -> Result<()> {
         NoteId::parse(&id)?;
         if status == "ready" {
             let vault = Vault::open(Path::new(&original))?;
-            finalize(db, &vault, archive, &id)?;
+            finalize(db, &vault, archive, &id, true)?;
         } else {
             finish_failed(db, archive, &id, "interrupted")?;
         }
@@ -369,41 +371,49 @@ fn recover(db: &Connection, archive: &Path) -> Result<()> {
 }
 
 /// A successful provider exit alone cannot prove its proposal appends completed.
-fn seal_proposals(staged: &Path) -> Result<()> {
-    for entry in fs::read_dir(staged)? {
-        let entry = entry?;
-        let path = entry.path();
-        if !entry.file_type()?.is_file()
-            || path.extension().is_none_or(|e| e != "jsonl")
-            || entry.metadata()?.len() == 0
-        {
-            return Err("incomplete staged proposal; the batch will be retried".into());
-        }
-        File::open(path)?.sync_all()?;
-    }
-    let (_, skipped) = inbox::proposals_in(staged)?;
+fn seal_proposals(dir: &Path) -> Result<bool> {
+    let (proposals, skipped) = inbox::proposals_in(dir)?;
     if !skipped.is_empty() {
-        return Err("unreadable staged proposal; the batch will be retried".into());
+        return Ok(false);
     }
-    File::open(staged)?.sync_all()?;
-    Ok(())
+    let files: BTreeSet<_> = proposals.iter().map(|p| p.file_name()).collect();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file()
+            || !entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| files.contains(name))
+        {
+            // A pending marker or a file with no valid lines is incomplete.
+            return Ok(false);
+        }
+        File::open(entry.path())?.sync_all()?;
+    }
+    File::open(dir)?.sync_all()?;
+    Ok(true)
 }
 
 fn finish_failed(db: &Connection, archive: &Path, id: &str, status: &str) -> Result<()> {
-    let scratch = archive.join("lesson-runs").join(id);
-    match fs::remove_dir_all(scratch) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.into()),
-    }
     db.execute(
         "UPDATE run SET status=?1,ended=?2 WHERE id=?3",
         params![status, lore_core::now_ms(), id],
     )?;
-    Ok(())
+    // Persist the retry decision before removing evidence needed to recover a ready run.
+    match fs::remove_dir_all(archive.join("lesson-runs").join(id)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
 }
 
-fn finalize(db: &Connection, vault: &Vault, archive: &Path, id: &str) -> Result<()> {
+fn finalize(
+    db: &Connection,
+    vault: &Vault,
+    archive: &Path,
+    id: &str,
+    recovery: bool,
+) -> Result<()> {
     let scratch = archive.join("lesson-runs").join(id);
     let count: usize =
         db.query_row("SELECT candidates FROM run WHERE id=?1", [id], |r| r.get(0))?;
@@ -420,13 +430,34 @@ fn finalize(db: &Connection, vault: &Vault, archive: &Path, id: &str) -> Result<
     let inbox = vault.root().join(INBOX_DIR);
     private_dir(&inbox)?;
     let published = inbox.join(format!("lessons-{id}"));
-    if !published.is_dir() {
+    let staged = scratch.join("staged");
+    let temp = inbox.join(format!(".lessons-{id}"));
+    let visible = published.try_exists()?;
+    if recovery {
+        // Older runners could record ready before validating every append.
+        let evidence = if visible { &published } else { &staged };
+        if !seal_proposals(evidence)? {
+            if visible {
+                return Err(format!(
+                    "lesson batch {id} contains incomplete published proposals. \
+                     Repair the proposal files in {} and rerun ingest --catch-up to finish recovery.",
+                    published.display()
+                ).into());
+            }
+            // A previous copy might have stopped before the atomic rename.
+            match fs::remove_dir_all(&temp) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+            return finish_failed(db, archive, id, "failed");
+        }
+    }
+    if !visible {
         // The vault may be on a different device. Only this short-lived
         // destination copy is allowed here; staging and recovery stay on
         // the archive volume. Recopy the sealed source after a partial copy.
-        let temp = inbox.join(format!(".lessons-{id}"));
         private_dir(&temp)?;
-        for entry in fs::read_dir(scratch.join("staged"))? {
+        for entry in fs::read_dir(staged)? {
             let entry = entry?;
             if !entry.file_type()?.is_file() {
                 return Err("unexpected entry in completed lesson batch".into());

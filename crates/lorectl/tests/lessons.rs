@@ -466,6 +466,79 @@ fn recovery_replays_a_completed_batch_and_ledger_once_without_another_provider()
 }
 
 #[test]
+fn recovering_a_legacy_ready_batch_validates_the_proposals_before_advancing() {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    for point in ["ready", "copied", "published", "considered"] {
+        for bound in [false, true] {
+            let f = Fixture::new();
+            f.transcript();
+            if bound {
+                lore_memory::policy_store::relocate(&f.vault, &f.archive).unwrap();
+            }
+            let crashed = f
+                .cmd(&["ingest", "--catch-up", "--json"])
+                .env("LORE_TEST_LESSON_FAULT", point)
+                .output()
+                .unwrap();
+            assert_eq!(crashed.status.code(), Some(86));
+            let log = f.log();
+            let id = log[0]["id"].as_str().unwrap();
+            let staged = f.archive.join("lesson-runs").join(id).join("staged");
+            let entry = fs::read_dir(&staged).unwrap().next().unwrap().unwrap();
+            let original = fs::read(entry.path()).unwrap();
+            let damaged: &[u8] = if bound { b" \n " } else { b"{\"id\":" };
+            fs::write(entry.path(), damaged).unwrap();
+            let inbox = f.vault.root().join(inbox::INBOX_DIR);
+            let published = inbox.join(format!("lessons-{id}"));
+            let copied = inbox.join(format!(".lessons-{id}"));
+            let visible = published.join(entry.file_name());
+            if visible.exists() {
+                fs::write(&visible, damaged).unwrap();
+            }
+            let recovery = f.cmd(&["ingest", "--catch-up", "--json"]).output().unwrap();
+            assert!(recovery.status.success());
+            if visible.exists() {
+                let diagnostic = String::from_utf8(recovery.stderr).unwrap();
+                assert!(diagnostic.contains(published.to_str().unwrap()));
+                assert!(diagnostic.contains("rerun ingest --catch-up"));
+            }
+            f.ok(&["ingest", "--catch-up", "--json"]);
+            assert_eq!(f.calls(), 1);
+            assert_eq!(
+                considered::considered(&f.vault).unwrap().len(),
+                usize::from(point == "considered"),
+                "{point} bound={bound}"
+            );
+            if matches!(point, "ready" | "copied") {
+                assert_eq!(f.log()[0]["status"], "failed");
+                assert!(!copied.exists() && !published.exists());
+                let db = rusqlite::Connection::open(f.archive.join("lesson-runs.db")).unwrap();
+                db.execute(
+                    "UPDATE run SET started=started-3600001, ended=ended-3600001",
+                    [],
+                )
+                .unwrap();
+                drop(db);
+                f.ok(&["ingest", "--catch-up", "--json"]);
+                assert_eq!(f.calls(), 2);
+            } else {
+                assert_eq!(f.log()[0]["status"], "ready");
+                assert_eq!(fs::read(&visible).unwrap(), damaged);
+                fs::write(visible, original).unwrap();
+                f.ok(&["ingest", "--catch-up", "--json"]);
+                assert_eq!(f.calls(), 1);
+            }
+            assert_eq!(f.log()[0]["status"], "finished");
+            assert_eq!(considered::considered(&f.vault).unwrap().len(), 1);
+            let (proposals, skipped) = inbox::proposals(&f.vault).unwrap();
+            assert_eq!((proposals.len(), skipped.len()), (1, 0));
+        }
+    }
+}
+
+#[test]
 fn a_short_mcp_write_cannot_consume_the_correction_or_publish_a_partial_batch() {
     for limit in ["128", "0", "existing"] {
         let f = Fixture::new();
