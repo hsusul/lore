@@ -50,7 +50,7 @@ pub fn run(sub: &str, invocation: &Invocation) -> Result<u8, CliError> {
     let terminal = std::io::stdin().is_terminal();
     match sub {
         "log" => {
-            let rows = policy_log::events(&vault)?;
+            let rows = policy_log::history(&vault)?;
             for row in rows {
                 let recent = since.is_none_or(|since| {
                     row["at"]

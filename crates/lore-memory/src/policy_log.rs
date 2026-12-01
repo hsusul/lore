@@ -299,3 +299,88 @@ pub fn learned(vault: &Vault, context: &crate::repo::RepoContext) -> Result<Vec<
     tx.commit().map_err(error)?;
     Ok(lines)
 }
+
+/// Owner-facing history includes existing human labels and contest commits.
+/// Activation uses `events`, so human labels never become policy verdicts.
+pub fn history(vault: &Vault) -> Result<Vec<Value>> {
+    let mut rows = events(vault)?;
+    let (proposals, _) = crate::inbox::proposals(vault)?;
+    let commits = crate::review::proposal_commits(vault, None)?;
+    for (id, (decision, at)) in crate::review::decisions_at(vault)? {
+        let proposal = proposals.iter().find(|p| p.id == id);
+        let mut row = json!({"at":at.map(stamp).transpose()?,"actor":"owner","proposal_id":id.as_str(),
+            "decision_id":id.as_str(),"scope":proposal.map(|p|p.scope.as_str()),"receipts":proposal.map(|p|vec![p.source() .to_string()]).unwrap_or_default()});
+        match decision {
+            crate::review::Decision::Accepted { note, id: note_id } => {
+                row["outcome"] = "accepted".into();
+                row["reason"] = "owner accepted the proposal".into();
+                row["path"] = note.into();
+                row["note_id"] = note_id.as_str().into();
+                row["filed_revision"] = commits
+                    .iter()
+                    .find(|(p, _)| p == &id)
+                    .map(|(_, sha)| sha.clone())
+                    .into();
+            }
+            crate::review::Decision::Rejected { reason } => {
+                row["outcome"] = "rejected".into();
+                row["reason"] = reason.into();
+            }
+        }
+        rows.push(row);
+    }
+    let changes = vault.git(&[
+        "log",
+        "--fixed-strings",
+        "--grep=mem: contested ",
+        "--grep=mem: resolved contest ",
+        "--format=%H%x09%cI%x09%s",
+    ])?;
+    for change in changes.lines() {
+        let mut parts = change.splitn(3, '\t');
+        let (Some(sha), Some(at), Some(subject)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let outcome = if subject.starts_with("mem: contested ") {
+            "contested"
+        } else if subject.starts_with("mem: resolved contest ") {
+            "resolved contest"
+        } else {
+            continue;
+        };
+        let Some((_, scope)) = subject.rsplit_once(" in ") else {
+            continue;
+        };
+        let paths = vault.git(&["show", "--name-only", "--format=", "-z", sha])?;
+        let Some(path) = paths
+            .trim_start_matches('\n')
+            .split('\0')
+            .next()
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let Ok(note) = crate::note::Note::parse(&vault.git(&["show", &format!("{sha}:{path}")])?)
+        else {
+            continue;
+        };
+        let tag = format!(" {outcome} in {scope} at ");
+        let reason = note
+            .body
+            .lines()
+            .rev()
+            .find(|l| l.starts_with("- ") && l.contains(&tag))
+            .and_then(|l| l.split_once(&tag))
+            .and_then(|(_, r)| r.split_once(": "))
+            .map(|(_, r)| r);
+        rows.push(json!({"at":at,"outcome":outcome,"scope":scope,"decision_id":note.id.as_str(),"note_id":note.id.as_str(),
+            "path":path,"commit":sha,"filed_revision":sha,"reason":reason}));
+    }
+    rows.sort_by_key(|row| {
+        row["at"]
+            .as_str()
+            .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok())
+    });
+    Ok(rows)
+}

@@ -1152,3 +1152,39 @@ fn policy_filing_defers_when_audit_cannot_be_written() {
     assert_eq!(before, subjects(dir.path()));
     assert!(vault.notes().unwrap().is_empty());
 }
+
+#[test]
+fn learned_lines_read_current_contests_and_the_log_traces_human_decisions() {
+    use lore_memory::policy_log;
+    let (_dir, vault) = new_vault();
+    let p = proposal(P1, AgentKind::Codex, "one", BODY);
+    let now = p.proposed_at;
+    inbox::propose(&vault, p).unwrap();
+    policy_log::file(&vault, P1, now, |_| Ok(policy_evidence("receipt-one"))).unwrap();
+    review::set_contest(&vault, P1, &Scope::Global, "fixture correction", true).unwrap();
+    assert!(
+        policy_log::learned(&vault, &lore_memory::repo::RepoContext::NoRepo)
+            .unwrap()
+            .is_empty()
+    );
+    review::set_contest(&vault, P1, &Scope::Global, "owner resolved", false).unwrap();
+    assert_eq!(
+        policy_log::learned(&vault, &lore_memory::repo::RepoContext::NoRepo)
+            .unwrap()
+            .len(),
+        1
+    );
+    inbox::propose(&vault, proposal(P2, AgentKind::ClaudeCode, "second", BODY)).unwrap();
+    review::reject(&vault, P2, "declined fixture rule").unwrap();
+    let history = policy_log::history(&vault).unwrap();
+    assert!(history.iter().any(|e| e["outcome"] == "contested"
+        && e["note_id"] == P1
+        && e["reason"] == "fixture correction"));
+    assert!(history
+        .iter()
+        .any(|e| e["outcome"] == "resolved contest" && e["note_id"] == P1));
+    assert!(history
+        .iter()
+        .any(|e| e["outcome"] == "rejected" && e["actor"] == "owner" && e["decision_id"] == P2));
+    assert_eq!(review::decisions(&vault).unwrap().len(), 1);
+}
