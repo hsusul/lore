@@ -1,54 +1,83 @@
 use std::fs::File;
 use std::io::{Read, Seek, Write};
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use lore_lessons::Agent;
+use lore_transcripts::Agent;
 use serde_json::Value;
 
 use super::Operation;
 
-pub(super) fn ask(prompt: &str) -> Result<Vec<Operation>, String> {
-    let (agent, program) = match std::env::var("LORE_LEARN_PROVIDER").as_deref() {
-        Ok("codex") => (Agent::Codex, "codex"),
-        Err(_) | Ok("claude" | "claude-code") => (Agent::Claude, "claude"),
-        _ => return Err("unknown learner provider".into()),
-    };
-    let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let last = scratch.path().join("last.json");
-    let mut args = agent.text_only_arguments(&last);
-    let model = std::env::var("LORE_LEARN_MODEL")
-        .ok()
-        .filter(|s| !s.is_empty());
+fn command(agent: Agent, last: &Path, model: Option<&str>) -> Command {
     match agent {
-        Agent::Claude => args.extend(
-            [
+        Agent::Claude => {
+            let mut cmd = Command::new("claude");
+            cmd.args([
+                "-p",
+                "--strict-mcp-config",
+                "--tools",
+                "",
+                "--output-format",
+                "json",
                 "--model",
-                model.as_deref().unwrap_or("haiku"),
+                model.unwrap_or("haiku"),
                 "--no-session-persistence",
                 "--setting-sources",
                 "",
                 "--settings",
                 r#"{"disableAllHooks":true,"autoMemoryEnabled":false}"#,
-            ]
-            .map(str::to_owned),
-        ),
+            ]);
+            cmd
+        }
         Agent::Codex => {
-            let mut options = vec!["-c".into(), "features.hooks=false".into()];
+            let mut cmd = Command::new("codex");
+            cmd.args(["exec", "-c", "features.hooks=false"]);
             if let Some(model) = model {
-                options.extend(["--model".into(), model]);
+                cmd.args(["--model", model]);
             }
-            args.splice(1..1, options);
+            cmd.args([
+                "--skip-git-repo-check",
+                "--ephemeral",
+                "-s",
+                "read-only",
+                "--ignore-user-config",
+                "--strict-config",
+                "-c",
+                "features.shell_tool=false",
+                "-c",
+                "features.view_image=false",
+                "-c",
+                "features.multi_agent=false",
+                "-c",
+                r#"web_search="disabled""#,
+                "-o",
+            ])
+            .arg(last)
+            .arg("-");
+            cmd
         }
     }
+}
+
+pub(super) fn ask(prompt: &str) -> Result<Vec<Operation>, String> {
+    let agent = match std::env::var("LORE_LEARN_PROVIDER").as_deref() {
+        Ok("codex") => Agent::Codex,
+        Err(_) | Ok("claude" | "claude-code") => Agent::Claude,
+        _ => return Err("unknown learner provider".into()),
+    };
+    let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let last = scratch.path().join("last.json");
+    let model = std::env::var("LORE_LEARN_MODEL")
+        .ok()
+        .filter(|s| !s.is_empty());
     // Anonymous files avoid a pipe deadlock when the provider stops reading or writes diagnostics.
     let mut input = super::disk(tempfile::tempfile_in(scratch.path()))?;
     super::disk(input.write_all(prompt.as_bytes()))?;
     super::disk(input.rewind())?;
     let mut stdout = super::disk(tempfile::tempfile_in(scratch.path()))?;
-    let mut child = Command::new(program)
-        .args(args)
+    let mut child = command(agent, &last, model.as_deref())
         .current_dir(scratch.path())
         .env("LORE_LEARN_WORKER", "1")
         .env("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1")
@@ -103,7 +132,61 @@ pub(super) fn ask(prompt: &str) -> Result<Vec<Operation>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::Operation;
+    use super::{command, Agent, Operation};
+    use std::path::Path;
+
+    #[test]
+    fn a_text_only_run_gets_no_tools() {
+        assert_eq!(
+            command(Agent::Claude, Path::new("/s/last.txt"), None)
+                .get_args()
+                .collect::<Vec<_>>(),
+            [
+                "-p",
+                "--strict-mcp-config",
+                "--tools",
+                "",
+                "--output-format",
+                "json",
+                "--model",
+                "haiku",
+                "--no-session-persistence",
+                "--setting-sources",
+                "",
+                "--settings",
+                r#"{"disableAllHooks":true,"autoMemoryEnabled":false}"#,
+            ]
+        );
+        assert_eq!(
+            command(Agent::Codex, Path::new("/s/last.txt"), Some("test-model"))
+                .get_args()
+                .collect::<Vec<_>>(),
+            [
+                "exec",
+                "-c",
+                "features.hooks=false",
+                "--model",
+                "test-model",
+                "--skip-git-repo-check",
+                "--ephemeral",
+                "-s",
+                "read-only",
+                "--ignore-user-config",
+                "--strict-config",
+                "-c",
+                "features.shell_tool=false",
+                "-c",
+                "features.view_image=false",
+                "-c",
+                "features.multi_agent=false",
+                "-c",
+                "web_search=\"disabled\"",
+                "-o",
+                "/s/last.txt",
+                "-"
+            ]
+        );
+    }
 
     #[test]
     fn operations_reject_unrecognized_or_extra_fields() {
