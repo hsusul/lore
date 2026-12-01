@@ -37,6 +37,7 @@ mod review;
 mod scan;
 mod skills;
 mod status;
+mod sync;
 mod worktree;
 
 use std::io::Write;
@@ -95,6 +96,7 @@ fn run() -> Result<u8, CliError> {
             learn::run(&vault, std::path::Path::new(file), &cwd).map_err(CliError::Learner)?;
             Ok(exit::OK)
         }
+        Action::Run(cli::Command::Sync) => sync::run(&invocation),
         Action::Run(cli::Command::Status) => status::run(&invocation),
         Action::Run(cli::Command::Hook) => hook::run(&invocation),
         Action::Run(cli::Command::Mcp) => mcp::run(&invocation),
