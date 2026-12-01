@@ -200,9 +200,9 @@ impl Evidence<'_> {
         let mut stmt=self.conn.prepare("SELECT a.native_session_id,sa.current_path,m.source_offset,m.ts,sd.redacted_text,p.ordinal,e.display_value,sa.full_hash,sa.size,
             (m.event_kind='message' AND m.metadata_json IS NULL AND p.metadata_json IS NULL AND
              p.content_json IS NULL AND a.parse_status='ok' AND p.searchable=1 AND
-             NOT EXISTS (SELECT 1 FROM message_part sibling WHERE sibling.message_id=m.id AND sibling.id!=p.id))
+             NOT EXISTS (SELECT 1 FROM message_part_full sibling WHERE sibling.message_id=m.id AND sibling.id!=p.id))
             FROM agent_session a JOIN message m ON m.session_id=a.id
-            JOIN message_part p ON p.message_id=m.id AND p.kind='text'
+            JOIN message_part_full p ON p.message_id=m.id AND p.kind='text'
             JOIN search_document sd ON sd.session_id=a.id AND sd.source_id=p.id AND sd.source_kind='message_part'
             JOIN source_artifact sa ON sa.id=m.source_artifact_id
             JOIN session_segment seg ON seg.id=m.segment_id
