@@ -1,5 +1,5 @@
 //! Read a native transcript in place and file only operations supported by a new owner turn.
-mod apply;
+pub(crate) mod apply;
 mod budget;
 pub(crate) mod catch_up;
 mod context;
