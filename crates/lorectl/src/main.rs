@@ -28,7 +28,6 @@ mod learn;
 mod lessons;
 mod mcp;
 mod mem;
-mod mine;
 mod pause;
 mod policy_history;
 mod query;
