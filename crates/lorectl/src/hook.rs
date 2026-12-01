@@ -85,12 +85,11 @@
 //! `pre-tool` then checks only global rules, and a `Write` whose file on disk
 //! cannot be read in time counts every line it writes as added.
 //!
-//! `session-end` starts the detached learner for the completed transcript. It also queues the hook JSON's
-//! `transcript_path` in the archive and starts `lorectl ingest --catch-up`
-//! detached (`crate::ingest`), then returns. With no transcript path it only
-//! starts the worker. `session-start` starts the same worker after its output,
-//! so a session that ended while the archive was unreachable is picked up.
-//! With no archive database, neither writes anything.
+//! `session-end` detaches the learner when the hook supplies an absolute
+//! `transcript_path`. The learner reads that file directly and writes to the vault.
+//! With an archive database, the hook also queues the path and wakes detached
+//! archive catch-up (`crate::ingest`). `session-start` wakes archive catch-up
+//! after its output to pick up sessions that ended while the archive was absent.
 //!
 //! No hook scans in the foreground. A scan is unbounded — it can walk hundreds
 //! of megabytes — and taking that time inside a hook would make Lore the reason
