@@ -16,7 +16,8 @@ pub const USAGE: &str = "\
 Report (lorectl report [--since WINDOW] [--cwd DIR | --all-repos] [--vault DIR] [--json]):
     Count notes added, updated, retired, and undone in the learner log, by month.
     --since accepts a UTC date or a duration such as 7d (default), 12h or 90m.
-    The journal records UTC dates; the report includes the whole starting day.
+    The learner stores the calendar date from each native timestamp. The report
+    uses these recorded dates and includes the whole starting day.
     --cwd restricts events to the Git repository at DIR. The default is all repos.
     Repeated receipts count identical wording for the same note in another session
     on a later day. The journal does not measure mistake opportunities or outcomes.
@@ -230,13 +231,13 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
                 "repository": repo, "totals": summary.totals, "by_month": summary.months,
                 "undated_events": summary.undated, "repeat_mistake_rate": Value::Null,
                 "repeat_mistake_opportunities": Value::Null,
-                "repeated_receipt_basis": "One observation per subsequent session with the same verified words on a later UTC day for the same repository and note; retire and undo reset matching.",
+                "repeated_receipt_basis": "One observation per subsequent session with the same verified words on a later recorded date for the same repository and note. Retire and undo reset matching.",
                 "repeat_rate_basis": "The journal does not record scheduled opportunities or judged outcomes.",
             })
         );
     } else {
         println!(
-            "Lore report, {start} through {end} UTC ({})",
+            "Lore report, {start} through {end} by recorded date ({})",
             repo.as_deref().unwrap_or("all repositories")
         );
         println!("Period   Added  Updated  Retired  Undone  Repeated receipts");
