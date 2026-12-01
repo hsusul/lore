@@ -45,14 +45,17 @@ fn run_connect(exe: &Path, tmp: &Path, configure: impl FnOnce(&mut Command)) -> 
 
 #[test]
 fn a_lorectl_path_with_a_space_is_quoted_for_the_shell() {
-    let tmp = tempfile::tempdir().unwrap();
+    let binary = Path::new(env!("CARGO_BIN_EXE_lorectl"));
+    // The second path must resolve as the running executable. A hard link
+    // avoids opening it for writing while the other tests are spawning.
+    let tmp = tempfile::tempdir_in(binary.parent().unwrap()).unwrap();
     let tmp = fs::canonicalize(tmp.path()).unwrap();
     fs::create_dir_all(tmp.join("claude")).unwrap();
     fs::create_dir_all(tmp.join("codex")).unwrap();
     let bin = tmp.join("Lore Tools");
     fs::create_dir_all(&bin).unwrap();
     let exe = bin.join("lorectl");
-    fs::copy(env!("CARGO_BIN_EXE_lorectl"), &exe).unwrap();
+    fs::hard_link(binary, &exe).unwrap();
     let out = run_connect(&exe, &tmp, |_| {});
     for line in [
         "  claude mcp add --scope user lore -- '<tmp>/Lore Tools/lorectl' mcp\n",
