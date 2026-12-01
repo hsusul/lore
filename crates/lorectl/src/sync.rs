@@ -20,6 +20,18 @@ impl Git<'_> {
     fn output(&self, args: &[&str]) -> Result<Output, VaultError> {
         Command::new("git")
             .current_dir(self.0)
+            // A caller launched by Git can otherwise redirect sync away from the vault.
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_COMMON_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .env_remove("GIT_NAMESPACE")
+            .args([
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "commit.gpgsign=false",
+            ])
             .args([
                 "-c",
                 "push.followTags=false",
