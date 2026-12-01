@@ -63,7 +63,7 @@ fn counts_dated_changes_and_repeated_receipts_across_sessions() {
     let data = json_result(report(home.path(), &["--since", "2024-09-01", "--json"]));
     assert_eq!(
         data["totals"],
-        json!({"added":1,"updated":5,"undone":1,"retired":1,"repeated_receipts":1})
+        json!({"added":1,"updated":5,"undone":0,"undo_conflicts":0,"undo_outcome_unknown":1,"retired":1,"repeated_receipts":1})
     );
     assert_eq!(data["by_month"]["2024-09"]["updated"], 4);
     assert_eq!(data["by_month"]["2024-10"]["repeated_receipts"], 0);
@@ -137,4 +137,59 @@ fn repository_filter_uses_normalized_origin_key() {
         .success());
     assert!(!report(home, &["--since", "bad"]).status.success());
     assert!(!report(home, &["--archive", "unused"]).status.success());
+}
+
+#[test]
+fn undo_outcomes_follow_public_events_and_conflicts_keep_receipt_history() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("vault/.lore");
+    fs::create_dir_all(&dir).unwrap();
+    let id = "01JD0000000000000000000001";
+    let repo = "owner/project";
+    let receipt = "Use pnpm for this project.";
+    let learned = |op, date, session, key| {
+        json!({
+            "op":op, "id":id, "repo":repo, "key":key, "date":date,
+            "agent":"codex", "session":session, "receipt":receipt
+        })
+    };
+    let undo = |key, target, outcome, commit: Option<&str>| {
+        json!({
+            "op":"undo", "id":id, "repo":repo, "key":key, "undo_of":target,
+            "date":"2024-10-03", "source_date":"2024-10-01", "outcome":outcome,
+            "receipt_key":"receipt-key", "commit":commit, "receipt":receipt,
+            "agent":"codex", "session":"s1"
+        })
+    };
+    let conflict = undo("u1", "a", "conflict", None);
+    let reverted = undo("u2", "b", "reverted", Some("git-commit"));
+    let rows = [
+        learned("add", "2024-10-01", "s1", "a"),
+        conflict.clone(),
+        conflict,
+        learned("update", "2024-10-03", "s2", "b"),
+        reverted.clone(),
+        reverted,
+        learned("update", "2024-10-04", "s3", "c"),
+        json!({"op":"undo","key":"old","id":id,"repo":repo,"date":"2024-11-01"}),
+        learned("update", "2024-11-02", "s4", "d"),
+    ];
+    fs::write(
+        dir.join("log.jsonl"),
+        rows.iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+    .unwrap();
+    let summary = json_result(report(temp.path(), &["--since", "2024-10-01", "--json"]));
+    let october = &summary["by_month"]["2024-10"];
+    assert_eq!(october["undone"], 1);
+    assert_eq!(october["undo_conflicts"], 1);
+    assert_eq!(october["repeated_receipts"], 1);
+    assert_eq!(summary["by_month"]["2024-11"]["repeated_receipts"], 0);
+    assert_eq!(summary["totals"]["undo_outcome_unknown"], 1);
+    assert_eq!(summary["totals"]["undone"], 1);
+    let text = String::from_utf8(report(temp.path(), &["--since", "2024-10-01"]).stdout).unwrap();
+    assert!(text.contains("Undo conflicts") && text.contains("Unknown undo outcomes"));
 }
