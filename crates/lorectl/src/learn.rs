@@ -56,7 +56,7 @@ pub(super) struct VerifiedOp {
     pub source: ReceiptSource,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub(super) struct ReceiptSource {
     turn_id: Option<String>,
     record_id: Option<String>,
