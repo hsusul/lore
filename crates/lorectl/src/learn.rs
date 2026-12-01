@@ -1,5 +1,6 @@
 //! Read a native transcript in place and file only operations supported by a new owner turn.
 mod apply;
+pub(crate) mod catch_up;
 mod provider;
 
 use std::collections::BTreeMap;
@@ -53,6 +54,8 @@ pub(super) struct ExistingNote {
 
 #[derive(Default, Deserialize, Serialize)]
 struct Seen {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    started_at: Option<String>,
     #[serde(default)]
     files: BTreeMap<PathBuf, Cursor>,
     #[serde(default)]
@@ -133,17 +136,32 @@ impl Seen {
 
 pub(crate) fn run(vault: &Path, transcript: &Path, cwd: &Path) -> Result<(), String> {
     let vault = Vault::open(vault).map_err(|e| e.to_string())?;
-    let state = vault.lore_dir();
-    disk(fs::create_dir_all(&state))?;
+    process(&vault, transcript, Some(cwd), None)
+}
+
+fn learner_lock(vault: &Vault) -> Result<File, String> {
+    let dir = vault.lore_dir();
+    disk(fs::create_dir_all(&dir))?;
     let lock = disk(
         OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
-            .open(state.join("learner.lock")),
+            .open(dir.join("learner.lock")),
     )?;
-    // Hooks detach first. Another session can finish its own batch before this worker reads the cursor.
     disk(lock.lock())?;
+    Ok(lock)
+}
+
+// An explicit session-end cwd verifies native provenance. Discovery uses each batch's own cwd.
+fn process(
+    vault: &Vault,
+    transcript: &Path,
+    expected_cwd: Option<&Path>,
+    skip_session: Option<&str>,
+) -> Result<(), String> {
+    let _lock = learner_lock(vault)?;
+    let state = vault.lore_dir();
     let transcript = disk(transcript.canonicalize())?;
     let mut file = disk(File::open(&transcript))?;
     let snapshot = stamp(&file)?;
@@ -174,6 +192,9 @@ pub(crate) fn run(vault: &Path, transcript: &Path, cwd: &Path) -> Result<(), Str
         starts.push(starts.last().copied().unwrap_or(0) + line.len());
     }
     let (agent, session) = identity(&rows)?;
+    if skip_session == Some(session) {
+        return Ok(());
+    }
     // An old Codex user frame may gain its only owner evidence from the *next* record.
     let pending_mirror = agent == Agent::Codex
         && rows.last().is_some_and(|r| {
@@ -190,11 +211,24 @@ pub(crate) fn run(vault: &Path, transcript: &Path, cwd: &Path) -> Result<(), Str
     } else {
         end
     };
+    let after = catch_up::cutoff(&seen)?;
+    let eligible = |row: &Value| -> Option<bool> {
+        after.map_or(Some(true), |after| {
+            let at = OffsetDateTime::parse(row["timestamp"].as_str()?, &Rfc3339).ok()?;
+            Some(at > after)
+        })
+    };
     let all = owner_blocks(agent, &rows);
-    let mut rest = all
-        .iter()
-        .filter(|b| starts[b.line] >= offset && starts[b.line] < finish)
-        .peekable();
+    let mut fresh = Vec::new();
+    for block in &all {
+        if starts[block.line] >= offset
+            && starts[block.line] < finish
+            && eligible(&rows[block.line]).ok_or("owner turn has no date for the learner cutoff")?
+        {
+            fresh.push(block);
+        }
+    }
+    let mut rest = fresh.into_iter().peekable();
     let mut dirs = Vec::with_capacity(rows.len());
     let mut dir = None;
     for row in &rows {
@@ -215,12 +249,17 @@ pub(crate) fn run(vault: &Path, transcript: &Path, cwd: &Path) -> Result<(), Str
         Agent::Claude => "claude-code",
         Agent::Codex => "codex",
     };
-    let repo = RepoContext::discover(cwd);
-    let mut scopes = BTreeMap::new();
     loop {
         let mut batch = Vec::new();
         let mut chars = 0;
         while let Some(&b) = rest.peek() {
+            if expected_cwd.is_none()
+                && batch
+                    .first()
+                    .is_some_and(|first: &&OwnerBlock<'_>| dirs[first.line] != dirs[b.line])
+            {
+                break;
+            }
             if !batch.is_empty()
                 && chars + b.text.len() > 48_000
                 && batch
@@ -235,6 +274,12 @@ pub(crate) fn run(vault: &Path, transcript: &Path, cwd: &Path) -> Result<(), Str
         }
         let next = rest.peek().map_or(finish, |b| starts[b.line]);
         if !batch.is_empty() {
+            let cwd = expected_cwd
+                .or_else(|| dirs[batch[0].line].map(Path::new))
+                .filter(|p| p.is_absolute())
+                .ok_or("owner turn lacks an absolute repository context")?;
+            let repo = RepoContext::discover(cwd);
+            let mut scopes = BTreeMap::new();
             let mut input = Vec::new();
             for b in &batch {
                 let location = dirs[b.line].ok_or("owner turn lacks repository context")?;
@@ -251,23 +296,31 @@ pub(crate) fn run(vault: &Path, transcript: &Path, cwd: &Path) -> Result<(), Str
                 if agent == Agent::Claude && rows[b.line]["sessionId"].as_str() != Some(session) {
                     return Err("owner turn belongs to another session".into());
                 }
+                let context = |(line, row): (usize, &Value)| {
+                    if eligible(row) != Some(true)
+                        || (expected_cwd.is_none() && dirs[line] != Some(location))
+                    {
+                        return None;
+                    }
+                    assistant_text(agent, row)
+                };
                 input.push(json!({"line":b.line,"block":b.block,"text":b.text,
-                    "assistant_before":rows[..b.line].iter().rev().take(12).find_map(|v| assistant_text(agent,v)),
-                    "assistant_after":rows[b.line+1..].iter().take(12).find_map(|v| assistant_text(agent,v))}));
+                    "assistant_before":rows[..b.line].iter().enumerate().rev().take(12).find_map(context),
+                    "assistant_after":rows[b.line+1..].iter().take(12).enumerate().find_map(|(i, row)| context((b.line + 1 + i, row)))}));
             }
-            let existing = apply::existing(&vault, cwd)?;
+            let existing = apply::existing(vault, cwd)?;
             let prompt = format!(
                 "{}\nINPUT\n{}",
                 INSTRUCTIONS,
                 json!({"owner_turns":input,"existing_notes":existing})
             );
-            seen.charge(&vault)?;
+            seen.charge(vault)?;
             let ops = provider::ask(&prompt)?;
             let verified = verify(ops, &batch, &rows, &existing)?;
             if !verified.is_empty() {
                 ensure_unchanged(&transcript, &snapshot)?;
                 let date = verified.last().map(|v| v.date.as_str()).unwrap_or_default();
-                apply::write(&vault, cwd, label, session, date, &verified, &existing)?;
+                apply::write(vault, cwd, label, session, date, &verified, &existing)?;
             }
         }
         ensure_unchanged(&transcript, &snapshot)?;
@@ -283,7 +336,7 @@ pub(crate) fn run(vault: &Path, transcript: &Path, cwd: &Path) -> Result<(), Str
                 },
             },
         );
-        seen.save(&vault)?;
+        seen.save(vault)?;
         if rest.peek().is_none() {
             break;
         }

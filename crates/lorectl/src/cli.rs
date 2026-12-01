@@ -211,7 +211,7 @@ pub struct Invocation {
     pub no_compact: bool,
     /// `--file <PATH>`. Only `ingest` takes it: the transcript to queue.
     pub file: Option<PathBuf>,
-    /// `--catch-up`. Only `ingest` takes it: drain the queue and reconcile.
+    /// `--catch-up`. Discover missed sessions for `learn` or drain the archive queue for `ingest`.
     pub catch_up: bool,
     /// Apply missing Codex config entries, only for `connect`.
     pub apply: bool,
@@ -366,7 +366,12 @@ where
             Some(command) => {
                 // Checked here, before anything opens an archive, so "you forgot
                 // the query" is not reported as an archive problem.
-                match (command.operand(), operand.is_some()) {
+                let required = if command == Command::Learn && catch_up {
+                    None
+                } else {
+                    command.operand()
+                };
+                match (required, operand.is_some()) {
                     (Some(name), false) => {
                         return Err(CliError::Usage(format!(
                             "`lorectl {}` needs a {name}",
@@ -411,9 +416,11 @@ where
                             .into(),
                     ));
                 }
-                if (file.is_some() || catch_up) && command != Command::Ingest {
+                if file.is_some() && command != Command::Ingest
+                    || catch_up && !matches!(command, Command::Ingest | Command::Learn)
+                {
                     return Err(CliError::Usage(
-                        "--file and --catch-up work only with `lorectl ingest`".into(),
+                        "--file requires ingest; --catch-up requires ingest or learn".into(),
                     ));
                 }
                 if dry_run && (command != Command::Connect || apply)
