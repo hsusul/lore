@@ -302,9 +302,14 @@ pub(super) fn write(
             "\n{} · {} · {}\n\n{}\n",
             v.date, source, scope, receipt
         ));
-        let path = old_path
-            .map(str::to_owned)
-            .unwrap_or_else(|| note.rel_path());
+        let path = old_path.map(str::to_owned).unwrap_or_else(|| {
+            let slug = note.rel_path();
+            if all.iter().any(|(path, _)| path == &slug) || paths.contains(&slug) {
+                format!("{}/{}.md", note.dir(), note.id.as_str())
+            } else {
+                slug
+            }
+        });
         if !chained {
             if !paths.insert(path.clone()) {
                 return Err(format!("multiple operations target {path}"));
