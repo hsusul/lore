@@ -24,22 +24,29 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use thiserror::Error;
 
 use crate::note::Note;
+use crate::vectors::{self, Embedding, NoteVector};
 
 pub const INDEX_FILE: &str = "index.db";
 const TEMP_FILE: &str = "index.db.tmp";
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 const SCHEMA: &str = "CREATE VIRTUAL TABLE notes USING fts5(
     path UNINDEXED, id UNINDEXED, slug UNINDEXED, scope UNINDEXED,
-    note_type UNINDEXED, status UNINDEXED, title, body, timeline, lesson, contested_scopes UNINDEXED,
+    note_type UNINDEXED, status UNINDEXED, title, body, timeline, lesson, contested_scopes UNINDEXED, vector_revision UNINDEXED,
     tokenize = 'porter unicode61'
 );
 CREATE TABLE files (
     path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL
 ) WITHOUT ROWID;
+CREATE TABLE note_vectors (
+    path TEXT PRIMARY KEY, note_id TEXT NOT NULL, note_revision BLOB NOT NULL,
+    model_revision TEXT NOT NULL, embedding BLOB NOT NULL, checksum BLOB NOT NULL
+) WITHOUT ROWID;
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;";
 
 #[derive(Debug, Error)]
 pub enum IndexError {
+    #[error("index: encoder returned a nonfinite embedding")]
+    InvalidEmbedding,
     #[error("index: {0}")]
     Sqlite(#[from] rusqlite::Error),
     #[error("index: {0}")]
@@ -101,8 +108,34 @@ impl Index {
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        Ok((version == SCHEMA_VERSION).then_some(Self { conn }))
+        let schema = conn
+            .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .and_then(|version| {
+                if version != SCHEMA_VERSION {
+                    return Ok(false);
+                }
+                conn.prepare(
+                    "SELECT notes.vector_revision, note_vectors.path, note_id, note_revision,
+                    model_revision, embedding, checksum FROM notes, note_vectors LIMIT 0",
+                )
+                .map(|_| true)
+            });
+        match schema {
+            Ok(true) => Ok(Some(Self { conn })),
+            Ok(false) => Ok(None),
+            Err(rusqlite::Error::SqliteFailure(err, msg))
+                if matches!(
+                    err.code,
+                    rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt
+                ) || (err.code == rusqlite::ErrorCode::Unknown
+                    && msg.as_deref().is_some_and(|m| {
+                        m.starts_with("no such table:") || m.starts_with("no such column:")
+                    })) =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// Replace the index in `lore_dir` with one holding exactly `notes`, and
@@ -163,11 +196,24 @@ impl Index {
         Ok(Self { conn })
     }
 
+    /// Return scoped active embeddings in path order. The model revision must identify
+    /// its weights, tokenizer and pooling. Only uncached or invalid vectors invoke `encode`.
+    pub fn note_vectors(
+        &self,
+        repo: Option<&str>,
+        model_revision: &str,
+        encode: impl FnMut(&str) -> Embedding,
+    ) -> Result<Vec<NoteVector>, IndexError> {
+        vectors::load(&self.conn, repo, model_revision, encode)
+    }
+
     /// Put one note in the index, replacing whatever it held for that path.
     pub fn upsert(&self, rel: &str, note: &Note) -> Result<(), IndexError> {
-        self.conn
-            .execute("DELETE FROM notes WHERE path = ?1", params![rel])?;
-        self.conn.execute(INSERT, row(rel, note))?;
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM notes WHERE path = ?1", params![rel])?;
+        tx.execute(INSERT, row(rel, note))?;
+        tx.execute(vectors::REMOVE_STALE, [rel])?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -211,11 +257,13 @@ impl Index {
         {
             let mut drop_note = tx.prepare("DELETE FROM notes WHERE path = ?1")?;
             let mut drop_file = tx.prepare("DELETE FROM files WHERE path = ?1")?;
+            let mut drop_vector = tx.prepare(vectors::REMOVE_STALE)?;
             let mut insert = tx.prepare(INSERT)?;
             let mut stamp = tx.prepare(STAMP)?;
             for path in removed {
                 drop_note.execute(params![path])?;
                 drop_file.execute(params![path])?;
+                drop_vector.execute([path])?;
             }
             for (s, note) in changed {
                 drop_note.execute(params![s.path])?;
@@ -223,6 +271,7 @@ impl Index {
                     insert.execute(row(&s.path, note))?;
                 }
                 stamp.execute(stamp_row(s))?;
+                drop_vector.execute([&s.path])?;
             }
             tx.execute(SET_FINGERPRINT, params![fingerprint])?;
         }
@@ -421,8 +470,8 @@ fn collect_hits(
 }
 
 const INSERT: &str = "INSERT INTO notes
-    (path, id, slug, scope, note_type, status, title, body, timeline, lesson, contested_scopes)
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)";
+    (path, id, slug, scope, note_type, status, title, body, timeline, lesson, contested_scopes, vector_revision)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)";
 const STAMP: &str = "INSERT OR REPLACE INTO files (path, size, mtime) VALUES (?1, ?2, ?3)";
 const SET_FINGERPRINT: &str = "INSERT OR REPLACE INTO meta (key, value) VALUES ('fingerprint', ?1)";
 
@@ -441,6 +490,7 @@ fn row<'a>(rel: &'a str, note: &'a Note) -> impl rusqlite::Params + 'a {
     let slug = file.strip_suffix(".md").unwrap_or(file);
     let (statement, timeline) = split_timeline(&note.body);
     let lesson = format!("{}\n{}", note.title, without_receipts(statement));
+    let revision = blake3::hash(vectors::input(&lesson).as_bytes());
     (
         rel,
         note.id.as_str(),
@@ -458,6 +508,7 @@ fn row<'a>(rel: &'a str, note: &'a Note) -> impl rusqlite::Params + 'a {
             .map(ToString::to_string)
             .collect::<Vec<_>>())
         .to_string(),
+        revision.as_bytes().to_vec(),
     )
 }
 
