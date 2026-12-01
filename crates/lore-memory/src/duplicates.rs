@@ -13,10 +13,12 @@
 //! tracker" and "List follow-up items in chat instead of filing them to a
 //! team tracker" share seven of eight.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::index::{related_words, stem};
-use crate::note::{Note, Scope, Status};
+use crate::note::{Note, RepoKey, Scope, Status};
+use crate::recall::hybrid_candidates;
+use crate::vault::{Vault, VaultError, WriteLock};
 
 /// The share of content words two titles must share to be one note twice.
 pub const NEAR_IDENTICAL: f64 = 0.7;
@@ -40,6 +42,67 @@ pub fn near_identical(a: &str, b: &str) -> bool {
     #[allow(clippy::cast_precision_loss)]
     let share = shared as f64 / all as f64;
     share >= NEAR_IDENTICAL
+}
+
+/// Suggest a corroborated note to update while the learner holds the vault write lock.
+/// Ranking alone cannot distinguish a rule from its negation or a changed literal.
+/// Require the underlying instruction to agree before attaching a second receipt.
+pub fn learner_duplicate<'a>(
+    vault: &Vault,
+    _lock: &WriteLock,
+    repo: &RepoKey,
+    notes: &'a [(String, Note)],
+    title: &str,
+    body: &str,
+    corroborates: impl Fn(&Note) -> bool,
+) -> Result<Option<&'a Note>, VaultError> {
+    let scope = Scope::Repo(repo.clone());
+    let eligible: HashMap<_, _> = notes
+        .iter()
+        .filter(|(_, note)| {
+            note.status == Status::Active && note.scope == scope && !note.contested_in(Some(repo))
+        })
+        .map(|(_, note)| (note.id.as_str(), note))
+        .collect();
+    if eligible.is_empty() {
+        return Ok(None);
+    }
+    let index = vault.refresh_locked()?;
+    let query = format!("{title}\n{body}");
+    for hit in hybrid_candidates(&index, &query, Some(repo), 20, |id| {
+        !eligible.contains_key(id)
+    })? {
+        let Some(&note) = eligible.get(hit.id.as_str()) else {
+            continue;
+        };
+        if hit.cosine.is_some_and(|score| score >= 0.90)
+            && (agrees_with_note(note, body) || corroborates(note))
+        {
+            return Ok(Some(note));
+        }
+    }
+    Ok(None)
+}
+
+/// Require the same instruction words in the same order. Dense proximity alone
+/// frequently conflates opposite policies. Retain punctuation, identifiers,
+/// numeric limits and negation when comparing prose.
+#[must_use]
+pub fn agrees_with_note(note: &Note, proposed: &str) -> bool {
+    let (body, _) = note
+        .body
+        .split_once("\n\n## Learner receipts\n")
+        .unwrap_or((&note.body, ""));
+    fn words(text: &str) -> impl Iterator<Item = &str> {
+        let text = text.trim();
+        let rule = text
+            .strip_prefix("Please ")
+            .or_else(|| text.strip_prefix("please "))
+            .unwrap_or(text);
+        rule.split_whitespace()
+            .map(|word| if word == "each" { "every" } else { word })
+    }
+    words(body).eq(words(proposed))
 }
 
 /// Two active notes with near-identical titles that can be in scope together.
