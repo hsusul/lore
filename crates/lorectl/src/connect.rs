@@ -4,7 +4,8 @@
 //! `pre-tool` existed is reported as outdated: it shows notes before an edit
 //! but enforces none.
 //!
-//! Read only. It never writes an agent's config and never runs `claude` or
+//! By default this command only reports. `--apply` adds missing Codex entries
+//! with a backup and atomic replacement. It never runs `claude` or
 //! `codex`. Locations follow each agent's documentation. Claude Code keeps MCP
 //! servers in `.claude.json` (top level, and per project) and hooks in
 //! `settings.json`. With `CLAUDE_CONFIG_DIR` set, both live in that folder;
@@ -28,6 +29,8 @@
 //! equal to the hook's current hash (see [`codex_hook_hash`]). A Lore hook
 //! without one is reported as configured but not approved, with how to approve
 //! it in Codex, never as connected.
+
+mod apply;
 
 use std::path::{Path, PathBuf};
 
@@ -66,11 +69,17 @@ const CODEX_EVENT_KEYS: [&str; 4] = [
 /// Codex's default `additionalContextLimit`, left out of a hook's hash.
 const CODEX_DEFAULT_CONTEXT_LIMIT: u64 = 2_500;
 
-/// Print the report for the running binary. Always exit 0.
-pub fn run() -> u8 {
+/// Print the report, optionally installing missing entries for Codex.
+pub fn run(invocation: &crate::cli::Invocation) -> Result<u8, crate::exit::CliError> {
     let exe = std::env::current_exe().unwrap_or_else(|_| "lorectl".into());
+    if invocation.apply || invocation.dry_run {
+        apply::run(&exe.to_string_lossy(), invocation).map_err(crate::exit::CliError::Usage)?;
+        if invocation.dry_run {
+            return Ok(crate::exit::OK);
+        }
+    }
     print!("{}", report(&exe.to_string_lossy()));
-    crate::exit::OK
+    Ok(crate::exit::OK)
 }
 
 // How to add each piece. `{exe}` and `{hook}` are JSON strings, which are also
@@ -359,6 +368,7 @@ fn read_config(path: &Path, is_toml: bool) -> Option<Value> {
 /// An enabled plugin: its name, and its MCP server and hooks files.
 struct Plugin {
     name: String,
+    manifest: PathBuf,
     mcp: PathBuf,
     hooks: PathBuf,
 }
@@ -398,12 +408,14 @@ fn plugin_mcp(root: &Value) -> Option<String> {
 /// The plugin `key` (`<name>@<marketplace>`) installed at `dir`, with its
 /// files named by the manifest in `dir/<manifest>/plugin.json`, if any.
 fn plugin(key: &str, dir: &Path, manifest: &str) -> Plugin {
-    let manifest = read_json(&dir.join(manifest).join("plugin.json"));
+    let manifest_path = dir.join(manifest).join("plugin.json");
+    let manifest = read_json(&manifest_path);
     let file = |field: &str, default: &str| {
         let named = manifest.as_ref().and_then(|m| m[field].as_str());
         dir.join(named.unwrap_or(default))
     };
     Plugin {
+        manifest: manifest_path,
         name: key.split('@').next().unwrap_or(key).to_string(),
         mcp: file("mcpServers", ".mcp.json"),
         hooks: file("hooks", "hooks/hooks.json"),
@@ -510,12 +522,14 @@ fn hook_entry(root: &Value, event: &str, sub: &str) -> Option<String> {
 /// not, with the words `sub` after it.
 fn runs_lorectl(line: &str, sub: &[&str]) -> bool {
     let boundary = |c: char| matches!(c, '/' | '\'' | '"') || c.is_whitespace();
-    line.match_indices("lorectl").any(|(at, word)| {
-        let rest = line[at + word.len()..].trim_start_matches(['\'', '"']);
-        let words: Vec<&str> = rest.split_whitespace().collect();
-        (at == 0 || line[..at].ends_with(boundary))
-            && rest.starts_with(char::is_whitespace)
-            && words.windows(sub.len()).any(|window| window == sub)
+    ["lore", "lorectl"].into_iter().any(|name| {
+        line.match_indices(name).any(|(at, word)| {
+            let rest = line[at + word.len()..].trim_start_matches(['\'', '"']);
+            let words: Vec<&str> = rest.split_whitespace().collect();
+            (at == 0 || line[..at].ends_with(boundary))
+                && rest.starts_with(char::is_whitespace)
+                && words.windows(sub.len()).any(|window| window == sub)
+        })
     })
 }
 
@@ -542,6 +556,8 @@ mod tests {
     #[test]
     fn runs_lorectl_matches_subcommands_and_boundaries() {
         assert!(runs_lorectl("lorectl mcp", &["mcp"]));
+        assert!(runs_lorectl("'/Lore Tools/lore' mcp", &["mcp"]));
+        assert!(!runs_lorectl("lore-old mcp", &["mcp"]));
         assert!(runs_lorectl("/usr/bin/lorectl mcp", &["mcp"]));
         assert!(runs_lorectl("'/path/to/lorectl' mcp", &["mcp"]));
         assert!(runs_lorectl(

@@ -123,7 +123,11 @@ Connect (lorectl connect):
     hooks.json, and the plugins each records as installed and enabled.
     CLAUDE_CONFIG_DIR and CODEX_HOME set where it looks;
     otherwise ~/.claude and ~/.codex.
-    Never writes any agent config and never runs claude or codex. Exits 0.
+    By default it only reports. --dry-run previews the resolved Codex path
+    and missing entries. With --apply it adds missing Codex entries,
+    backs up an existing config.toml, and prints the backup path.
+    For a target on a different volume from the archive, explicitly pass
+    --allow-target <resolved path>. Never writes Codex hook approvals. Approve new hooks in Codex.
 ";
 
 /// The full usage text.
