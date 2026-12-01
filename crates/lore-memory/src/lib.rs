@@ -32,6 +32,8 @@ pub mod mine;
 pub mod note;
 pub mod policy;
 pub mod recall;
+#[cfg(feature = "recall-experiment")]
+mod recall_experiment;
 pub mod repo;
 pub mod review;
 pub mod session_start;
