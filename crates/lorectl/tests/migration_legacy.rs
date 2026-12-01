@@ -1,7 +1,10 @@
 //! A copied v1 vault can still have absolute journal and policy-store pointers.
 #![allow(clippy::unwrap_used)]
+
 #[path = "../src/migration/legacy.rs"]
 mod legacy;
+#[path = "common/migration_archive.rs"]
+mod migration_archive;
 
 use lore_memory::vault::Vault;
 use rusqlite::Connection;
@@ -19,7 +22,7 @@ fn relocated_snapshot_filters_closed_work_and_counts_a_published_batch_once() {
     fs::create_dir_all(codex.join("sessions")).unwrap();
     fs::create_dir(&archive).unwrap();
     Vault::init(&root).unwrap();
-    drop(lore_core::storage::open(&archive.join("lore.db")).unwrap());
+    migration_archive::write_archive(&archive).unwrap();
     let batch = "01JC9V6Q4M8K2T7X3N5R0B1H08";
     let original = dir.path().join("missing-original").join("vault");
     let journal = Connection::open(archive.join("lesson-runs.db")).unwrap();

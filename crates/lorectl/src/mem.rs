@@ -54,9 +54,8 @@ Memory (lorectl mem <SUBCOMMAND> [--vault <DIR>]):
                       [--policy never|starting-bar|own-words, default never] [--json]
                       --pending: predict undecided proposals with own-words
                       --record-shadow: save the first pending prediction for evaluation
-    enforce-check     Each active note's `enforce` rule, and how many of the
-                      archive's tool calls from the last 30 days it would
-                      have denied, with examples; writes nothing. Names
+    enforce-check     Each active note's `enforce` rule, and matches among native
+                      tool observations from the last 30 days, with examples. Names
                       notes whose rule does not parse (exit 7)
                       [--cwd DIR: only rules in scope there]
     --vault <DIR>     Vault directory. Must be absolute

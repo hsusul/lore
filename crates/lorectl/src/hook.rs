@@ -33,9 +33,7 @@
 //!
 //! Last, when the hook JSON's `session_id` names a session the archive holds,
 //! by its archive id or its agent's own id, it prints `Lore session: <id>`
-//! with the archive id. An agent can pass that id to `propose_memory`, which
-//! then records the proposal's source as verified. A session started since
-//! the last scan is not in the archive yet, so it gets no line.
+//! with the archive id. A session started since the last scan gets no line.
 //!
 //! `prompt` runs when a person sends a prompt. It recalls the notes that share
 //! words with the prompt (see [`PROMPT_NOTE_CAP`] for which) and prints them
@@ -529,7 +527,7 @@ fn run_prompt_refresh() -> Option<()> {
     let pending = vault.lore_dir().join(PENDING_REFRESH);
     loop {
         let _ = std::fs::remove_file(&pending);
-        let _ = vault.index();
+        let _ = vault.refresh_prompt_index();
         lock.unlock().ok()?;
         if !pending.exists() || lock.try_lock().is_err() {
             return Some(());

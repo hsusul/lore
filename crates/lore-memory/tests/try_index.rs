@@ -74,3 +74,52 @@ fn prompt_index_yields_to_writers_and_refreshes_hand_edits_after_release() {
         hits[0].path
     );
 }
+
+#[test]
+fn detached_refresh_keeps_current_vectors_and_rejects_writes_to_old_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let (vault, _) = Vault::init(&dir.path().join("vault")).unwrap();
+    let (unchanged, _) = vault
+        .add("---\ntype: fact\ntitle: Retry migrations\n---\nRetry migrations once.\n")
+        .unwrap();
+    let (changed, _) = vault
+        .add("---\ntype: fact\ntitle: Rebuild views\n---\nRebuild stale views.\n")
+        .unwrap();
+    let old = vault.index().unwrap();
+    let original = old.note_vectors(None, "fixture", |_| [0.25; 64]).unwrap();
+    assert_eq!(original.len(), 2);
+
+    let file = vault.root().join(changed.rel_path());
+    let text = fs::read_to_string(&file)
+        .unwrap()
+        .replace("Rebuild stale views.", "Vacuum checkpoint metadata.");
+    fs::write(file, text).unwrap();
+    vault.refresh_prompt_index().unwrap();
+
+    let current = vault.index().unwrap();
+    let mut encoded = Vec::new();
+    let vectors = current
+        .note_vectors(None, "fixture", |lesson| {
+            encoded.push(lesson.to_string());
+            [0.5; 64]
+        })
+        .unwrap();
+    assert_eq!(encoded, ["Rebuild views\nVacuum checkpoint metadata."]);
+    let retained = vectors
+        .iter()
+        .find(|vector| vector.path == unchanged.rel_path().as_str())
+        .unwrap();
+    assert_eq!(retained.embedding, [0.25; 64]);
+    assert_eq!(
+        old.note_vectors(None, "fixture", |_| [0.; 64]).unwrap(),
+        original
+    );
+    assert!(matches!(
+        old.note_vectors(None, "obsolete writer", |_| [0.; 64]),
+        Err(IndexError::Sqlite(error)) if error.sqlite_error_code() == Some(ErrorCode::ReadOnly)
+    ));
+    assert_eq!(
+        current.note_vectors(None, "fixture", |_| [0.; 64]).unwrap(),
+        vectors
+    );
+}
