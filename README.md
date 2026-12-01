@@ -410,7 +410,7 @@ The learner filed no notes from 94 public history sessions. Both readers abstain
 | Correct answers under independent hosted adjudication | 1/2 |
 | Correct abstentions on unanswerable questions | 1/1 |
 
-Before running the benchmark, we selected the shortest history by conversation character count in each group, breaking ties by question ID. The answerable item `4f54b7c9` had 45 sessions. The abstention item `eeda8a6d_abs` had 49. Each had its own vault. Lore 0.2.6 ran `lore learn` on each session, then `lore mem recall --json --limit 3` on the question. A hosted Codex worker answered successive learner prompts for each item. Separate readers received only the question, its date and recalled notes. Each reader returned an answer before a separate judge saw the reference. The exact model revisions were unavailable. [Run settings and binary hashes](bench/longmemeval/results/2026-12-01-pilot/run.json)
+Before running the benchmark, we selected the shortest history by conversation character count in each group, breaking ties by question ID. The answerable item `4f54b7c9` had 45 sessions and ran for 638 seconds. The abstention item `eeda8a6d_abs` had 49 sessions and ran for 586 seconds. Each had its own vault. Lore 0.2.6 ran `lore learn` on each session, then `lore mem recall --json --limit 3` on the question. A hosted Codex worker answered successive learner prompts for each item. Separate readers received only the question, its date and recalled notes. Each reader returned an answer before a separate judge saw the reference. The exact model revisions were unavailable. [Run settings and binary hashes](bench/longmemeval/results/2026-12-01-pilot/run.json)
 
 This pilot measures two deliberately short histories. Full 500-question results and scores from the authors’ official QA judge remain unmeasured. To reproduce the selection and table with Python 3, download the pinned public file and run the following from the repository root. [LongMemEval-S dataset](https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/tree/98d7416c24c778c2fee6e6f3006e7a073259d48f)
 
@@ -419,6 +419,16 @@ python3 -B bench/longmemeval/select-pilot.py longmemeval_s_cleaned.json pilot.js
 results=bench/longmemeval/results/2026-12-01-pilot
 scripts/bench-longmemeval score pilot.json "$results" --judgments "$results/judgments.jsonl"
 ```
+
+Using the hybrid recall build at `544e1da` and the benchmark adapter at `0fbd41a`, we restored the empty vaults established by the 94 original learner decisions and queried both questions through each recall route. The lexical command and the automatic prompt hook each returned zero notes on both questions. Any-gold and all-gold retrieval at rank 1–3 were both **0/1 for each route**. The QA scores above use the original answers and judgments. This recall check made zero learner, reader or judge calls.
+
+To reproduce the paired recall check, use the selected `pilot.json`, a binary built from `544e1da`, and a new scratch directory.
+
+```sh
+python3 -B bench/longmemeval/replay-pilot-recall.py pilot.json /path/to/lorectl pilot-recall
+```
+
+The full release contains 23,867 session occurrences. A complete run would score retrieval on 470 answerable questions, QA on all 500 questions and abstention on 30 questions. The adapter accepts `--recall-route prompt-hook` to give its reader the context sent to the agent.
 
 For a comparison run, build Lore at `54eaaac`. Replaying the captured responses on that revision reproduced all 94 learner prompts, both reader inputs and both predictions. Pass `pilot.json` to `scripts/bench-longmemeval run` with a fresh output directory, that binary and your choice of learner and reader. [Adapter invocation](bench/longmemeval/README.md)
 
