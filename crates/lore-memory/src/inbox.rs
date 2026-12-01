@@ -392,9 +392,11 @@ pub fn append_timeline(body: &str, line: &str) -> String {
 /// Redact, validate, and append `proposal` to its session's inbox file.
 /// Returns the proposal as written.
 pub fn propose(vault: &Vault, proposal: Proposal) -> Result<Proposal, InboxError> {
+    let proposal = proposal.redacted()?;
+    proposal.validate()?;
     let dir = vault.root().join(INBOX_DIR);
     fs::create_dir_all(&dir).map_err(io_error("create _inbox"))?;
-    append_in(&dir, proposal)
+    append_valid(&dir, proposal)
 }
 
 /// File a proposal in an existing private batch. Only the runner creates this
@@ -402,6 +404,10 @@ pub fn propose(vault: &Vault, proposal: Proposal) -> Result<Proposal, InboxError
 pub fn append_in(dir: &std::path::Path, proposal: Proposal) -> Result<Proposal, InboxError> {
     let proposal = proposal.redacted()?;
     proposal.validate()?;
+    append_valid(dir, proposal)
+}
+
+fn append_valid(dir: &std::path::Path, proposal: Proposal) -> Result<Proposal, InboxError> {
     let name = proposal.file_name();
     let mut file = OpenOptions::new()
         .create(true)
