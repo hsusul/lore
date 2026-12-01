@@ -1697,6 +1697,7 @@ dependencies = [
  "dirs",
  "gix",
  "lore-ipc",
+ "lore-transcripts",
  "memchr",
  "notify",
  "proptest",
@@ -1715,19 +1716,6 @@ version = "0.2.6"
 dependencies = [
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "lore-lessons"
-version = "0.2.6"
-dependencies = [
- "lore-core",
- "lore-ipc",
- "lore-memory",
- "rusqlite",
- "rustix",
- "serde_json",
- "tempfile",
 ]
 
 [[package]]
@@ -1754,7 +1742,6 @@ name = "lore-replay"
 version = "0.2.6"
 dependencies = [
  "lexopt",
- "lore-core",
  "lore-transcripts",
  "regex",
  "rustix",
@@ -1779,7 +1766,9 @@ dependencies = [
 name = "lore-transcripts"
 version = "0.2.6"
 dependencies = [
+ "gix",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

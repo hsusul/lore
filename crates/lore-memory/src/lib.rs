@@ -42,11 +42,13 @@ pub mod recall;
 #[cfg(feature = "recall-experiment")]
 mod recall_experiment;
 mod redact;
+pub use redact::redact;
 pub mod repo;
 pub mod review;
 pub mod session_start;
 pub mod shadow;
 pub mod shown;
 pub mod skill_use;
+pub mod usage;
 pub mod vault;
 pub mod vectors;

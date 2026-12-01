@@ -159,9 +159,8 @@ Hooks (lorectl hook <EVENT> [--archive <DIR>]):
     session-end       Starts a detached learner for the hook JSON's absolute
                       `transcript_path`. It reads the transcript in place
                       and can add, update, or retire repository notes.
-                      When an archive exists, the hook also queues the path
-                      and starts `lorectl ingest --catch-up` detached.
-                      session-start also wakes the learner and archive to catch up on missed sessions.
+                      Session start also wakes the learner to catch up on
+                      missed native sessions.
     Notes are for `cwd` in the hook JSON on stdin, else the current
     directory. LORE_VAULT_DIR names the vault; otherwise ~/Lore.
     Agents run these hooks. Scans and learning run in the background.
@@ -238,6 +237,5 @@ fn the_readme_first_run_uses_only_commands_the_cli_lists() {
     assert!(at("releases/download") < at("lorectl init\n"));
     assert!(at("cargo build --release -p lorectl") < at("lorectl init --review"));
     assert!(at("lorectl init\n") < at("/plugin install lore@lore"));
-    assert!(at("/plugin install lore@lore") < at("/lore:lore-lessons"));
-    assert!(at("/lore:lore-lessons") < at("lorectl init --review"));
+    assert!(at("/plugin install lore@lore") < at("lorectl init --review"));
 }

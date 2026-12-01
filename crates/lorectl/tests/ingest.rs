@@ -8,7 +8,7 @@ mod common;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use common::listing;
 
@@ -29,9 +29,8 @@ fn run(archive: &Path, homes: &Path, args: &[&str]) -> Output {
     lorectl(archive, homes).args(args).output().expect("spawn")
 }
 
-/// Run a hook with `payload` on stdin; returns how long it took.
-fn hook(archive: &Path, homes: &Path, event: &str, payload: &serde_json::Value) -> Duration {
-    let started = Instant::now();
+/// Run a hook with the host payload on stdin.
+fn hook(archive: &Path, homes: &Path, event: &str, payload: &serde_json::Value) {
     let mut child = lorectl(archive, homes)
         .args(["hook", event])
         .stdin(Stdio::piped())
@@ -46,7 +45,6 @@ fn hook(archive: &Path, homes: &Path, event: &str, payload: &serde_json::Value) 
         .write_all(payload.to_string().as_bytes())
         .unwrap();
     assert!(child.wait().unwrap().success());
-    started.elapsed()
 }
 
 /// A fresh archive (built by an empty scan) and empty agent homes.
@@ -101,17 +99,6 @@ fn search(archive: &Path, homes: &Path, token: &str) -> usize {
     String::from_utf8_lossy(&out.stdout).lines().count()
 }
 
-fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
-    let until = Instant::now() + limit;
-    while Instant::now() < until {
-        if done() {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    done()
-}
-
 fn queued(archive: &Path) -> usize {
     std::fs::read_dir(archive.join("ingest-queue"))
         .map(|dir| {
@@ -137,7 +124,7 @@ fn counts(archive: &Path) -> (i64, i64) {
 }
 
 #[test]
-fn an_ended_session_is_searchable_soon_after_its_hook_returns() {
+fn normal_session_hooks_leave_the_existing_archive_alone() {
     let (_tmp, archive, homes) = setup();
     let path = write_claude(
         &homes,
@@ -145,46 +132,37 @@ fn an_ended_session_is_searchable_soon_after_its_hook_returns() {
         "quokkafern",
         4,
     );
-    let took = hook(
-        &archive,
-        &homes,
-        "session-end",
-        &serde_json::json!({"hook_event_name": "SessionEnd", "transcript_path": path}),
-    );
-    assert!(took < Duration::from_secs(2), "hook took {took:?}");
-    assert!(
-        wait_until(Duration::from_secs(10), || search(
-            &archive,
-            &homes,
-            "quokkafern"
-        ) == 1),
-        "not ingested"
-    );
-    assert!(wait_until(Duration::from_secs(10), || queued(&archive) == 0));
+    let before = std::fs::read(common::db_path(&archive)).unwrap();
+    let payload = serde_json::json!({"transcript_path":path,"cwd":homes});
+    for event in ["session-end", "session-start"] {
+        hook(&archive, &homes, event, &payload);
+    }
+    assert_eq!(std::fs::read(common::db_path(&archive)).unwrap(), before);
+    assert!(!archive.join("ingest-queue").exists());
+    assert!(!archive.join("ingest-status.json").exists());
 }
 
 #[test]
-fn hooks_reconcile_same_size_rewrites_with_the_original_mtime() {
+fn explicit_archive_catch_up_reconciles_same_size_rewrites_with_the_original_mtime() {
     let (_tmp, archive, homes) = setup();
     let session = "aaaaaaaa-0000-4000-8000-000000000012";
     let original = "rotationfirst";
     let path = write_claude(&homes, session, original, 1);
     let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
     let size = std::fs::metadata(&path).unwrap().len();
-    let payload = serde_json::json!({"transcript_path": path, "cwd": homes});
     let expect = |token| {
-        assert!(wait_until(Duration::from_secs(10), || search(
-            &archive, &homes, token
-        ) == 1));
+        assert!(run(&archive, &homes, &["ingest", "--catch-up"])
+            .status
+            .success());
+        assert_eq!(search(&archive, &homes, token), 1);
         assert_eq!(counts(&archive), (1, 1));
     };
-    hook(&archive, &homes, "session-end", &payload);
     expect(original);
 
     let staging = path.with_extension("tmp");
-    for (target, event, old, new) in [
-        (&staging, "session-start", original, "rotationother"),
-        (&path, "session-end", "rotationother", "rotationthird"),
+    for (target, old, new) in [
+        (&staging, original, "rotationother"),
+        (&path, "rotationother", "rotationthird"),
     ] {
         std::fs::write(target, claude_lines(session, new, 1)).unwrap();
         std::fs::File::open(target)
@@ -196,7 +174,6 @@ fn hooks_reconcile_same_size_rewrites_with_the_original_mtime() {
         }
         let meta = std::fs::metadata(&path).unwrap();
         assert_eq!((meta.len(), meta.modified().unwrap()), (size, modified));
-        hook(&archive, &homes, event, &payload);
         expect(new);
         assert_eq!(search(&archive, &homes, old), 0);
     }

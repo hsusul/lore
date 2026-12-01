@@ -1,7 +1,7 @@
 # Lore command-line workspace.
 [workspace]
 resolver = "2"
-members = ["crates/lore-transcripts", "crates/lore-core", "crates/lore-ipc", "crates/lore-memory", "crates/lore-replay", "crates/lore-skills", "crates/lore-lessons", "crates/lorectl"]
+members = ["crates/lore-transcripts", "crates/lore-core", "crates/lore-ipc", "crates/lore-memory", "crates/lore-replay", "crates/lore-skills", "crates/lorectl"]
 
 [workspace.package]
 version = "0.2.6"

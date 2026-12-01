@@ -2,7 +2,7 @@
 //!
 //! A replay must see the repository as it was when the prompt was given, and
 //! must never write to the person's real one. So it fetches the commit HEAD
-//! pointed at then (from the reflog, via [`lore_core::git::head_at`]) into a
+//! pointed at then (from the reflog, via [`lore_transcripts::git::head_at`]) into a
 //! new repository and checks it out. It fetches that commit alone, not a
 //! clone: a clone brings every branch, tag, and object, so the agent could
 //! read the later fix it is being graded against. Nor is it `--shared`: that
@@ -61,7 +61,7 @@ pub fn source(case: &Case) -> Source {
     let Some(toplevel) = toplevel(cwd) else {
         return unavailable(Fidelity::NotARepo, None);
     };
-    match lore_core::git::head_at(cwd, case.prompt_ms) {
+    match lore_transcripts::git::head_at(cwd, case.prompt_ms) {
         Some(head) => Source::Commit {
             toplevel,
             commit: head.commit_sha,

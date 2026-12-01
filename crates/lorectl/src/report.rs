@@ -14,7 +14,8 @@ use crate::exit::{self, CliError};
 
 pub const USAGE: &str = "\
 Report (lorectl report [--since WINDOW] [--cwd DIR | --all-repos] [--vault DIR] [--json]):
-    Count notes added, updated, retired, and undone in the learner log, by month.
+    Count additions, updates, retirements, and confirmed undo reversions by month.
+    Conflicts and older undo entries with unknown outcomes are shown separately.
     --since accepts a UTC date or a duration such as 7d (default), 12h or 90m.
     The learner stores the calendar date from each native timestamp. The report
     uses these recorded dates and includes the whole starting day.
@@ -71,16 +72,22 @@ struct Counts {
     updated: usize,
     retired: usize,
     undone: usize,
+    undo_conflicts: usize,
+    undo_outcome_unknown: usize,
     repeated_receipts: usize,
 }
 
 impl Counts {
-    fn record(&mut self, op: &str, repeated: bool) {
+    fn record(&mut self, op: &str, outcome: Option<&str>, repeated: bool) {
         match op {
             "add" => self.added += 1,
             "update" => self.updated += 1,
             "retire" => self.retired += 1,
-            "undo" => self.undone += 1,
+            "undo" => match outcome {
+                Some("reverted") => self.undone += 1,
+                Some("conflict") => self.undo_conflicts += 1,
+                _ => self.undo_outcome_unknown += 1,
+            },
             _ => unreachable!("read_events validates operation names"),
         }
         self.repeated_receipts += usize::from(repeated);
@@ -129,7 +136,9 @@ impl Summary {
         if day.is_some_and(|d| d > end) {
             return;
         }
-        if matches!(op, "add" | "retire" | "undo") {
+        let outcome = event["outcome"].as_str();
+        // A conflict preserves the note. A legacy undo leaves its continuity unknown.
+        if matches!(op, "add" | "retire") || (op == "undo" && outcome != Some("conflict")) {
             if let Some(note) = &note {
                 self.receipts.remove(note);
             }
@@ -140,11 +149,11 @@ impl Summary {
         };
         let repeated = self.repeated(op, note, day, event);
         if day >= start {
-            self.totals.record(op, repeated);
+            self.totals.record(op, outcome, repeated);
             self.months
                 .entry(day.to_string()[..7].to_owned())
                 .or_default()
-                .record(op, repeated);
+                .record(op, outcome, repeated);
         }
     }
 
@@ -231,7 +240,7 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
                 "repository": repo, "totals": summary.totals, "by_month": summary.months,
                 "undated_events": summary.undated, "repeat_mistake_rate": Value::Null,
                 "repeat_mistake_opportunities": Value::Null,
-                "repeated_receipt_basis": "One observation per subsequent session with the same verified words on a later recorded date for the same repository and note. Retire and undo reset matching.",
+                "repeated_receipt_basis": "One observation per subsequent session with the same verified words on a later recorded date for the same repository and note. Retirement, a confirmed reversal, or an undo with an unknown outcome starts a new comparison period. A conflict preserves the existing period.",
                 "repeat_rate_basis": "The journal does not record scheduled opportunities or judged outcomes.",
             })
         );
@@ -240,7 +249,7 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
             "Lore report, {start} through {end} by recorded date ({})",
             repo.as_deref().unwrap_or("all repositories")
         );
-        println!("Period   Added  Updated  Retired  Undone  Repeated receipts");
+        println!("Period   Added  Updated  Retired  Undone  Undo conflicts  Unknown undo outcomes  Repeated receipts");
         for (period, counts) in summary
             .months
             .iter()
@@ -248,11 +257,13 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
             .chain(std::iter::once(("Total", &summary.totals)))
         {
             println!(
-                "{period:<7}  {:>5}  {:>7}  {:>7}  {:>6}  {:>17}",
+                "{period:<7}  {:>5}  {:>7}  {:>7}  {:>6}  {:>14}  {:>21}  {:>17}",
                 counts.added,
                 counts.updated,
                 counts.retired,
                 counts.undone,
+                counts.undo_conflicts,
+                counts.undo_outcome_unknown,
                 counts.repeated_receipts
             );
         }
