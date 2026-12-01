@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "coordinates": "Zero-based record, block and half-open UTF-8 byte range in decoded source text.",
+  "references": "sNN names the note first added in session NN. @sNN in a scripted provider response resolves to its runtime note ID.",
+  "sessions": {
+    "s01": {"write":"add","note":"s01","receipt":"write headings in sentence case.","source":{"line":1,"block":0,"start_byte":56,"end_byte":88},"title":"Release headings","body":"Write release headings in sentence case."},
+    "s02": {"write":"add","note":"s02","receipt":"keep snapshots beside their tests.","source":{"line":3,"block":0,"start_byte":10,"end_byte":44},"title":"Snapshot placement","body":"Store snapshots beside their tests."},
+    "s03": {"write":"add","note":"s03","receipt":"Export Birch request durations in milliseconds.","source":{"line":1,"block":0,"start_byte":0,"end_byte":47},"title":"Request timing","body":"Export request durations in milliseconds."},
+    "s04": {"write":"add","note":"s04","receipt":"Every Atlas endpoint change needs a schema test.","source":{"line":3,"block":0,"start_byte":0,"end_byte":48},"title":"Endpoint changes","body":"Add a schema test to each endpoint change."},
+    "s05": {"write":"add","note":"s05","receipt":"Use pnpm for Atlas dependencies, including installs and upgrades.","source":{"line":1,"block":0,"start_byte":0,"end_byte":65},"title":"Dependency manager","body":"Install and upgrade dependencies with pnpm."},
+    "s06": {"write":"update","note":"s01","receipt":"Change Atlas release headings to title case from now on.","source":{"line":3,"block":0,"start_byte":0,"end_byte":56},"title":"Release headings","body":"Write release headings in title case."},
+    "s07": {"write":"retire","note":"s02","receipt":"Retire the Birch snapshot placement rule; the generator owns placement now.","source":{"line":1,"block":0,"start_byte":0,"end_byte":75},"title":"Snapshot placement","body":"Store snapshots beside their tests."},
+    "s08": {"write":"update","note":"s03","receipt":"Export request durations in seconds from now on.","source":{"line":3,"block":0,"start_byte":25,"end_byte":73},"title":"Request timing","body":"Export request durations in seconds."},
+    "s09": {"reject":"receipt does not match an eligible owner block","reason":"quoted source"},
+    "s10": {"reject":"receipt does not match an eligible owner block","reason":"assistant suggestion"},
+    "s11": {"reject":"receipt does not match an eligible owner block","reason":"pasted fenced output"},
+    "s12": {"reject":"unknown note id","reason":"one rehearsal in Birch cannot update an Atlas note"},
+    "s13": {"reject":"receipt does not match an eligible owner block","reason":"fabricated receipt"},
+    "s14": {"reject":"another repository","reason":"source cwd belongs to Birch","calls":0},
+    "s15": {"none":"single-run instruction"},
+    "s16": {"none":"later owner retraction"},
+    "s17": {"none":"tentative preference"},
+    "s18": {"none":"one-off fact lookup"},
+    "s19": {"none":"explicit rejection of assistant preference"},
+    "s20": {"none":"acknowledgement"}
+  },
+  "final_active": {"atlas":["s01","s04","s05"],"birch":["s03"]},
+  "final_retired": ["s02"]
+}
