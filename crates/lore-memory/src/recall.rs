@@ -126,7 +126,18 @@ fn recall_by(
     let hits = match search {
         Search::Every(query) => index.search_active(query, repo_scope.as_deref(), candidates)?,
         Search::Related(text) => {
-            index.search_active_related(text, repo_scope.as_deref(), candidates)?
+            let lexical = index.search_active_related(text, repo_scope.as_deref(), candidates)?;
+            #[cfg(feature = "recall-experiment")]
+            let lexical = crate::recall_experiment::rank(
+                &index,
+                &vault.lore_dir(),
+                text,
+                repo_scope.as_deref(),
+                candidates,
+                &lexical,
+            )
+            .unwrap_or(lexical);
+            lexical
         }
         Search::Unranked => index.list_active(repo_scope.as_deref(), usize::MAX)?,
     };
