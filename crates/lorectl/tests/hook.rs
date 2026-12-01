@@ -127,7 +127,7 @@ fn repo() -> tempfile::TempDir {
     dir
 }
 
-fn seed_codex_session_in(repo: &Path, homes: &Path) {
+fn seed_codex_session_in(repo: &Path, homes: &Path) -> PathBuf {
     let fixture = std::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../lore-core/fixtures/codex/patch_apply.jsonl"),
     )
@@ -135,22 +135,21 @@ fn seed_codex_session_in(repo: &Path, homes: &Path) {
     let retargeted = fixture.replace("\"/proj\"", &format!("{:?}", repo.display().to_string()));
     let sessions = homes.join("codex/sessions/2026/08/11");
     std::fs::create_dir_all(&sessions).unwrap();
-    std::fs::write(sessions.join("rollout-000000000001.jsonl"), retargeted).unwrap();
+    let path = sessions.join("rollout-000000000001.jsonl");
+    std::fs::write(&path, retargeted).unwrap();
+    path
 }
 
 #[test]
 fn a_hook_never_fails_the_session() {
-    // Every failure a hook can plausibly meet, all of which must exit 0. A
-    // non-zero exit here can stop an agent from starting, which is a far worse
-    // outcome than a missing notice.
+    // A missing setup or an unfamiliar event must leave the host running.
     let plain = tempfile::tempdir().unwrap();
     let homes = common::empty_homes();
     let missing = plain.path().join("no-archive");
 
     for args in [
-        vec!["hook", "session-start"],     // no archive
         vec!["hook", "some-future-event"], // event this build never heard of
-        vec!["hook", "session-start"],     // not a git repository
+        vec!["hook", "session-start"],     // no vault, archive, or Git repository
     ] {
         let out = lorectl_in(plain.path(), &missing, homes.path(), &args);
         assert_eq!(code(&out), 0, "{args:?} failed the session: {out:?}");
@@ -174,15 +173,6 @@ fn a_clean_repository_produces_no_output_at_all() {
     let repo = repo();
     let homes = common::empty_homes();
     let archive = tempfile::tempdir().unwrap();
-    assert_eq!(
-        code(&lorectl_in(
-            repo.path(),
-            archive.path(),
-            homes.path(),
-            &["scan"]
-        )),
-        0
-    );
 
     let out = lorectl_in(
         repo.path(),
@@ -199,85 +189,6 @@ fn a_clean_repository_produces_no_output_at_all() {
 }
 
 #[test]
-fn at_risk_work_is_announced_once_and_names_the_next_step() {
-    let repo = repo();
-    let homes = common::empty_homes();
-    let archive = tempfile::tempdir().unwrap();
-    seed_codex_session_in(repo.path(), homes.path());
-    assert_eq!(
-        code(&lorectl_in(
-            repo.path(),
-            archive.path(),
-            homes.path(),
-            &["scan"]
-        )),
-        0
-    );
-
-    // Agent-created content reaches the index and is never committed.
-    std::fs::create_dir_all(repo.path().join("src")).unwrap();
-    std::fs::write(repo.path().join("src/new.ts"), "export const x = 1\n").unwrap();
-    git(repo.path(), &["add", "src/new.ts"]);
-
-    let out = lorectl_in(
-        repo.path(),
-        archive.path(),
-        homes.path(),
-        &["hook", "session-start"],
-    );
-    assert_eq!(code(&out), 0);
-    let text = stdout(&out);
-    // No vault, so the output is exactly what it was before memory notes.
-    assert_eq!(
-        text,
-        "lore: 1 file(s) written by agents are staged and not committed \
-         (a reset would discard them) \u{2014} see `lorectl status`\n"
-    );
-    assert!(text.contains("lore:"), "{text}");
-    // The claim is only made for staged content, where a reset really would
-    // discard it.
-    assert!(text.contains("staged and not committed"), "{text}");
-    assert!(
-        text.contains("lorectl status"),
-        "must name the next step: {text}"
-    );
-    assert_eq!(text.lines().count(), 1, "a hook gets one line: {text}");
-}
-
-#[test]
-fn committing_the_work_silences_the_hook() {
-    let repo = repo();
-    let homes = common::empty_homes();
-    let archive = tempfile::tempdir().unwrap();
-    seed_codex_session_in(repo.path(), homes.path());
-    assert_eq!(
-        code(&lorectl_in(
-            repo.path(),
-            archive.path(),
-            homes.path(),
-            &["scan"]
-        )),
-        0
-    );
-    std::fs::create_dir_all(repo.path().join("src")).unwrap();
-    std::fs::write(repo.path().join("src/new.ts"), "export const x = 1\n").unwrap();
-    git(repo.path(), &["add", "src/new.ts"]);
-    git(repo.path(), &["commit", "-m", "land it"]);
-
-    let out = lorectl_in(
-        repo.path(),
-        archive.path(),
-        homes.path(),
-        &["hook", "session-start"],
-    );
-    assert!(
-        stdout(&out).is_empty(),
-        "the hook kept warning after the work landed: {}",
-        stdout(&out)
-    );
-}
-
-#[test]
 fn a_hook_returns_promptly() {
     // It runs at session start, so its cost is paid by a human waiting. This is
     // a smoke bound, not a benchmark: it catches "accidentally scans the world",
@@ -285,15 +196,6 @@ fn a_hook_returns_promptly() {
     let repo = repo();
     let homes = common::empty_homes();
     let archive = tempfile::tempdir().unwrap();
-    assert_eq!(
-        code(&lorectl_in(
-            repo.path(),
-            archive.path(),
-            homes.path(),
-            &["scan"]
-        )),
-        0
-    );
 
     let start = Instant::now();
     let out = lorectl_in(
@@ -319,8 +221,6 @@ fn a_hook_does_not_scan() {
     let homes = common::empty_homes();
     let archive = tempfile::tempdir().unwrap();
     seed_codex_session_in(repo.path(), homes.path());
-
-    // No scan has ever run, so the archive does not exist yet.
     let out = lorectl_in(
         repo.path(),
         archive.path(),
@@ -330,7 +230,7 @@ fn a_hook_does_not_scan() {
     assert_eq!(code(&out), 0);
     assert!(
         !archive.path().join("lore.db").exists(),
-        "the hook created an archive; it must only ever read"
+        "the hook created an archive"
     );
 }
 
@@ -708,115 +608,61 @@ fn session_start_uses_general_header_outside_a_git_repository() {
 }
 
 #[test]
-fn at_risk_work_is_found_in_the_repo_named_on_stdin() {
-    // An agent may start the hook from anywhere. The notes already follow the
-    // `cwd` in the hook JSON, and the at-risk check must look at the same repo.
-    let repo = repo();
-    let homes = common::empty_homes();
-    let archive = tempfile::tempdir().unwrap();
-    seed_codex_session_in(repo.path(), homes.path());
-    assert_eq!(
-        code(&lorectl_in(
-            repo.path(),
-            archive.path(),
-            homes.path(),
-            &["scan"]
-        )),
-        0
-    );
-    std::fs::create_dir_all(repo.path().join("src")).unwrap();
-    std::fs::write(repo.path().join("src/new.ts"), "export const x = 1\n").unwrap();
-    git(repo.path(), &["add", "src/new.ts"]);
-
-    let elsewhere = tempfile::tempdir().unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_lorectl"))
-        .args(["hook", "session-start", "--archive"])
-        .arg(archive.path())
-        .current_dir(elsewhere.path())
-        .env("HOME", homes.path())
-        .env("LORE_VAULT_DIR", homes.path().join("no-vault"))
-        .env("CLAUDE_CONFIG_DIR", homes.path().join("claude"))
-        .env("CODEX_HOME", homes.path().join("codex"))
-        .env_remove("LORE_ARCHIVE_DIR")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("spawn lorectl");
-    let mut pipe = child.stdin.take().unwrap();
-    pipe.write_all(cwd_json(repo.path()).as_bytes()).unwrap();
-    drop(pipe);
-    let out = child.wait_with_output().unwrap();
-
-    assert_eq!(code(&out), 0);
-    assert_eq!(
-        stdout(&out),
-        "lore: 1 file(s) written by agents are staged and not committed \
-         (a reset would discard them) \u{2014} see `lorectl status`\n"
-    );
-}
-
-/// Scan the Codex fixture session, which ran in `repo`, into `home/archive`,
-/// the archive [`session_start`] reads. Returns its archive id.
-fn archive_session_in(repo: &Path, home: &Path) -> String {
-    seed_codex_session_in(repo, home);
-    let archive = home.join("archive");
-    assert_eq!(code(&lorectl_in(repo, &archive, home, &["scan"])), 0);
-    let conn = lore_core::storage::open_read_only(&archive.join("lore.db")).unwrap();
-    conn.query_row("SELECT id FROM agent_session", [], |r| r.get(0))
-        .unwrap()
-}
-
-/// The fixture's native Codex session id, as an agent's hook JSON carries it.
-const CODEX_SESSION: &str = "019e0000-0000-7000-8000-000000000003";
-
-#[test]
-fn session_start_names_the_archived_session_from_stdin() {
+fn session_start_ignores_the_archive_even_with_matching_session_and_staged_work() {
     let (home, vault, repo) = memory_home();
-    add_notes(home.path(), &vault, &repo, &[GLOBAL]);
-    let archive_id = archive_session_in(&repo, home.path());
-    assert!(archive_id.starts_with("s_"), "{archive_id}");
+    add_notes(home.path(), &vault, &repo, &[PIN, GLOBAL]);
+    let transcript = seed_codex_session_in(&repo, home.path());
+    let archive = home.path().join("archive");
+    std::fs::create_dir(&archive).unwrap();
+    let db = archive.join("lore.db");
+    let conn = lore_core::storage::open(&db).unwrap();
+    let blobs = lore_core::storage::blob::BlobStore::open(archive.join("blobs")).unwrap();
+    let agent = lore_core::adapters::codex::CodexAdapter::new();
+    let outcome = lore_core::ingest::ingest_file(&conn, &agent, &transcript, &blobs).unwrap();
+    let lore_core::ingest::IngestOutcome::Ingested { session_id, .. } = outcome else {
+        panic!("fresh archive skipped the fixture");
+    };
+    lore_core::enrich::enrich_session(&conn, &session_id).unwrap();
+    drop(conn);
+    std::fs::write(repo.join("src/new.ts"), "export const x = 1\n").unwrap();
+    git(&repo, &["add", "src/new.ts"]);
 
-    for given in [CODEX_SESSION, archive_id.as_str()] {
-        let stdin = serde_json::json!({ "session_id": given, "cwd": repo }).to_string();
-        let out = session_start(&repo, home.path(), &vault, &stdin);
-        assert_eq!(code(&out), 0);
+    let original = std::fs::read(&db).unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let session_id = "019e0000-0000-7000-8000-000000000003";
+    for host in ["claude", "codex"] {
+        let mut event = serde_json::json!({
+            "hook_event_name": "SessionStart",
+            "session_id": session_id,
+            "cwd": repo,
+            "source": "startup",
+        });
+        if host == "claude" {
+            event["transcript_path"] =
+                serde_json::json!(home.path().join("claude/projects/fixture/session.jsonl"));
+            event["permission_mode"] = serde_json::json!("default");
+        }
+        let out = hook_with_host(
+            "session-start",
+            elsewhere.path(),
+            home.path(),
+            &vault,
+            &event.to_string(),
+            Some(host),
+        );
+        assert_eq!(code(&out), 0, "{out:?}");
         assert_eq!(
             stdout(&out),
-            format!(
-                "Lore memory for all repos:\n\
-                 - [unanchored] Migrations are global (01JD0000000000000000000003)\n\
-                 Lore session: {archive_id}\n"
-            ),
-            "{given}"
+            "Lore memory for this repo:\n\
+             - [unanchored] Pin the toolchain (01JD0000000000000000000002)\n\
+             Lore memory for all repos:\n\
+             - [unanchored] Migrations are global (01JD0000000000000000000003)\n",
+            "{host}"
         );
+        assert_eq!(std::fs::read(&db).unwrap(), original);
+        assert!(!archive.join("lore.db-wal").exists());
+        assert!(!archive.join("lore.db-shm").exists());
     }
-}
-
-#[test]
-fn session_start_names_the_session_even_with_no_vault() {
-    let (home, _vault, repo) = memory_home();
-    let archive_id = archive_session_in(&repo, home.path());
-    let stdin = serde_json::json!({ "session_id": CODEX_SESSION, "cwd": repo }).to_string();
-
-    let out = session_start(&repo, home.path(), &home.path().join("no-vault"), &stdin);
-    assert_eq!(code(&out), 0);
-    assert_eq!(stdout(&out), format!("Lore session: {archive_id}\n"));
-}
-
-#[test]
-fn session_start_says_nothing_of_a_session_the_archive_lacks() {
-    let (home, vault, repo) = memory_home();
-    add_notes(home.path(), &vault, &repo, &[GLOBAL]);
-    archive_session_in(&repo, home.path());
-    let stdin = serde_json::json!({ "session_id": "not-archived", "cwd": repo }).to_string();
-
-    let out = session_start(&repo, home.path(), &vault, &stdin);
-    assert_eq!(code(&out), 0);
-    assert_eq!(
-        stdout(&out),
-        "Lore memory for all repos:\n\
-         - [unanchored] Migrations are global (01JD0000000000000000000003)\n"
-    );
 }
 
 /// Claude Code's PreToolUse hook JSON for an edit of `file_path`.
