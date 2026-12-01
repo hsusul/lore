@@ -57,6 +57,15 @@ fn assert_topic_page(topic: &str, first_line: &str, names: &[&str]) {
 }
 
 #[test]
+fn help_log_describes_filing_order_and_storage() {
+    assert_topic_page(
+        "log",
+        "Learn log (lorectl log [--vault <DIR>] [--json]):",
+        &["filing order", ".lore/log.jsonl", "LORE_VAULT_DIR"],
+    );
+}
+
+#[test]
 fn help_skills_prints_the_skills_page() {
     assert_topic_page(
         "skills",
