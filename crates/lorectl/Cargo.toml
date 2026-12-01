@@ -21,8 +21,6 @@ recall-experiment = ["lore-memory/recall-experiment"]
 
 [dependencies]
 lore-lessons = { path = "../lore-lessons" }
-# The archive itself. `lorectl` adds a second surface over the same core the
-# desktop shell uses; it must never grow its own copy of archive logic.
 lore-core = { path = "../lore-core" }
 # `skills ls` and `skills doctor`. Read-only on every skill folder, and covered
 # by the same egress audit as this crate.
@@ -40,8 +38,6 @@ thiserror = "1"
 # caller-supplied archive path is escaped correctly rather than formatted by
 # hand into something that is not valid JSON.
 serde_json = "1"
-# The IPC DTOs the query functions return. Shared with the desktop app so both
-# surfaces describe a session with the same vocabulary.
 lore-ipc = { path = "../lore-ipc" }
 # `lore_core`'s query functions take `&rusqlite::Connection`, so the type has to
 # be nameable here. Already in the graph via lore-core (same version, so no

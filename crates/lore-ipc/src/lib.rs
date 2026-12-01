@@ -375,7 +375,7 @@ pub struct ProposalDto {
     pub target_enforce: Vec<EnforceRuleDto>,
 }
 
-/// An agent that can write lessons from the app. Element of the payload of
+/// An agent available to the lesson runner. Element of the payload of
 /// `lesson_agents`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LessonAgentDto {
