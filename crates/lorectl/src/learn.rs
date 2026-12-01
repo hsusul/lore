@@ -46,6 +46,44 @@ pub(super) enum Operation {
 pub(super) struct VerifiedOp {
     pub op: Operation,
     pub date: String,
+    pub source: ReceiptSource,
+}
+
+#[derive(Serialize)]
+pub(super) struct ReceiptSource {
+    turn_id: Option<String>,
+    record_id: Option<String>,
+    timestamp: String,
+    occurrence: Option<usize>,
+    line: usize,
+    block: usize,
+    block_sha256: String,
+    start_byte: usize,
+    end_byte: usize,
+}
+
+impl ReceiptSource {
+    fn key(&self, repo: &str, agent: &str, session: &str) -> String {
+        // A physical line moves when a transcript gains a prefix. Keep it only as a locator.
+        let record = match &self.record_id {
+            Some(id) => json!(["id", id]),
+            None => json!(["timestamp", self.timestamp, self.occurrence]),
+        };
+        sha(json!([
+            "lore-receipt-v1",
+            repo,
+            agent,
+            session,
+            self.turn_id,
+            record,
+            self.block,
+            self.block_sha256,
+            self.start_byte,
+            self.end_byte
+        ])
+        .to_string()
+        .as_bytes())
+    }
 }
 
 #[derive(Serialize)]
@@ -516,18 +554,42 @@ fn verify(
         if receipt.trim().is_empty() || receipt.len() > context::MAX_RECEIPT {
             return Err("invalid receipt length".into());
         }
-        let block = blocks
+        let (block, range) = blocks
             .iter()
             .rev()
-            .find(|b| b.receipt(receipt).is_some())
+            .find_map(|part| part.receipt(receipt).map(|range| (part.source, range)))
             .ok_or("receipt does not match an eligible owner block")?;
-        let ts = rows[block.source.line]["timestamp"]
+        let row = &rows[block.line];
+        let timestamp = row["timestamp"]
             .as_str()
-            .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok())
             .ok_or("receipt has no native timestamp")?;
+        let ts = OffsetDateTime::parse(timestamp, &Rfc3339)
+            .map_err(|_| "receipt has no native timestamp")?;
+        let record_id = block.record_id.filter(|id| !id.is_empty());
+        let occurrence = record_id.is_none().then(|| {
+            rows[..block.line]
+                .iter()
+                .filter(|r| {
+                    r["timestamp"] == timestamp
+                        && r["type"] == row["type"]
+                        && r["payload"]["role"] == row["payload"]["role"]
+                })
+                .count()
+        });
         verified.push(VerifiedOp {
             op,
             date: ts.date().to_string(),
+            source: ReceiptSource {
+                turn_id: block.turn_id.filter(|id| !id.is_empty()).map(str::to_owned),
+                record_id: record_id.map(str::to_owned),
+                timestamp: timestamp.to_owned(),
+                occurrence,
+                line: block.line,
+                block: block.block,
+                block_sha256: sha(block.text.as_bytes()),
+                start_byte: range.start,
+                end_byte: range.end,
+            },
         });
     }
     Ok(verified)
@@ -562,6 +624,63 @@ mod tests {
         assert!(verify(vec![add("keep release tags.")], &refs, &rows, &[]).is_err());
         let accepted = verify(vec![add("Keep release tags.")], &refs, &rows, &[])?;
         assert_eq!(accepted[0].date, "2026-10-03");
+        Ok(())
+    }
+
+    #[test]
+    fn receipt_identity_uses_original_utf8_bytes_and_survives_a_shifted_record(
+    ) -> Result<(), String> {
+        let quote = "Keep release tags.";
+        let prefix = "日本 ".repeat(8_000);
+        let mut row = entry();
+        row["uuid"] = json!("native-turn");
+        row["message"]["content"] =
+            json!([{"type":"thinking"},{"type":"text","text": format!("{prefix}{quote}")}]);
+
+        let locate = |rows: &[Value]| -> Result<ReceiptSource, String> {
+            let blocks = owner_blocks(Agent::Claude, rows);
+            let parts: Vec<_> = blocks
+                .iter()
+                .flat_map(|block| context::parts(block, 0))
+                .collect();
+            assert!(parts.len() > 1);
+            Ok(verify(vec![add(quote)], &parts, rows, &[])?
+                .remove(0)
+                .source)
+        };
+        let a = locate(std::slice::from_ref(&row))?;
+        let b = locate(&[Value::Null, row.clone()])?;
+        assert_eq!((a.line, b.line, b.block), (0, 1, 1));
+        assert_eq!(b.turn_id.as_deref(), Some("native-turn"));
+        assert_eq!(b.record_id.as_deref(), Some("native-turn"));
+        assert_eq!(
+            b.start_byte..b.end_byte,
+            prefix.len()..prefix.len() + quote.len()
+        );
+        assert_eq!(b.block_sha256, sha(format!("{prefix}{quote}").as_bytes()));
+        let key = |r: &ReceiptSource| r.key("repo", "claude-code", "session");
+        assert_eq!(key(&a), key(&b));
+        row["uuid"] = json!("later-turn");
+        assert_ne!(key(&a), key(&locate(&[row])?));
+        assert_ne!(key(&a), a.key("other", "claude-code", "session"));
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_idless_records_have_distinct_receipt_keys() -> Result<(), String> {
+        let row = entry();
+        let rows = [row.clone(), row];
+        let blocks = owner_blocks(Agent::Claude, &rows);
+        let mut keys = Vec::new();
+        for block in &blocks {
+            let parts: Vec<_> = context::parts(block, 0).collect();
+            let verified = verify(vec![add("Keep release tags.")], &parts, &rows, &[])?;
+            let source = &verified[0].source;
+            assert_eq!(source.occurrence, Some(block.line));
+            keys.push(source.key("repo", "claude-code", "session"));
+        }
+        assert_eq!(keys.len(), 2);
+        assert_ne!(keys[0], keys[1]);
         Ok(())
     }
 

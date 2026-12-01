@@ -91,6 +91,8 @@ fn push_attributed<'a>(
     meta: &Value,
     line: usize,
     blocks: &'a [Value],
+    turn_id: Option<&'a str>,
+    record_id: Option<&'a str>,
     out: &mut Vec<OwnerBlock<'a>>,
 ) {
     let Some(origins) = meta["content_item_metadata"]
@@ -109,7 +111,13 @@ fn push_attributed<'a>(
             && kinds.is_none_or(|kinds| kinds[block] == "user.text")
         {
             if let Some(text) = input_text(part).filter(|text| !machine_delivery(text)) {
-                out.push(OwnerBlock { line, block, text });
+                out.push(OwnerBlock {
+                    line,
+                    block,
+                    text,
+                    turn_id,
+                    record_id,
+                });
             }
         }
     }
@@ -183,7 +191,14 @@ pub(super) fn owner_blocks(entries: &[Value]) -> Vec<OwnerBlock<'_>> {
             continue;
         }
         if meta.get("content_item_metadata").is_some() || meta.get("content_item_kinds").is_some() {
-            push_attributed(meta, line, blocks, &mut out);
+            push_attributed(
+                meta,
+                line,
+                blocks,
+                turn.or_else(|| meta["turn_id"].as_str()),
+                msg["id"].as_str(),
+                &mut out,
+            );
             continue;
         }
         let (Some(turn), [part]) = (turn, blocks.as_slice()) else {
@@ -199,6 +214,13 @@ pub(super) fn owner_blocks(entries: &[Value]) -> Vec<OwnerBlock<'_>> {
                 line,
                 block: 0,
                 text,
+                turn_id: Some(turn),
+                record_id: msg["id"].as_str().or_else(|| {
+                    let completed = &entries[line + 1]["payload"];
+                    (completed["type"] == "item_completed")
+                        .then(|| completed["item"]["id"].as_str())
+                        .flatten()
+                }),
             });
         }
     }
@@ -341,10 +363,11 @@ mod tests {
     fn paginated_completion_checks_thread_turn_and_typed_content() {
         let done = json!({"type":"event_msg","payload":{"type":"item_completed","thread_id":SESSION,
             "turn_id":"t","item":{"type":"UserMessage","id":"item-1","content":[{"type":"text","text":"use tag"}]}}});
-        assert_eq!(
-            locations(&[header(), turn("t"), response("use tag"), done.clone()]),
-            [(2, 0, "use tag")]
-        );
+        let rows = [header(), turn("t"), response("use tag"), done.clone()];
+        assert_eq!(locations(&rows), [(2, 0, "use tag")]);
+        let blocks = owner_blocks(&rows);
+        assert_eq!(blocks[0].turn_id, Some("t"));
+        assert_eq!(blocks[0].record_id, Some("item-1"));
         for (key, value) in [("turn_id", "elsewhere"), ("thread_id", "foreign")] {
             let mut bad = done.clone();
             bad["payload"][key] = json!(value);

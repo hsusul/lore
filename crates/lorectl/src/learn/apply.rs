@@ -190,7 +190,7 @@ pub(super) fn write(
             Operation::None {} => continue,
         };
         let date = NoteDate::parse(v.date.get(..10).unwrap_or("")).map_err(err)?;
-        let op_key = hash(
+        let legacy_key = hash(
             &json!([
                 scope.as_str(),
                 agent,
@@ -202,7 +202,11 @@ pub(super) fn write(
             ])
             .to_string(),
         );
-        if events.iter().any(|e| e["key"] == op_key) {
+        let receipt_key = v.source.key(key.as_str(), agent, session);
+        let op_key = hash(&json!(["lore-operation-v2", receipt_key, kind, target]).to_string());
+        if events.iter().any(|e| {
+            e["key"] == op_key || (e.get("receipt_key").is_none() && e["key"] == legacy_key)
+        }) {
             continue;
         }
         if !batch_keys.insert(op_key.clone()) {
@@ -341,7 +345,8 @@ pub(super) fn write(
         Note::parse(&after).map_err(err)?;
         let event = json!({"op":kind,"key":op_key,"id":note.id.as_str(),"title":note.title,
             "scope":scope.as_str(),"repo":key.as_str(),"agent":agent,"session":session,"date":v.date,
-            "reason":reason,"receipt":receipt,"after_hash":hash(&after)});
+            "reason":reason,"receipt":receipt,"after_hash":hash(&after),
+            "receipt_version":1,"receipt_key":receipt_key,"receipt_source":v.source});
         changes.push(Change {
             path,
             before,
@@ -394,9 +399,27 @@ mod tests {
     }
 
     fn verified(op: Operation) -> VerifiedOp {
+        let receipt = match &op {
+            Operation::Add { receipt, .. }
+            | Operation::Update { receipt, .. }
+            | Operation::Retire { receipt, .. } => receipt,
+            Operation::None {} => unreachable!(),
+        };
+        let source = super::super::ReceiptSource {
+            turn_id: Some("fixture-turn".into()),
+            record_id: None,
+            timestamp: "2026-01-02T00:00:00Z".into(),
+            occurrence: Some(0),
+            line: 0,
+            block: 0,
+            block_sha256: hash(receipt),
+            start_byte: 0,
+            end_byte: receipt.len(),
+        };
         VerifiedOp {
             op,
             date: "2026-01-02".into(),
+            source,
         }
     }
 
@@ -652,7 +675,34 @@ mod tests {
             1
         );
         assert_eq!(head, git(v.root(), &["rev-parse", "HEAD"]));
-        assert_eq!(log(&v).unwrap().1.len(), 1);
+        let mut recovered = log(&v).unwrap().1.remove(0);
+        assert_eq!(recovered["receipt_version"], 1);
+        assert_ne!(recovered["key"], recovered["receipt_key"]);
+        assert_eq!(
+            recovered["receipt_source"]["end_byte"],
+            "Use short labels.".len()
+        );
+
+        // A vault upgraded after the original learn commit must not replay that operation.
+        recovered.as_object_mut().unwrap().remove("receipt_key");
+        recovered.as_object_mut().unwrap().remove("receipt_source");
+        recovered.as_object_mut().unwrap().remove("receipt_version");
+        recovered["key"] = json!(hash(
+            &json!([
+                recovered["scope"],
+                "codex",
+                "demo",
+                "2026-01-02",
+                "Use short labels.",
+                "add",
+                null
+            ])
+            .to_string()
+        ));
+        replace(&v, LOG, &format!("{recovered}\n")).unwrap();
+        apply(add(), &[]).unwrap();
+        assert_eq!(head, git(v.root(), &["rev-parse", "HEAD"]));
+        assert_eq!(log(&v).unwrap().1, [recovered]);
 
         apply(update(), &snaps).unwrap();
         let full = v.root().join(path);

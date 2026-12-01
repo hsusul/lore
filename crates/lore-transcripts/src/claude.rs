@@ -64,7 +64,13 @@ pub(super) fn owner_blocks(entries: &[Value]) -> Vec<OwnerBlock<'_>> {
         }
         let mut take = |block, text| {
             if plain(text) {
-                result.push(OwnerBlock { line, block, text });
+                result.push(OwnerBlock {
+                    line,
+                    block,
+                    text,
+                    turn_id: id,
+                    record_id: id,
+                });
             }
         };
         if let Some(text) = content.as_str() {
