@@ -453,6 +453,63 @@ fn titles_in(section: &str) -> Vec<String> {
         .collect()
 }
 
+#[test]
+fn learned_lines_use_current_scoped_titles_latest_undo_keys_and_independent_client_cursors() {
+    let (home, vault, repo) = memory_home();
+    let mut notes = vec![OTHER_REPO.to_owned(), titled(16, "Two", true)];
+    for (n, title) in [
+        (11, "One"),
+        (12, "Two"),
+        (13, "Three"),
+        (14, "Four"),
+        (15, "Withdrawn"),
+        (17, "Retired"),
+    ] {
+        notes.push(titled(n, title, false));
+    }
+    add_notes(
+        home.path(),
+        &vault,
+        &repo,
+        &notes.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    let entry = |op, n: usize, seq: usize| {
+        format!(
+            "{}\n",
+            serde_json::json!({
+                "op":op,"id":format!("01JD{n:022}"),"key":format!("{seq:064x}"),"title":"obsolete"
+            })
+        )
+    };
+    let mut rows = (11..=17).map(|n| entry("add", n, n)).collect::<String>();
+    rows += &entry("update", 12, 99);
+    rows += &entry("undo", 15, 100);
+    rows += &entry("retire", 17, 103);
+    rows += &entry("add", 4, 101);
+    std::fs::write(vault.join(".lore/log.jsonl"), &rows).unwrap();
+    let start = |path: &str, id: &str| {
+        stdout(&session_start(
+            &repo,
+            home.path(),
+            &vault,
+            &serde_json::json!({"cwd":repo,"session_id":id,"transcript_path":path}).to_string(),
+        ))
+    };
+    let expected = format!("Lore learned: Two (undo: lore undo {:064x})\nLore learned: Four (undo: lore undo {:064x})\nLore learned: Three (undo: lore undo {:064x})\nand 1 more\n",99,14,13);
+    assert!(start("/fixture/claude/session.jsonl", "c1").ends_with(&expected));
+    assert!(!start("/fixture/claude/session.jsonl", "c2").contains("Lore learned:"));
+    assert!(start("/fixture/codex/rollout-123.jsonl", "x1").ends_with(&expected));
+    rows += &entry("update", 11, 102);
+    std::fs::write(vault.join(".lore/log.jsonl"), rows).unwrap();
+    assert!(!start("/fixture/codex/rollout-123.jsonl", "x1").contains("Lore learned:"));
+    assert!(
+        start("/fixture/codex/rollout-456.jsonl", "x2").ends_with(&format!(
+            "Lore learned: One (undo: lore undo {:064x})\n",
+            102
+        ))
+    );
+}
+
 /// More notes than fit: each session start favors the ones earlier sessions
 /// were not shown, so within a few sessions every note reaches an agent.
 #[test]
