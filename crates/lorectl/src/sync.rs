@@ -246,10 +246,12 @@ mod tests {
         let url = bare.to_str().unwrap();
         Git(dir.path()).bytes(&["init", "--bare", url]).unwrap();
         let (a, _) = Vault::init(&dir.path().join("a")).unwrap();
+        fs::write(a.lore_dir().join("seen.json"), "a-cursor").unwrap();
         a.add("---\ntype: fact\ntitle: Initial\n---\nOriginal.\n")
             .unwrap();
         synchronize(&a, Some(url)).unwrap();
         let (b, _) = Vault::init(&dir.path().join("b")).unwrap();
+        fs::write(b.lore_dir().join("seen.json"), "b-cursor").unwrap();
         b.add("---\ntype: fact\ntitle: On B\n---\nSecond.\n")
             .unwrap();
         synchronize(&b, Some(url)).unwrap();
@@ -258,6 +260,19 @@ mod tests {
         synchronize(&a, None).unwrap();
         synchronize(&b, None).unwrap();
         assert_eq!(b.reindex().unwrap().indexed, 3);
+        assert_eq!(
+            fs::read_to_string(a.lore_dir().join("seen.json")).unwrap(),
+            "a-cursor"
+        );
+        assert_eq!(
+            fs::read_to_string(b.lore_dir().join("seen.json")).unwrap(),
+            "b-cursor"
+        );
+        assert!(Git(&bare)
+            .text(&["ls-tree", "-r", "--name-only", "HEAD"])
+            .unwrap()
+            .lines()
+            .all(|path| path == ".gitignore" || path.starts_with("global/")));
         let ga = Git(a.root());
         let gb = Git(b.root());
         assert_eq!(
