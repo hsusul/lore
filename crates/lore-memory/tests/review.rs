@@ -1181,6 +1181,135 @@ fn undo_of_a_pending_rename_leaves_no_active_copy_in_git() {
 }
 
 #[test]
+fn undo_commits_only_the_pending_deletion_of_the_filed_note() {
+    use lore_memory::policy_log;
+    for staged in [false, true] {
+        let (dir, vault) = new_vault();
+        let p = proposal(P1, AgentKind::Codex, "one", BODY);
+        let now = p.proposed_at;
+        inbox::propose(&vault, p).unwrap();
+        let filed = policy_log::file(&vault, P1, now, |_| Ok(policy_evidence("receipt"))).unwrap();
+        fs::write(dir.path().join("owner.txt"), "independent work").unwrap();
+        git(dir.path(), &["add", "owner.txt"]);
+        if staged {
+            git(dir.path(), &["rm", "--", &filed.rel]);
+        } else {
+            fs::remove_file(dir.path().join(&filed.rel)).unwrap();
+        }
+
+        let row = policy_log::undo(&vault, Some(P1), "global", false, now).unwrap();
+        let tracked = git(
+            dir.path(),
+            &["ls-tree", "-r", "--name-only", "HEAD", "--", &filed.rel],
+        );
+        assert!(
+            tracked.is_empty(),
+            "a fresh checkout would recall the withdrawn rule"
+        );
+        let head = git(dir.path(), &["rev-parse", "HEAD"]);
+        assert_eq!(row["undo_commit"], head.trim());
+        assert_eq!(
+            git(dir.path(), &["diff", "--cached", "--name-only"]),
+            "owner.txt\n"
+        );
+        assert!(!dir.path().join(&filed.rel).exists());
+        assert_eq!(
+            policy_log::undo(&vault, Some(P1), "global", false, now).unwrap(),
+            row
+        );
+    }
+}
+
+#[test]
+fn undo_preserves_a_staged_note_edit_when_the_working_copy_is_missing() {
+    use lore_memory::policy_log;
+    let (dir, vault) = new_vault();
+    let p = proposal(P1, AgentKind::Codex, "one", BODY);
+    let now = p.proposed_at;
+    inbox::propose(&vault, p).unwrap();
+    let filed = policy_log::file(&vault, P1, now, |_| Ok(policy_evidence("receipt"))).unwrap();
+    let path = dir.path().join(&filed.rel);
+    let staged = fs::read_to_string(&path)
+        .unwrap()
+        .replace(BODY, "My later wording.\n");
+    fs::write(&path, &staged).unwrap();
+    git(dir.path(), &["add", "--", &filed.rel]);
+    fs::remove_file(&path).unwrap();
+    let before = subjects(dir.path());
+
+    assert!(
+        matches!(policy_log::undo(&vault, Some(P1), "global", false, now),
+        Err(ReviewError::Dirty(path)) if path == filed.rel)
+    );
+    assert_eq!(
+        git(dir.path(), &["show", &format!(":{}", filed.rel)]),
+        staged
+    );
+    assert_eq!(subjects(dir.path()), before);
+    assert!(!path.exists());
+}
+
+#[test]
+fn undo_preserves_a_staged_rename_with_another_working_tree_version() {
+    use lore_memory::policy_log;
+    for missing in [false, true] {
+        let (dir, vault) = new_vault();
+        let p = proposal(P1, AgentKind::Codex, "one", BODY);
+        let now = p.proposed_at;
+        inbox::propose(&vault, p).unwrap();
+        let filed = policy_log::file(&vault, P1, now, |_| Ok(policy_evidence("receipt"))).unwrap();
+        let new = "global/renamed.md";
+        git(dir.path(), &["mv", &filed.rel, new]);
+        let path = dir.path().join(new);
+        let staged = fs::read_to_string(&path)
+            .unwrap()
+            .replace(BODY, "My staged wording.\n");
+        fs::write(&path, &staged).unwrap();
+        git(dir.path(), &["add", new]);
+        let working = staged.replace("My staged wording.", "My later wording.");
+        if missing {
+            fs::remove_file(&path).unwrap();
+        } else {
+            fs::write(&path, &working).unwrap();
+        }
+        let before = subjects(dir.path());
+
+        assert!(
+            matches!(policy_log::undo(&vault, Some(P1), "global", false, now),
+            Err(ReviewError::Dirty(rel)) if rel == new)
+        );
+        assert_eq!(git(dir.path(), &["show", &format!(":{new}")]), staged);
+        assert_eq!(subjects(dir.path()), before);
+        if missing {
+            assert!(!path.exists());
+        } else {
+            assert_eq!(fs::read_to_string(path).unwrap(), working);
+        }
+    }
+}
+
+#[test]
+fn undo_leaves_the_pending_deletion_of_an_already_retired_note_to_the_owner() {
+    use lore_memory::policy_log;
+    let (dir, vault) = new_vault();
+    let p = proposal(P1, AgentKind::Codex, "one", BODY);
+    let now = p.proposed_at;
+    inbox::propose(&vault, p).unwrap();
+    let filed = policy_log::file(&vault, P1, now, |_| Ok(policy_evidence("receipt"))).unwrap();
+    review::retire(&vault, P1, "owner retired it").unwrap();
+    git(dir.path(), &["rm", "--", &filed.rel]);
+    let before = subjects(dir.path());
+
+    let row = policy_log::undo(&vault, Some(P1), "global", false, now).unwrap();
+    assert!(row["undo_commit"].is_null());
+    assert_eq!(subjects(dir.path()), before);
+    assert_eq!(
+        git(dir.path(), &["diff", "--cached", "--name-only"]).trim(),
+        filed.rel
+    );
+}
+
+#[test]
 fn undo_preserves_an_uncommitted_replacement_at_the_old_path() {
     use lore_memory::policy_log;
     let (dir, vault) = new_vault();

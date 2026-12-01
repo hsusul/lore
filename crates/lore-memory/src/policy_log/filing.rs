@@ -348,9 +348,8 @@ pub fn undo(
     undo_locked(vault, &withdrawing, now)
 }
 
-/// A filesystem rename does not remove the old path from HEAD. Include
-/// only deleted Markdown whose committed note has this same stable ID.
-fn pending_source(vault: &Vault, id: &str, destination: &str) -> Result<Option<String>> {
+/// Find the tracked source of a rename, or a pending deletion of an active note.
+fn pending_source(vault: &Vault, id: &str, destination: Option<&str>) -> Result<Option<String>> {
     let changes = vault.git(&[
         "diff",
         "--no-renames",
@@ -363,16 +362,33 @@ fn pending_source(vault: &Vault, id: &str, destination: &str) -> Result<Option<S
     let mut source = None;
     for path in changes
         .split('\0')
-        .filter(|p| p.ends_with(".md") && *p != destination)
+        .filter(|p| p.ends_with(".md") && Some(*p) != destination)
     {
         let text = vault.git(&["show", &format!("HEAD:{path}")])?;
-        if !Note::parse(&text).is_ok_and(|n| n.id.as_str() == id) {
+        if !Note::parse(&text).is_ok_and(|n| {
+            n.id.as_str() == id && (destination.is_some() || n.status == Status::Active)
+        }) {
             continue;
         }
         match std::fs::symlink_metadata(vault.root().join(path)) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
             Ok(_) => return Err(review::ReviewError::Dirty(path.to_owned())),
             Err(e) => return Err(VaultError::Io(format!("inspect {path}"), e).into()),
+        }
+        // An index-only edit to the missing file is still the owner's work.
+        // Only an unchanged index entry or a staged deletion can be withdrawn.
+        let staged = vault.git(&[
+            "diff",
+            "--cached",
+            "--no-renames",
+            "--name-only",
+            "--diff-filter=d",
+            "HEAD",
+            "--",
+            path,
+        ])?;
+        if !staged.is_empty() {
+            return Err(review::ReviewError::Dirty(path.to_owned()));
         }
         if source.replace(path.to_owned()).is_some() {
             return Err(error("duplicate committed note ID in vault"));
@@ -381,21 +397,80 @@ fn pending_source(vault: &Vault, id: &str, destination: &str) -> Result<Option<S
     Ok(source)
 }
 
+/// A staged rename can still contain the original blob and mode, with the
+/// owner's later edits confined to the working copy.
+fn index_matches_original(vault: &Vault, source: &str, destination: &str) -> Result<bool> {
+    let head = vault.git(&["ls-tree", "HEAD", "--", source])?;
+    let index = vault.git(&["ls-files", "--stage", "--", destination])?;
+    let mut original = head.split_whitespace();
+    let mut staged = index.split_whitespace();
+    let same_mode = original.next() == staged.next();
+    // ls-tree emits mode, type, object ID. ls-files emits mode, object ID, stage.
+    Ok(same_mode && original.nth(1) == staged.next() && staged.next() == Some("0"))
+}
+
+/// Partial staging can leave a different version of the note, or even its
+/// only active copy, in the index. An undo must preserve that version.
+fn check_staged_note(
+    vault: &Vault,
+    id: &str,
+    source: Option<&str>,
+    destination: Option<&str>,
+) -> Result<()> {
+    let staged = vault.git(&[
+        "diff",
+        "--cached",
+        "--no-renames",
+        "--name-status",
+        "-z",
+        "HEAD",
+    ])?;
+    let mut fields = staged.split_terminator('\0');
+    while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
+        if !path.ends_with(".md") {
+            continue;
+        }
+        let conflict = if Some(path) == destination {
+            if status == "D" {
+                true
+            } else if vault.git(&["diff", "--name-only", "--", path])?.is_empty() {
+                false
+            } else if let Some(original) = source {
+                !index_matches_original(vault, original, path)?
+            } else {
+                true
+            }
+        } else {
+            matches!(status, "A" | "M" | "T")
+                && Note::parse(&vault.git(&["show", &format!(":{path}")])?)
+                    .is_ok_and(|note| note.id.as_str() == id && note.status == Status::Active)
+        };
+        if conflict {
+            return Err(review::ReviewError::Dirty(path.to_owned()));
+        }
+    }
+    Ok(())
+}
+
 fn undo_locked(vault: &Vault, entry: &Value, now: OffsetDateTime) -> Result<Value> {
     let mut row = entry.clone();
     let id = entry["note_id"]
         .as_str()
         .ok_or_else(|| error("invalid policy note"))?;
+    let message = format!("mem: withdraw policy filing {id}\n\nLore-Policy-Undo: {id}");
     let mut matches = vault
         .notes()?
         .into_iter()
         .filter(|(_, note)| note.id.as_str() == id);
-    if let Some((rel, mut current)) = matches.next() {
-        if matches.next().is_some() {
-            return Err(error("duplicate note ID in vault"));
-        }
+    let found = matches.next();
+    if matches.next().is_some() {
+        return Err(error("duplicate note ID in vault"));
+    }
+    let destination = found.as_ref().map(|(rel, _)| rel.as_str());
+    let old = pending_source(vault, id, destination)?;
+    check_staged_note(vault, id, old.as_deref(), destination)?;
+    if let Some((rel, mut current)) = found {
         review::check_inside(vault, &rel)?;
-        let old = pending_source(vault, id, &rel)?;
         let filed = note_at(
             vault,
             entry["filed_revision"]
@@ -434,18 +509,17 @@ fn undo_locked(vault: &Vault, entry: &Value, now: OffsetDateTime) -> Result<Valu
             write_atomically(&vault.root().join(&rel), &current.render())?;
         }
         if old.is_some() || !vault.is_committed(&rel)? {
-            review::commit_renamed(
-                vault,
-                &rel,
-                old.as_deref(),
-                &format!("mem: withdraw policy filing {id}\n\nLore-Policy-Undo: {id}"),
-            )?;
+            review::commit_renamed(vault, &rel, old.as_deref(), &message)?;
         }
         row["current_path"] = rel.into();
-        row["undo_commit"] = commit_for(vault, "Lore-Policy-Undo", id)?.into();
+    } else if let Some(deleted) = old {
+        vault.git(&["commit", "-q", "-m", &message, "--", &deleted])?;
+        row["current_path"] = deleted.into();
+        row["reason"] = "recorded the pending deletion of the policy note".into();
     } else {
         row["reason"] = "policy note already absent".into();
     }
+    row["undo_commit"] = commit_for(vault, "Lore-Policy-Undo", id)?.into();
     row["at"] = stamp(now)?.into();
     row["outcome"] = "undone".into();
     append(vault, Some(&format!("undone:{id}")), &row)?;
