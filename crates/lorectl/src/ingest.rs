@@ -1,42 +1,9 @@
 //! `lorectl ingest`: keep the archive current without the desktop app.
 //!
-//! ## The pieces
-//!
-//! `lorectl hook session-end` reads the transcript path from the host's hook
-//! JSON, writes it to the archive's queue, starts `lorectl ingest --catch-up`
-//! detached, and returns. The worker drains the queue first, then reconciles
-//! the configured transcript roots against the archive in bounded batches,
-//! checking the queue again between batches so a session that just ended never
-//! waits behind old work. `lorectl hook session-start` starts the same worker,
-//! and so does a hook with no transcript path.
-//!
-//! ## The queue
-//!
-//! One file per arrival under `<archive>/ingest-queue/`, written to a hidden
-//! temporary name, flushed, and renamed, so a reader sees whole entries only
-//! and concurrent hooks never share a file. It is written before the worker
-//! tries the writer lock, so a busy archive loses nothing. An entry is removed
-//! only after the ingest it asked for has committed (or was refused for a
-//! reason a retry cannot fix), and only entries read before that ingest
-//! started: an arrival during the ingest stays for the next round. Replaying
-//! an entry is harmless, because ingest is incremental and a source whose
-//! bytes are already archived is skipped.
-//!
-//! The flush is a plain fsync(2), not F_FULLFSYNC: the entry survives this
-//! process and the host crashing, which is the failure a hook lives with. A
-//! power loss can drop the newest entries, and the next reconcile finds their
-//! transcripts anyway.
-//!
-//! ## No archive, no files
-//!
-//! Everything here first checks that the archive database exists. When the
-//! archive lives on a volume that is not mounted, nothing is written anywhere:
-//! no queue, no fallback. The transcripts stay where the agents wrote them,
-//! and the first worker after the volume returns finds them by comparing every
-//! discovered transcript's size and modification time with what the archive
-//! holds. That reconcile is resumable: its pending jobs live in the archive's
-//! job table, so a pass cut short by its time budget continues on the next
-//! wake, newest sources first.
+//! An explicit `ingest --file` queues the given transcript before taking
+//! the writer lock. `ingest --catch-up` drains the queue and reconciles
+//! configured transcript roots against the archive. Both require an existing
+//! archive. A committed or permanently refused entry leaves the queue.
 //!
 //! ## The lock
 //!
@@ -49,9 +16,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -180,49 +145,10 @@ fn maintain_archive(archive: &Path) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Queue `transcript` (when given) and start a detached catch-up worker, for
-/// a hook. Does nothing, and writes nothing, when the archive is absent.
-pub fn wake(invocation: &Invocation, transcript: Option<&Path>) {
-    let Ok(archive_dir) = invocation.archive_dir() else {
-        return;
-    };
-    if !available(&archive_dir) {
-        return;
-    }
-    if let Some(transcript) = transcript.filter(|path| path.is_absolute()) {
-        let _ = enqueue(&archive_dir, transcript);
-    }
-    spawn_worker(invocation);
-}
-
 /// Whether the archive database exists, which is what makes the archive
 /// directory safe to write into.
 pub fn available(archive_dir: &Path) -> bool {
     archive_dir.join(ARCHIVE_DB_FILENAME).is_file()
-}
-
-/// Start `lorectl ingest --catch-up` in its own process group with no standard
-/// streams, so the host can exit, and a hangup sent to the host's terminal
-/// group never reaches it.
-#[allow(
-    clippy::zombie_processes,
-    reason = "the hook exits right after, and the worker's exit is reaped by init"
-)]
-fn spawn_worker(invocation: &Invocation) {
-    let Ok(exe) = std::env::current_exe() else {
-        return;
-    };
-    let mut command = Command::new(exe);
-    if let Some(archive) = &invocation.archive {
-        command.arg("--archive").arg(archive);
-    }
-    command
-        .args(["ingest", "--catch-up"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0);
-    let _ = command.spawn();
 }
 
 /// One queue entry: its file, and the transcript it names.

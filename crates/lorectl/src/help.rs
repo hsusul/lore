@@ -104,9 +104,8 @@ Hooks (lorectl hook <EVENT> [--archive <DIR>]):
     session-end       Starts a detached learner for the hook JSON's absolute
                       `transcript_path`. It reads the transcript in place
                       and can add, update, or retire repository notes.
-                      When an archive exists, the hook also queues the path
-                      and starts `lorectl ingest --catch-up` detached.
-                      session-start also wakes the learner and archive to catch up on missed sessions.
+                      Session start also wakes the learner to catch up on
+                      missed native sessions.
     Notes are for `cwd` in the hook JSON on stdin, else the current
     directory. LORE_VAULT_DIR names the vault; otherwise ~/Lore.
     Agents run these hooks. Scans and learning run in the background.
