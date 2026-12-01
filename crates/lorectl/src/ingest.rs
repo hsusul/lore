@@ -113,6 +113,9 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
     let report = work(&archive_dir, invocation.catch_up)?;
     let status = write_status(&archive_dir, &report);
     drop(lock);
+    if invocation.catch_up {
+        crate::lessons::after_ingest(&archive_dir, report.drained.ingested > 0);
+    }
     let mut stdout = std::io::stdout().lock();
     let text = if invocation.json {
         status.to_string()

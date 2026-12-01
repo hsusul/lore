@@ -20,6 +20,7 @@ workspace = true
 recall-experiment = ["lore-memory/recall-experiment"]
 
 [dependencies]
+lore-lessons = { path = "../lore-lessons" }
 # The archive itself. `lorectl` adds a second surface over the same core the
 # desktop shell uses; it must never grow its own copy of archive logic.
 lore-core = { path = "../lore-core" }

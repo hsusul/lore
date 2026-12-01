@@ -207,6 +207,17 @@ Each recalled note carries a freshness label.
 
 You can edit, rename, or delete notes by hand, in an editor or in Obsidian. Search and show pick up the change. `lorectl mem reindex` rebuilds the index from the vault files alone. It also names any two active notes with near-identical titles, since session start shows only one of them; retire the other.
 
+### Headless lesson runs
+
+After a catch-up ingest commits, Lore checks the vault for corrections that a finished lesson run has yet to read. The first available batch can run immediately. Subsequent successful runs are at least 24 hours apart. Lore uses the signed-in provider selected in the desktop settings, or an available Claude Code or Codex installation. Disabling automatic lessons in those settings also disables the headless check.
+
+```bash
+lorectl lessons run        # check what is due now
+lorectl lessons log --json # recent attempts, correction counts and reported USD cost
+```
+
+Concurrent hooks and vaults share one runner per archive. The run journal, pinned corrections, and private provider scratch live beside the archive. Publication copies the completed batch to a hidden directory on the original vault's filesystem and exposes it with a single rename. Recovery defers if that vault is unavailable. An invocation targeting another vault cannot redirect the batch. Proposals appear together once the agent returns successfully. Failure keeps its corrections eligible for retry after an hour, with at most three failed attempts per 24 hours. The next catch-up recovers interrupted work. A missing provider cost is recorded as `null`. Catch-up also checks the existing backup schedule and archive compaction independently of the lesson schedule.
+
 ### The inbox and review
 
 Agents do not write notes. They file proposals into the vault's `_inbox/`, which git ignores. Lore redacts secrets in a proposal's title, body, and anchor paths before it is stored. A person reviews the inbox.
