@@ -1105,6 +1105,8 @@ fn recovery_after_the_withdrawal_commit_preserves_newer_owner_work() {
         assert!(git(dir.path(), &["show", "-s", "--format=%B", "HEAD"])
             .contains(&format!("Lore-Policy-Undo: {P1}")));
         assert!(vault.read(renamed).unwrap().contains("status: retired"));
+        owner_commit(dir.path(), "independent commit after withdrawal");
+        let owner_head = git(dir.path(), &["rev-parse", "HEAD"]);
         let moved = "global/after the crash.md";
         fs::rename(dir.path().join(renamed), dir.path().join(moved)).unwrap();
         let staged = original.replace(BODY, "Owner restored this after withdrawal.\n");
@@ -1127,7 +1129,7 @@ fn recovery_after_the_withdrawal_commit_preserves_newer_owner_work() {
         for _ in 0..2 {
             policy_log::recover(&vault, now + time::Duration::days(7)).unwrap();
         }
-        assert_eq!(git(dir.path(), &["rev-parse", "HEAD"]), withdrawal);
+        assert_eq!(git(dir.path(), &["rev-parse", "HEAD"]), owner_head);
         assert_eq!(vault.read(moved).unwrap(), working);
         assert_eq!(git(dir.path(), &["show", &format!(":{moved}")]), staged);
         let events = policy_log::events(&vault).unwrap();
