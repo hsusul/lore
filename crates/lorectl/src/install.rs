@@ -10,6 +10,8 @@ use tempfile::{Builder, NamedTempFile};
 
 use crate::exit::{self, CliError};
 
+#[path = "install/cursor.rs"]
+mod cursor;
 #[path = "install/gemini.rs"]
 mod gemini;
 
@@ -25,6 +27,7 @@ pub(crate) fn run() -> Result<u8, CliError> {
     let hosts: &[Host] = &[
         ("Claude Code", claude),
         ("Codex", codex),
+        ("Cursor", cursor::install),
         ("Gemini CLI", gemini::install),
     ];
     let mut failures = Vec::new();
