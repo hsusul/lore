@@ -325,10 +325,15 @@ pub fn preview(
             continue;
         }
         let mut receipts = Vec::new();
+        let mut unresolved_sources = Vec::new();
         for source in &note.sources {
-            receipts.extend(evidence.receipts(source, &note.scope, &note.body, true)?);
+            let found = evidence.receipts(source, &note.scope, &note.body, true)?;
+            if found.is_empty() {
+                unresolved_sources.push(source.to_string());
+            }
+            receipts.extend(found);
         }
-        active.push(json!({"path":path,"id":note.id.as_str(),"title":note.title,"scope":note.scope.to_string(),"receipts":receipts}));
+        active.push(json!({"path":path,"id":note.id.as_str(),"title":note.title,"scope":note.scope.to_string(),"receipts":receipts,"unresolved_sources":unresolved_sources}));
     }
     let (proposals, batches) = pending(&vault, archive, original)?;
     let mut pending = Vec::new();

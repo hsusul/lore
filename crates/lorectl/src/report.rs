@@ -230,7 +230,9 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
         .join("log.jsonl");
     let mut summary = Summary::default();
     crate::log::read_events(&path, |op, id, event| {
-        summary.observe(op, id, event, repo.as_deref(), start, end)
+        if op != "migration" {
+            summary.observe(op, id, event, repo.as_deref(), start, end);
+        }
     })?;
     if args.json {
         println!(
