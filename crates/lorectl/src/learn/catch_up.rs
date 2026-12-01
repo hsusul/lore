@@ -39,6 +39,9 @@ fn root(variable: &str, fallback: &str) -> Result<PathBuf, String> {
 
 pub(crate) fn run(path: &Path) -> Result<(), String> {
     let vault = Vault::open(path).map_err(|e| e.to_string())?;
+    if crate::pause::Pauses::load(&vault)?.paused() {
+        return Ok(());
+    }
     initialize(&vault)?;
     let claude = root("CLAUDE_CONFIG_DIR", ".claude")?;
     let codex = root("CODEX_HOME", ".codex")?;

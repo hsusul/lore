@@ -161,6 +161,10 @@ fn process(
     skip_session: Option<&str>,
 ) -> Result<(), String> {
     let _lock = learner_lock(vault)?;
+    let pauses = crate::pause::Pauses::load(vault)?;
+    if pauses.paused() {
+        return Ok(());
+    }
     let state = vault.lore_dir();
     let transcript = disk(transcript.canonicalize())?;
     let mut file = disk(File::open(&transcript))?;
@@ -212,18 +216,25 @@ fn process(
         end
     };
     let after = catch_up::cutoff(&seen)?;
-    let eligible = |row: &Value| -> Option<bool> {
-        after.map_or(Some(true), |after| {
-            let at = OffsetDateTime::parse(row["timestamp"].as_str()?, &Rfc3339).ok()?;
-            Some(at > after)
-        })
+    let eligible = |row: &Value| -> Result<bool, String> {
+        let timestamp = row["timestamp"].as_str();
+        if !pauses.allows(timestamp)? {
+            return Ok(false);
+        }
+        let Some(cutoff) = after else {
+            return Ok(true);
+        };
+        let at = timestamp
+            .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok())
+            .ok_or("owner turn has no date for the learner cutoff")?;
+        Ok(at > cutoff)
     };
     let all = owner_blocks(agent, &rows);
     let mut fresh = Vec::new();
     for block in &all {
         if starts[block.line] >= offset
             && starts[block.line] < finish
-            && eligible(&rows[block.line]).ok_or("owner turn has no date for the learner cutoff")?
+            && eligible(&rows[block.line])?
         {
             fresh.push(block);
         }
@@ -297,7 +308,7 @@ fn process(
                     return Err("owner turn belongs to another session".into());
                 }
                 let context = |(line, row): (usize, &Value)| {
-                    if eligible(row) != Some(true)
+                    if !eligible(row).unwrap_or(false)
                         || (expected_cwd.is_none() && dirs[line] != Some(location))
                     {
                         return None;
@@ -308,21 +319,22 @@ fn process(
                     "assistant_before":rows[..b.line].iter().enumerate().rev().take(12).find_map(context),
                     "assistant_after":rows[b.line+1..].iter().take(12).enumerate().find_map(|(i, row)| context((b.line + 1 + i, row)))}));
             }
-            let existing = apply::existing(vault, cwd)?;
+            let existing = apply::existing(vault, cwd, &pauses)?;
             let prompt = format!(
                 "{}\nINPUT\n{}",
                 INSTRUCTIONS,
                 json!({"owner_turns":input,"existing_notes":existing})
             );
+            pauses.check_current(vault)?;
             seen.charge(vault)?;
             let ops = provider::ask(&prompt)?;
             let verified = verify(ops, &batch, &rows, &existing)?;
             if !verified.is_empty() {
                 ensure_unchanged(&transcript, &snapshot)?;
-                let date = verified.last().map(|v| v.date.as_str()).unwrap_or_default();
-                apply::write(vault, cwd, label, session, date, &verified, &existing)?;
+                apply::write(vault, cwd, label, session, &pauses, &verified, &existing)?;
             }
         }
+        pauses.check_current(vault)?;
         ensure_unchanged(&transcript, &snapshot)?;
         seen.files.insert(
             transcript.clone(),
