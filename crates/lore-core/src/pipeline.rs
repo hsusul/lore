@@ -207,6 +207,45 @@ impl<'a> Pipeline<'a> {
         )?))
     }
 
+    /// Whether an adapter owns `path`, that is, it lies under a configured
+    /// transcript root.
+    #[must_use]
+    pub fn owns(&self, path: &Path) -> bool {
+        let Ok(resolved) = std::fs::canonicalize(path) else {
+            return false;
+        };
+        let Some(agent) = owner_of(self.registry, self.config, &resolved) else {
+            return false;
+        };
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            return false;
+        };
+        match agent.0 {
+            "claude-code" => name.ends_with(".jsonl") && name != "journal.jsonl",
+            "codex" => name.starts_with("rollout-") && name.ends_with(".jsonl"),
+            _ => false,
+        }
+    }
+
+    /// The ingest job for `path`, when an adapter owns the path and one has
+    /// been scheduled.
+    pub fn source_job(&self, path: &Path) -> jobs::Result<Option<jobs::Job>> {
+        let Some(agent) = owner_of(self.registry, self.config, path) else {
+            return Ok(None);
+        };
+        jobs::load(self.conn, &job_id(agent.0, path))
+    }
+
+    /// Re-arm the failed ingest job for `path`, if there is one. A failed job
+    /// otherwise stays failed until the source's bytes change, which a
+    /// permission fixed after the fact never does.
+    pub fn retry_failed(&self, path: &Path) -> jobs::Result<bool> {
+        let Some(agent) = owner_of(self.registry, self.config, path) else {
+            return Ok(false);
+        };
+        jobs::retry_failed(self.conn, &job_id(agent.0, path))
+    }
+
     /// Schedule one low-priority re-verification job per distinct recorded
     /// `(worktree, commit)` pair, coalescing by a stable id (I2). A finished job
     /// is re-armed so each trigger re-checks the live repository; a

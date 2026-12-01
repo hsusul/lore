@@ -94,19 +94,26 @@ Hooks (lorectl hook <EVENT> [--archive <DIR>]):
                       `deny` naming the note. Otherwise prints what
                       pre-edit would. An unreadable vault or a rule that
                       does not parse blocks nothing.
+    session-end       When a session ends, queues the hook JSON's
+                      `transcript_path` in the archive and starts
+                      `lorectl ingest --catch-up` detached, then returns.
+                      With no transcript path it only starts the worker.
+                      session-start starts the same worker after its
+                      output. With no archive database it writes nothing.
     Notes are for `cwd` in the hook JSON on stdin, else the current
     directory. LORE_VAULT_DIR names the vault; otherwise ~/Lore.
-    Run by an agent, not a person. It never scans, and it writes nothing
-    but the vault's rebuildable index and, under .lore/shown/, which notes
-    each `session_id` was shown. Every failure, and any other EVENT,
-    exits 0 in silence, so a session never stalls on Lore.
+    Run by an agent, not a person. It never scans in the foreground. It
+    writes nothing but the vault's rebuildable index, under .lore/shown/
+    which notes each `session_id` was shown, and one entry per ended
+    session in the archive's ingest-queue/. Every failure, and any other
+    EVENT, exits 0 in silence, so a session never stalls on Lore.
 ";
 
 /// `lorectl help connect`.
 const CONNECT_USAGE: &str = "\
 Connect (lorectl connect):
     Whether Claude Code and Codex run `lorectl mcp` and the `lorectl hook`
-    events session-start, prompt, and pre-tool, and the exact command or
+    events session-start, prompt, pre-tool, and session-end, and the exact command or
     config to add each one missing. A pre-edit hook is reported as
     outdated, since it enforces no note. A piece an enabled plugin runs
     is connected (plugin <name>), with nothing to add. A Codex hook is
@@ -176,6 +183,12 @@ Options:
                       directory, not the database file.
     --json            Machine-readable output where a command supports it.
     --patch           With `inspect`: also print each recorded patch.
+    --file <PATH>     With `ingest`: queue this transcript, then ingest it
+                      and anything else queued.
+    --catch-up        With `ingest`: ingest what the queue names, then every
+                      transcript changed since the last finished catch-up,
+                      in bounded batches. Exits 5 when another Lore process
+                      holds the archive past a short wait; the queue stays.
     --since <DUR>     With `scan`: only sources modified in the last DUR,
                       such as 30d, 12h, or 90m, newest first. With `init`:
                       the window to scan, default 30d. With `report`: the

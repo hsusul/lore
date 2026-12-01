@@ -1,5 +1,5 @@
 //! `lorectl connect`: whether Claude Code and Codex run Lore's MCP server and
-//! its three hooks (session start, prompt, and pre-tool), and the exact
+//! its four hooks (session start, prompt, pre-tool, and session end), and the exact
 //! command or config to add each one missing. A `pre-edit` hook from before
 //! `pre-tool` existed is reported as outdated: it shows notes before an edit
 //! but enforces none.
@@ -37,25 +37,32 @@ use serde_json::Value;
 /// A piece's status, and how to add it when it is not connected.
 type Piece = (String, Option<String>);
 /// Reads one agent's config folder into its pieces, in [`LABELS`] order.
-type Pieces<'a> = &'a dyn Fn(&Path) -> [Piece; 4];
+type Pieces<'a> = &'a dyn Fn(&Path) -> [Piece; 5];
 
 /// Each piece's label in the report, and its name in a fix.
-const LABELS: [(&str, &str); 4] = [
+const LABELS: [(&str, &str); 5] = [
     ("MCP server", "MCP server"),
     ("Session hook", "session hook"),
     ("Prompt hook", "prompt hook"),
     ("Tool hook", "tool hook"),
+    ("End hook", "session end hook"),
 ];
 /// Each hook's agent event and `lorectl hook` event, in [`LABELS`] order.
-const HOOKS: [(&str, &str); 3] = [
+const HOOKS: [(&str, &str); 4] = [
     ("SessionStart", "session-start"),
     ("UserPromptSubmit", "prompt"),
     ("PreToolUse", "pre-tool"),
+    ("SessionEnd", "session-end"),
 ];
 /// The `lorectl hook` event the tool hook ran before `pre-tool`.
 const OLD_TOOL_HOOK: &str = "pre-edit";
 /// Each hook's event as Codex names it in a trust key, in [`HOOKS`] order.
-const CODEX_EVENT_KEYS: [&str; 3] = ["session_start", "user_prompt_submit", "pre_tool_use"];
+const CODEX_EVENT_KEYS: [&str; 4] = [
+    "session_start",
+    "user_prompt_submit",
+    "pre_tool_use",
+    "session_end",
+];
 /// Codex's default `additionalContextLimit`, left out of a hook's hash.
 const CODEX_DEFAULT_CONTEXT_LIMIT: u64 = 2_500;
 
@@ -69,19 +76,21 @@ pub fn run() -> u8 {
 // How to add each piece. `{exe}` and `{hook}` are JSON strings, which are also
 // TOML strings; `{exe_sh}` is quoted for a shell.
 const CLAUDE_MCP: &str = "run:\n  claude mcp add --scope user lore -- {exe_sh} mcp";
-const CLAUDE_HOOKS: [&str; 3] = [
+const CLAUDE_HOOKS: [&str; 4] = [
     r#"merge this into {file}:
   {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": {hook}}]}]}}"#,
     r#"merge this into {file}:
   {"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": {hook}, "timeout": 5}]}]}}"#,
     r#"merge this into {file}:
   {"hooks": {"PreToolUse": [{"matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit", "hooks": [{"type": "command", "command": {hook}, "timeout": 5}]}]}}"#,
+    r#"merge this into {file}:
+  {"hooks": {"SessionEnd": [{"hooks": [{"type": "command", "command": {hook}, "timeout": 5}]}]}}"#,
 ];
 const CODEX_MCP: &str = r#"add this to {file}:
   [mcp_servers.lore]
   command = {exe}
   args = ["mcp"]"#;
-const CODEX_HOOKS: [&str; 3] = [
+const CODEX_HOOKS: [&str; 4] = [
     r#"add this to {file}:
   [[hooks.SessionStart]]
   [[hooks.SessionStart.hooks]]
@@ -100,6 +109,12 @@ const CODEX_HOOKS: [&str; 3] = [
   type = "command"
   command = {hook}
   timeout = 5"#,
+    r#"add this to {file}:
+  [[hooks.SessionEnd]]
+  [[hooks.SessionEnd.hooks]]
+  type = "command"
+  command = {hook}
+  timeout = 3"#,
 ];
 const CODEX_APPROVE: &str = "approve it in Codex: start `codex` in a terminal and, at \"Hooks need review\", choose \"Trust all and continue\" (or \"Review hooks\" to trust each one); in a running session, open `/hooks`. Codex records the approval in {file}; lorectl never writes it.";
 
@@ -133,6 +148,7 @@ fn report(exe: &str) -> String {
             hook(0),
             hook(1),
             hook(2),
+            hook(3),
         ]
     };
     let codex = |dir: &Path| {
@@ -153,6 +169,7 @@ fn report(exe: &str) -> String {
             hook(0),
             hook(1),
             hook(2),
+            hook(3),
         ]
     };
     let agents: [(&str, &str, &str, Pieces<'_>); 2] = [
@@ -172,7 +189,8 @@ fn report(exe: &str) -> String {
         let pieces = dir.as_deref().filter(|dir| dir.is_dir()).map(pieces);
         found |= pieces.is_some();
         let missing = || ("agent not found".to_string(), None);
-        let pieces = pieces.unwrap_or_else(|| [missing(), missing(), missing(), missing()]);
+        let pieces =
+            pieces.unwrap_or_else(|| [missing(), missing(), missing(), missing(), missing()]);
         for ((label, noun), (status, fix)) in LABELS.into_iter().zip(pieces) {
             out.push_str(&format!("  {label:<12}  {status}\n"));
             if let Some(fix) = fix {
@@ -290,7 +308,9 @@ fn codex_trust(piece: Piece, files: &[(PathBuf, bool)], i: usize, approve: Strin
 /// Codex normalizes it (`timeout` defaulting to 600, `async` to false, an
 /// `additionalContextLimit` of the default left out, a prompt hook's matcher
 /// ignored). Mirrors `hook_hash` in openai/codex
-/// `codex-rs/hooks/src/engine/discovery.rs` (codex-cli 0.162).
+/// `codex-rs/hooks/src/engine/discovery.rs` (codex-cli 0.162). A SessionEnd
+/// hook's timeout defaults to 1 and is capped at 3: codex-cli 0.162 recorded
+/// 1 for none, 2 for 2, and 3 for 5 and for 10.
 fn codex_hook_hash(i: usize, group: &Value, hook: &Value) -> String {
     use sha2::{Digest, Sha256};
     // Keys go in sorted order, so the JSON is sorted with or without
@@ -306,7 +326,10 @@ fn codex_hook_hash(i: usize, group: &Value, hook: &Value) -> String {
     if let Some(message) = hook["statusMessage"].as_str() {
         handler.insert("statusMessage".into(), message.into());
     }
-    let timeout = hook["timeout"].as_u64().unwrap_or(600).max(1);
+    let timeout = match CODEX_EVENT_KEYS[i] {
+        "session_end" => hook["timeout"].as_u64().unwrap_or(1).clamp(1, 3),
+        _ => hook["timeout"].as_u64().unwrap_or(600).max(1),
+    };
     handler.insert("timeout".into(), timeout.into());
     handler.insert("type".into(), "command".into());
     let mut identity = serde_json::Map::new();
@@ -622,6 +645,28 @@ mod tests {
             codex_hook_hash(0, &json!({}), &session),
             "sha256:67a75affecc9a4d66d6f75080acd637eade4d2e5167cf5cc3ec047a017cc8ae6"
         );
+        // What codex-cli 0.162 recorded for one SessionEnd hook with no
+        // timeout, with `timeout = 5`, and with `timeout = 10`: 1 when unset,
+        // capped at 3.
+        let command =
+            "'/Volumes/990 Pro/OpenSource/lore-phase1-fixtures/probe/hook-probe.sh' SessionEnd";
+        let end = |timeout: Option<u64>| {
+            let mut hook = json!({"type": "command", "command": command});
+            if let Some(timeout) = timeout {
+                hook["timeout"] = timeout.into();
+            }
+            codex_hook_hash(3, &json!({}), &hook)
+        };
+        assert_eq!(
+            end(None),
+            "sha256:ae398ebb86f04be27bb2efe200cbc935fb92fb4a2b5e4aa1d3397be4f5270e0c"
+        );
+        for timeout in [5, 10] {
+            assert_eq!(
+                end(Some(timeout)),
+                "sha256:52aa1231ac89eb1ef287cab524babecd811f42abe259d1118385101c626b2958"
+            );
+        }
     }
 
     #[test]

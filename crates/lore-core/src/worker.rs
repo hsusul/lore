@@ -200,6 +200,35 @@ impl Worker {
         Ok((summary, 0))
     }
 
+    /// Schedule an ingest job for every discovered source modified at or after
+    /// `since` (every source when `None`) without draining any. The jobs
+    /// coalesce with those already queued and drain through
+    /// [`Self::drain_batch`], so a caller can bound each pass and resume the
+    /// rest later. Returns how many were newly enqueued.
+    pub fn enqueue_scan_since(
+        &self,
+        sink: &dyn ProgressSink,
+        since: Option<std::time::SystemTime>,
+    ) -> jobs::Result<usize> {
+        self.pipeline().enqueue_scan_since(sink, since)
+    }
+
+    /// Whether `path` lies under a configured transcript root.
+    #[must_use]
+    pub fn owns(&self, path: &Path) -> bool {
+        self.pipeline().owns(path)
+    }
+
+    /// The ingest job for `path`, if one has been scheduled.
+    pub fn source_job(&self, path: &Path) -> jobs::Result<Option<jobs::Job>> {
+        self.pipeline().source_job(path)
+    }
+
+    /// Re-arm the failed ingest job for `path`, so the next drain tries it again.
+    pub fn retry_failed(&self, path: &Path) -> jobs::Result<bool> {
+        self.pipeline().retry_failed(path)
+    }
+
     /// Schedule ingest jobs for a batch of observed paths (e.g. debounced
     /// watcher output), resolving each path's owning adapter. Paths under no
     /// known root are ignored. Returns how many were newly enqueued (the rest

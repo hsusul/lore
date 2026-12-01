@@ -78,6 +78,9 @@ To connect Claude Code's prompt hook, merge this into <tmp>/{dir}/settings.json:
 
 To connect Claude Code's tool hook, merge this into <tmp>/{dir}/settings.json:
   {{\"hooks\": {{\"PreToolUse\": [{{\"matcher\": \"Bash|Write|Edit|MultiEdit|NotebookEdit\", \"hooks\": [{{\"type\": \"command\", \"command\": \"<lorectl> hook pre-tool\", \"timeout\": 5}}]}}]}}}}
+
+To connect Claude Code's session end hook, merge this into <tmp>/{dir}/settings.json:
+  {{\"hooks\": {{\"SessionEnd\": [{{\"hooks\": [{{\"type\": \"command\", \"command\": \"<lorectl> hook session-end\", \"timeout\": 5}}]}}]}}}}
 "
     )
 }
@@ -108,12 +111,19 @@ To connect Codex's tool hook, add this to <tmp>/codex/config.toml:
   type = \"command\"
   command = \"<lorectl> hook pre-tool\"
   timeout = 5
+
+To connect Codex's session end hook, add this to <tmp>/codex/config.toml:
+  [[hooks.SessionEnd]]
+  [[hooks.SessionEnd.hooks]]
+  type = \"command\"
+  command = \"<lorectl> hook session-end\"
+  timeout = 3
 ";
 
-/// One agent's four rows, all with `status`.
+/// One agent's five rows, all with `status`.
 fn rows(status: &str) -> String {
     format!(
-        "  MCP server    {status}\n  Session hook  {status}\n  Prompt hook   {status}\n  Tool hook     {status}\n"
+        "  MCP server    {status}\n  Session hook  {status}\n  Prompt hook   {status}\n  Tool hook     {status}\n  End hook      {status}\n"
     )
 }
 
@@ -204,7 +214,7 @@ fn the_printed_snippets_connect_once_pasted() {
     };
     // Each Claude Code snippet is a whole settings object; merge their hooks.
     let mut settings = serde_json::json!({ "hooks": {} });
-    for hook in ["session", "prompt", "tool"] {
+    for hook in ["session", "prompt", "tool", "session end"] {
         let text = snippet(&format!("To connect Claude Code's {hook} hook"));
         let piece: serde_json::Value = serde_json::from_str(&text).unwrap();
         for (event, groups) in piece["hooks"].as_object().unwrap() {
@@ -216,26 +226,34 @@ fn the_printed_snippets_connect_once_pasted() {
         settings.to_string(),
     )
     .unwrap();
-    let codex: String = ["MCP server", "session hook", "prompt hook", "tool hook"]
-        .iter()
-        .map(|piece| snippet(&format!("To connect Codex's {piece}")))
-        .collect();
+    let codex: String = [
+        "MCP server",
+        "session hook",
+        "prompt hook",
+        "tool hook",
+        "session end hook",
+    ]
+    .iter()
+    .map(|piece| snippet(&format!("To connect Codex's {piece}")))
+    .collect();
     fs::write(tmp.path().join("codex/config.toml"), codex).unwrap();
     let again = connect(tmp.path(), |_| {});
     assert_eq!(
-        again.lines().take(10).collect::<Vec<_>>(),
+        again.lines().take(12).collect::<Vec<_>>(),
         [
             "Claude Code  <tmp>/claude",
             "  MCP server    not connected",
             "  Session hook  connected (<tmp>/claude/settings.json, hooks.SessionStart)",
             "  Prompt hook   connected (<tmp>/claude/settings.json, hooks.UserPromptSubmit)",
             "  Tool hook     connected (<tmp>/claude/settings.json, hooks.PreToolUse)",
+            "  End hook      connected (<tmp>/claude/settings.json, hooks.SessionEnd)",
             "Codex  <tmp>/codex",
             "  MCP server    connected (<tmp>/codex/config.toml, mcp_servers.lore)",
             // Pasted but not yet approved in Codex, which skips it until then.
             "  Session hook  configured but not approved (Codex skips it; <tmp>/codex/config.toml, hooks.SessionStart)",
             "  Prompt hook   configured but not approved (Codex skips it; <tmp>/codex/config.toml, hooks.UserPromptSubmit)",
             "  Tool hook     configured but not approved (Codex skips it; <tmp>/codex/config.toml, hooks.PreToolUse)",
+            "  End hook      configured but not approved (Codex skips it; <tmp>/codex/config.toml, hooks.SessionEnd)",
         ]
     );
 }
@@ -255,7 +273,8 @@ fn claude_code_connected_through_user_mcp_servers_and_a_session_start_hook() {
             "SessionStart": [{"matcher": "startup", "hooks": [{"type": "command", "command": "'/opt/lore bin/lorectl' hook session-start"}]}],
             "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "lorectl hook prompt"}]}],
             "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "other"}]},
-                {"matcher": "Bash|Edit|Write", "hooks": [{"type": "command", "command": "lorectl hook pre-tool"}]}]
+                {"matcher": "Bash|Edit|Write", "hooks": [{"type": "command", "command": "lorectl hook pre-tool"}]}],
+            "SessionEnd": [{"hooks": [{"type": "command", "command": "lorectl hook session-end"}]}]
         }}"#,
     )
     .unwrap();
@@ -268,6 +287,7 @@ Claude Code  <tmp>/claude
   Session hook  connected (<tmp>/claude/settings.json, hooks.SessionStart)
   Prompt hook   connected (<tmp>/claude/settings.json, hooks.UserPromptSubmit)
   Tool hook     connected (<tmp>/claude/settings.json, hooks.PreToolUse)
+  End hook      connected (<tmp>/claude/settings.json, hooks.SessionEnd)
 Codex  <tmp>/codex
 {}",
             rows("agent not found")
@@ -298,7 +318,7 @@ fn codex_connected_through_config_toml_once_approved() {
     let tmp = tempfile::tempdir().unwrap();
     fs::create_dir_all(tmp.path().join("codex")).unwrap();
     let config = tmp.path().join("codex/config.toml");
-    // Codex's own approvals for these three hooks: the hashes it records,
+    // Codex's own approvals for these four hooks: the hashes it records,
     // computed independently of lorectl (and checked against real Codex
     // approvals) by the scheme in `codex_hook_hash`.
     let approvals = [
@@ -313,6 +333,10 @@ fn codex_connected_through_config_toml_once_approved() {
         (
             "pre_tool_use",
             "da7d8020b5cef74096679d984b0d22e605fdd6140bb99d0a65f569211696237e",
+        ),
+        (
+            "session_end",
+            "b37ff8176377b9018949e615867d73ad4709ebe0d0101a61a1c7ca5c6d74f3e3",
         ),
     ]
     .map(|(event, hash)| {
@@ -350,6 +374,12 @@ matcher = \"Bash|apply_patch\"
 [[hooks.PreToolUse.hooks]]
 type = \"command\"
 command = \"lorectl hook pre-tool\"
+
+[[hooks.SessionEnd]]
+[[hooks.SessionEnd.hooks]]
+type = \"command\"
+command = \"lorectl hook session-end\"
+timeout = 3
 ",
     )
     .unwrap();
@@ -364,6 +394,7 @@ Codex  <tmp>/codex
   Session hook  connected (<tmp>/codex/config.toml, hooks.SessionStart)
   Prompt hook   connected (<tmp>/codex/config.toml, hooks.UserPromptSubmit)
   Tool hook     connected (<tmp>/codex/config.toml, hooks.PreToolUse)
+  End hook      connected (<tmp>/codex/config.toml, hooks.SessionEnd)
 ",
             rows("agent not found")
         )
@@ -495,6 +526,7 @@ Claude Code  <tmp>/home/.claude
   Session hook  not connected
   Prompt hook   not connected
   Tool hook     not connected
+  End hook      not connected
 Codex  <tmp>/home/.codex
 {}\
 {CLAUDE_MCP_FIX}
@@ -583,7 +615,7 @@ fn a_disabled_lore_plugin_connects_nothing() {
     install_both_plugins(tmp.path(), false);
     let out = connect(tmp.path(), |_| {});
     assert!(!out.contains("plugin"), "{out}");
-    assert_eq!(out.matches("not connected").count(), 8, "{out}");
+    assert_eq!(out.matches("not connected").count(), 10, "{out}");
 }
 
 #[test]

@@ -104,9 +104,30 @@ fn each_plugin_runs_the_session_start_hook() {
                 .unwrap()
                 .keys()
                 .collect::<Vec<_>>(),
-            ["PreToolUse", "SessionStart", "UserPromptSubmit"],
-            "{dir} hooks session start, each prompt, and each edit"
+            [
+                "PreToolUse",
+                "SessionEnd",
+                "SessionStart",
+                "UserPromptSubmit"
+            ],
+            "{dir} hooks session start, each prompt, each edit, and session end"
         );
+    }
+}
+
+#[test]
+fn each_plugin_queues_the_ended_session() {
+    // Codex hashes a SessionEnd hook's timeout as at most 3, so its plugin
+    // asks for 3, and the trust lorectl connect computes matches Codex's.
+    for (dir, timeout) in [("plugins/claude-code", 5), ("plugins/codex", 3)] {
+        let hooks = read_json(&repo_root().join(dir).join("hooks/hooks.json"));
+        let end = &hooks["hooks"]["SessionEnd"];
+        assert_eq!(end.as_array().unwrap().len(), 1, "{dir}");
+        let hook = &end[0]["hooks"][0];
+        assert_eq!(hook["type"], "command", "{dir}");
+        assert_eq!(hook["command"], "lorectl hook session-end", "{dir}");
+        assert_eq!(hook["timeout"], timeout, "{dir}");
+        assert!(end[0].get("matcher").is_none(), "{dir}");
     }
 }
 
