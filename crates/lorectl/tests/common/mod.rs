@@ -52,7 +52,7 @@ pub fn db_path(archive: &Path) -> PathBuf {
 
 /// Run `command` the way a person does, with a terminal on its stdin, typing
 /// `input` (whole lines) and then the end-of-input key. Stdout and stderr are
-/// piped. `mem accept`, `mem retire`, and `init --review` refuse any other
+/// piped. `mem retire` and other terminal-only commands refuse any other
 /// stdin.
 pub fn on_a_terminal(command: &mut Command, input: &str) -> Output {
     use rustix::fs::{Mode, OFlags};

@@ -40,14 +40,6 @@ Memory (lorectl mem <SUBCOMMAND> [--vault <DIR>]):
                       its note is still recalled), and any two active notes
                       with near-identical titles (session start shows one;
                       retire the other yourself)
-    propose           File an agent proposal; the body is read from stdin.
-                      --agent, --session, --type, --title [--scope S]
-                      [--anchor PATH[:LINES]]... [--updates|--extends|--derives ID]
-    inbox             List pending proposals, each with its source session
-                      and a redacted excerpt from the archive [--json]
-    accept <ID>       Write a proposal as a note, one commit [--as <slug>];
-                      needs a terminal on stdin
-    reject <ID>       Decline a proposal --reason <TEXT>; the vault is untouched
     log [--since 7d]  Show policy decisions, scopes, receipt IDs and undo IDs
     undo [ID]         Withdraw one policy filing, preserving later edits
     policy-store [DIR] Show or move the policy journal and shadow sample to an existing SSD directory
@@ -198,7 +190,6 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
         return crate::review::run(
             sub,
             &invocation.rest,
-            invocation.json,
             USAGE,
             invocation.archive.as_deref(),
             invocation.vault.as_deref(),

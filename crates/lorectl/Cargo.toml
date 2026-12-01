@@ -63,6 +63,5 @@ jsonc-parser = { version = "0.34", features = ["cst", "serde_json"] }
 zstd = { version = "0.14", default-features = false }
 
 [dev-dependencies]
-# A pseudo-terminal for the tests that run `mem accept`, `mem retire`, and
-# `init --review` as a person would.
+# A pseudo-terminal for tests of terminal-only commands such as `mem retire`.
 rustix = { version = "1", features = ["pty"] }

@@ -135,23 +135,10 @@ impl CliError {
                 Some("wait for the other process to finish, then run it again")
             }
             CliError::NotARepository => Some("run it from inside a Git repository"),
-            CliError::NotATerminal(_) => Some(
-                "agents propose notes and a person decides; ask the person to run it in their own terminal",
-            ),
+            CliError::NotATerminal(_) => Some("run this command in your own terminal"),
             CliError::Memory(error) => vault_advice(error),
             CliError::Review(ReviewError::Dirty(_)) => {
                 Some("commit or discard your edit to that note, then run it again")
-            }
-            CliError::Review(ReviewError::Vault(VaultError::Conflict(_))) => {
-                Some("accept it under another name with `--as <slug>`")
-            }
-            CliError::Review(ReviewError::NoProposal(_))
-            | CliError::Review(ReviewError::Decided(..))
-            | CliError::Review(ReviewError::DuplicateProposal(_)) => {
-                Some("run `lorectl mem inbox` to see what is waiting")
-            }
-            CliError::Review(ReviewError::BadSlug(_)) => {
-                Some("give a slug of lowercase letters, digits, and single `-`")
             }
             CliError::Review(ReviewError::Vault(error))
             | CliError::Review(ReviewError::Inbox(InboxError::Vault(error))) => vault_advice(error),
@@ -618,39 +605,6 @@ mod tests {
         assert_eq!(
             ambiguous.advice(),
             Some("give the note's id or its full path in the vault")
-        );
-    }
-
-    #[test]
-    fn review_errors_give_inbox_and_slug_advice() {
-        let no_prop =
-            CliError::Review(ReviewError::NoProposal("01JC0000000000000000000000".into()));
-        assert_eq!(
-            no_prop.advice(),
-            Some("run `lorectl mem inbox` to see what is waiting")
-        );
-
-        let decided = CliError::Review(ReviewError::Decided(
-            "01JC0000000000000000000000".into(),
-            "accepted",
-        ));
-        assert_eq!(
-            decided.advice(),
-            Some("run `lorectl mem inbox` to see what is waiting")
-        );
-
-        let dup = CliError::Review(ReviewError::DuplicateProposal(
-            "01JC0000000000000000000000".into(),
-        ));
-        assert_eq!(
-            dup.advice(),
-            Some("run `lorectl mem inbox` to see what is waiting")
-        );
-
-        let bad_slug = CliError::Review(ReviewError::BadSlug("Bad/Slug".into()));
-        assert_eq!(
-            bad_slug.advice(),
-            Some("give a slug of lowercase letters, digits, and single `-`")
         );
     }
 }
