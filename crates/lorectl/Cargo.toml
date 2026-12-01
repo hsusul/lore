@@ -60,6 +60,7 @@ sha2 = "0.10"
 rustix = { version = "1", features = ["fs"] }
 
 tempfile = "3"
+jsonc-parser = { version = "0.34", features = ["cst", "serde_json"] }
 
 [dev-dependencies]
 # A pseudo-terminal for the tests that run `mem accept`, `mem retire`, and
