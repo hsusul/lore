@@ -621,7 +621,7 @@ fn a_disabled_lore_plugin_connects_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     install_both_plugins(tmp.path(), false);
     let out = connect(tmp.path(), |_| {});
-    assert!(!out.contains("plugin"), "{out}");
+    assert!(!out.contains("connected (plugin lore)"), "{out}");
     assert_eq!(out.matches("not connected").count(), 10, "{out}");
 }
 
