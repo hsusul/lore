@@ -1,9 +1,9 @@
 use super::{ExistingNote, Operation, VerifiedOp};
 use crate::pause::Pauses;
-use lore_memory::learner_write;
 use lore_memory::note::{Note, NoteDate, NoteId, RepoKey, RepoName, Scope, SourceRef, Status};
 use lore_memory::repo::RepoContext;
 use lore_memory::vault::{Vault, WriteLock};
+use lore_memory::{duplicates, learner_write};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -154,7 +154,7 @@ pub(super) fn write(
     finish_pending(vault, &lock)?;
     let all = vault.notes().map_err(err)?;
     let (_, events) = log(vault)?;
-    let mut changes = Vec::new();
+    let mut changes: Vec<Change> = Vec::new();
     let mut paths = HashSet::new();
     let mut batch_keys = HashSet::new();
     for v in ops {
@@ -187,7 +187,44 @@ pub(super) fn write(
         if !batch_keys.insert(op_key.clone()) {
             return Err("duplicate learner operation".into());
         }
-        let (mut note, before, old_path) = if let Some(id) = target {
+        // A second add may corroborate a note this same batch has not committed yet.
+        let pending = if let Operation::Add { title, body, .. } = &v.op {
+            changes.iter().rev().find_map(|c| {
+                let n = Note::parse(&c.after).ok()?;
+                (n.status == Status::Active
+                    && duplicates::near_identical(&n.title, title)
+                    && duplicates::agrees_with_note(&n, body))
+                .then_some((c, n))
+            })
+        } else {
+            None
+        };
+        let duplicate = match (&v.op, &pending) {
+            (Operation::Add { title, body, .. }, None) => {
+                duplicates::learner_duplicate(vault, &lock, &key, &all, title, body, |note| {
+                    events
+                        .iter()
+                        .rev()
+                        .find(|e| e["id"] == note.id.as_str())
+                        .is_some_and(|e| e["receipt"].as_str() == Some(receipt.as_str()))
+                })
+                .map_err(err)?
+            }
+            _ => None,
+        };
+        // Retain the original add key above, even when its recorded operation is an update.
+        let target = duplicate
+            .map(|note| note.id.as_str())
+            .or_else(|| target.map(String::as_str));
+        let chained = pending.is_some();
+        let kind = if duplicate.is_some() || chained {
+            "update"
+        } else {
+            kind
+        };
+        let (mut note, before, old_path) = if let Some((change, n)) = pending {
+            (n, Some(change.after.clone()), Some(change.path.as_str()))
+        } else if let Some(id) = target {
             let mut matches = all.iter().filter(|(_, n)| n.id.as_str() == id);
             let (path, note) = matches.next().ok_or("unknown learner target")?;
             if matches.next().is_some()
@@ -202,9 +239,10 @@ pub(super) fn write(
                 return Err(format!("learner target {id} changed while reading"));
             }
             let digest = hash(&raw);
-            if !expected
-                .iter()
-                .any(|e| e.id == *id && e.fingerprint == digest)
+            if duplicate.is_none()
+                && !expected
+                    .iter()
+                    .any(|e| e.id == id && e.fingerprint == digest)
             {
                 return Err(format!("learner target {id} changed since selection"));
             }
@@ -212,9 +250,13 @@ pub(super) fn write(
                 && events
                     .iter()
                     .rev()
-                    .find(|e| e["id"] == id.as_str() && e["after_hash"].is_string())
+                    .find(|e| e["id"] == id && e["after_hash"].is_string())
                     .is_none_or(|e| e["after_hash"] != digest)
             {
+                if duplicate.is_some() {
+                    // The owner already has this instruction. Keep the edited file intact.
+                    continue;
+                }
                 return Err(format!("preserving owner edits to {id}"));
             }
             (note.clone(), Some(raw), Some(path.as_str()))
@@ -232,15 +274,17 @@ pub(super) fn write(
             {
                 return Err("a learned note needs a single-line title and a body".into());
             }
-            let history = note
-                .body
-                .split_once(RECEIPTS)
-                .map(|(_, past)| past)
-                .unwrap_or("");
-            note.body = format!("{}{RECEIPTS}{history}", body.trim_end());
-            note.title.clone_from(title);
-            if before.is_none() {
-                note.add_title_alias();
+            if duplicate.is_none() && !chained {
+                let history = note
+                    .body
+                    .split_once(RECEIPTS)
+                    .map(|(_, past)| past)
+                    .unwrap_or("");
+                note.body = format!("{}{RECEIPTS}{history}", body.trim_end());
+                note.title.clone_from(title);
+                if before.is_none() {
+                    note.add_title_alias();
+                }
             }
         } else {
             note.status = Status::Retired;
@@ -258,13 +302,20 @@ pub(super) fn write(
             "\n{} · {} · {}\n\n{}\n",
             v.date, source, scope, receipt
         ));
-        let path = old_path
-            .map(str::to_owned)
-            .unwrap_or_else(|| note.rel_path());
-        if !paths.insert(path.clone()) {
-            return Err(format!("multiple operations target {path}"));
+        let path = old_path.map(str::to_owned).unwrap_or_else(|| {
+            let slug = note.rel_path();
+            if all.iter().any(|(path, _)| path == &slug) || paths.contains(&slug) {
+                format!("{}/{}.md", note.dir(), note.id.as_str())
+            } else {
+                slug
+            }
+        });
+        if !chained {
+            if !paths.insert(path.clone()) {
+                return Err(format!("multiple operations target {path}"));
+            }
+            learner_write::check(vault, &lock, &path, before.as_deref()).map_err(err)?;
         }
-        learner_write::check(vault, &lock, &path, before.as_deref()).map_err(err)?;
         let after = note.render();
         Note::parse(&after).map_err(err)?;
         let event = json!({"op":kind,"key":op_key,"id":note.id.as_str(),"title":note.title,
@@ -326,6 +377,112 @@ mod tests {
             op,
             date: "2026-01-02".into(),
         }
+    }
+
+    #[test]
+    fn repeated_adds_attach_receipts_without_overwriting_or_crossing_scopes() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().join("project");
+        fs::create_dir(&cwd).unwrap();
+        git(&cwd, &["init", "-q"]);
+        git(
+            &cwd,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://example.invalid/team/proj.git",
+            ],
+        );
+        let (vault, _) = Vault::init(&dir.path().join("vault")).unwrap();
+        let add = |title: &str, body: &str, quote: &str| {
+            verified(Operation::Add {
+                title: title.into(),
+                body: body.into(),
+                receipt: quote.into(),
+            })
+        };
+        let run =
+            |ops: &[VerifiedOp]| write(&vault, &cwd, "codex", "demo", &Pauses::default(), ops, &[]);
+        let body = "use short labels for every synthetic fixture.";
+        let first = add("Short fixture labels", body, "Keep fixture labels short.");
+        let second = add("Short fixture labels", body, "Short labels again please.");
+        run(&[first, second]).unwrap();
+        let corroborate = || {
+            add(
+                "Short labels for fixtures",
+                "Please use short labels for each synthetic fixture.",
+                "Please use short labels.",
+            )
+        };
+        run(&[corroborate()]).unwrap();
+        run(&[corroborate()]).unwrap();
+        let paraphrase = || {
+            add(
+                "Short labels for fixtures",
+                "Keep labels short when creating synthetic fixtures.",
+                "Please use short labels.",
+            )
+        };
+        for _ in 0..2 {
+            write(
+                &vault,
+                &cwd,
+                "codex",
+                "later",
+                &Pauses::default(),
+                &[paraphrase()],
+                &[],
+            )
+            .unwrap();
+        }
+        let notes = vault.notes().unwrap();
+        assert_eq!(notes.len(), 1);
+        let (path, note) = &notes[0];
+        assert_eq!(note.title, "Short fixture labels");
+        assert!(note.body.contains("Please use short labels."));
+        assert!(note.body.contains("Short labels again please."));
+        let events = log(&vault).unwrap().1;
+        assert_eq!(
+            events
+                .iter()
+                .map(|e| e["op"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["add", "update", "update", "update"]
+        );
+        assert!(events.iter().all(|e| e["id"] == note.id.as_str()));
+
+        let bytes = vault
+            .read(path)
+            .unwrap()
+            .replace("Short fixture labels", "Short labels for fixtures");
+        fs::write(vault.root().join(path), &bytes).unwrap();
+        run(&[add(
+            "Short labels for fixtures",
+            body,
+            "Use the same short labels.",
+        )])
+        .unwrap();
+        assert_eq!(vault.read(path).unwrap(), bytes);
+        assert_eq!(log(&vault).unwrap().1.len(), 4);
+        run(&[add(
+            "Short fixture labels",
+            "Never use short labels for any synthetic fixture.",
+            "Use full labels instead.",
+        )])
+        .unwrap();
+        assert_eq!(vault.notes().unwrap().len(), 2);
+        git(
+            &cwd,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "https://example.invalid/team/other.git",
+            ],
+        );
+        run(&[corroborate()]).unwrap();
+        assert_eq!(vault.notes().unwrap().len(), 3);
     }
 
     #[test]
