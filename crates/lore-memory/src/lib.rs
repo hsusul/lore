@@ -24,6 +24,7 @@ pub mod anchor;
 pub mod considered;
 pub mod contest;
 pub mod duplicates;
+pub mod encoder;
 pub mod enforce;
 pub mod eval;
 pub mod filing;
