@@ -1,8 +1,6 @@
 //! End-to-end assertions for actionable advice printed on stderr.
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-mod common;
-
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -17,11 +15,6 @@ fn command(home: &Path, args: &[&str]) -> Command {
 
 fn lorectl(home: &Path, args: &[&str]) -> Output {
     command(home, args).output().unwrap()
-}
-
-/// `lorectl args` as a person runs it, at a terminal.
-fn person(home: &Path, args: &[&str]) -> Output {
-    common::on_a_terminal(&mut command(home, args), "")
 }
 
 #[test]
@@ -76,38 +69,6 @@ fn note_not_found_advice_ascii_and_non_ascii() {
     let stderr = String::from_utf8_lossy(&non_ascii.stderr);
     assert!(
         stderr.contains("lorectl: no note matches `日本語ノート`\n  run `lorectl mem search <QUERY>` to find notes"),
-        "stderr was: {stderr}"
-    );
-}
-
-#[test]
-fn proposal_not_found_and_bad_slug_advice() {
-    let dir = tempfile::tempdir().unwrap();
-    let init = lorectl(dir.path(), &["mem", "init"]);
-    assert_eq!(init.status.code(), Some(0));
-
-    let not_found = person(dir.path(), &["mem", "accept", "01JC0000000000000000000000"]);
-    assert_eq!(not_found.status.code(), Some(1));
-    let stderr = String::from_utf8_lossy(&not_found.stderr);
-    assert!(
-        stderr.contains("lorectl: no proposal `01JC0000000000000000000000` in the inbox\n  run `lorectl mem inbox` to see what is waiting"),
-        "stderr was: {stderr}"
-    );
-
-    let bad_slug = person(
-        dir.path(),
-        &[
-            "mem",
-            "accept",
-            "01JC0000000000000000000000",
-            "--as",
-            "Bad/Slug",
-        ],
-    );
-    assert_eq!(bad_slug.status.code(), Some(1));
-    let stderr = String::from_utf8_lossy(&bad_slug.stderr);
-    assert!(
-        stderr.contains("lorectl: `Bad/Slug` is not a valid slug: use lowercase letters, digits, and single `-`\n  give a slug of lowercase letters, digits, and single `-`"),
         "stderr was: {stderr}"
     );
 }

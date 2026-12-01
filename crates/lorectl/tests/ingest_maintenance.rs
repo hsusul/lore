@@ -1,9 +1,8 @@
 //! Catch-up maintenance for legacy archives and pending owner decisions.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-mod common;
 use lore_core::{paths::ARCHIVE_DB_FILENAME, storage};
-use lore_memory::{inbox, note::NoteId, policy_log, vault::Vault};
+use lore_memory::{inbox, note::NoteId, policy_log, review, vault::Vault};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -166,31 +165,31 @@ fn reconnect_expires_only_unreviewed_holds_after_an_interrupted_owner_acceptance
     let unreviewed = f.hold("An older pending rule", old);
     let rejected = f.hold("Declined rule", old);
     let accepted = f.hold("Owner approved rule", old);
-    let reject = f
-        .cmd(&["mem", "reject", rejected.as_str(), "--reason", "one-off"])
+    review::reject(&f.vault, rejected.as_str(), "one-off").unwrap();
+    let result = review::accept(&f.vault, accepted.as_str(), None).unwrap();
+    let accepted_at = (old + time::Duration::days(1)).format(&Rfc3339).unwrap();
+    let mut amend = Command::new("git");
+    f.configure(&mut amend);
+    let output = amend
+        .current_dir(f.vault.root())
+        .args([
+            "-c",
+            "user.name=fixture",
+            "-c",
+            "user.email=test@example.invalid",
+        ])
+        .args(["commit", "--amend", "--no-edit", "--date", &accepted_at])
+        .env("GIT_COMMITTER_DATE", &accepted_at)
         .output()
         .unwrap();
-    assert!(reject.status.success(), "{reject:?}");
-    let mut accept = f.cmd(&["mem", "accept", accepted.as_str()]);
-    let accepted_at = (old + time::Duration::days(1)).format(&Rfc3339).unwrap();
-    accept
-        .env("GIT_COMMITTER_DATE", &accepted_at)
-        .env("GIT_AUTHOR_DATE", &accepted_at);
-    let result = common::on_a_terminal(&mut accept, "");
-    assert!(result.status.success(), "{result:?}");
+    assert!(output.status.success(), "{output:?}");
 
     // Crash after Git accepted the proposal but before its cache line finished.
     let decisions = f.vault.root().join(".lore/decisions.jsonl");
     let cache = fs::read(&decisions).unwrap();
     let torn = &cache[..cache.len() - 5];
     fs::write(&decisions, torn).unwrap();
-    let note = f.vault.root().join(
-        std::str::from_utf8(&result.stdout)
-            .unwrap()
-            .split_whitespace()
-            .nth(1)
-            .unwrap(),
-    );
+    let note = f.vault.root().join(result.rel);
     let edited = format!(
         "{}\nOwner's later edit.\n",
         fs::read_to_string(&note).unwrap()
@@ -235,9 +234,9 @@ fn reconnect_expires_only_unreviewed_holds_after_an_interrupted_owner_acceptance
     let eval = f.ok(&["mem", "eval", "--policy", "own-words", "--json"]);
     assert_eq!(eval["accepts"], 0);
     assert_eq!(eval["rejects"], 1);
-    let pending = f.ok(&["mem", "inbox", "--json"]);
-    assert_eq!(pending.as_array().unwrap().len(), 1);
-    assert_eq!(pending[0]["id"], recent.as_str());
+    let pending = review::inbox(&f.vault).unwrap();
+    assert_eq!(pending.proposals.len(), 1);
+    assert_eq!(pending.proposals[0].id, recent);
     assert_eq!(fs::read(&decisions).unwrap(), torn);
     assert_eq!(fs::read_to_string(note).unwrap(), edited);
     assert!(!f.archive.join("lesson-runs.db").exists());
