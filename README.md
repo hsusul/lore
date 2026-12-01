@@ -398,6 +398,29 @@ Replays are built to share Claude Code's prompt cache, which keeps writes for an
 
 Most of a replay's cost is the first run of each case writing the whole earlier session into the cache. `run --trim N` and `sweep --trim N` keep the last N user and assistant lines whole and, in every earlier one, replace each tool result's output with `[tool output omitted in replay: <length> characters]` and each image with `[image omitted in replay]`. Tool call ids, assistant text, and tool calls stay, and the trimming is the same for every arm, so the arms still share the cache. On 20 real cases, `--trim 20` removed 62% of the message content in the prefix. `run.json` records `model`, `trim`, and `max_turns`, and `grade` copies them. `report` refuses grades that mix harness versions, models, trims, or turn caps unless `--settings model=haiku,trim=20,max_turns=6` (or `--harness N`) picks one group, and names the group in its header.
 
+## Repeat-mistake benchmark
+
+Across 12 synthetic tasks, the answering model repeated a corrected decision six times without project memory. Lore and a plain `CLAUDE.md` tied with zero repeats.
+
+| Context supplied | Repeats / opportunities | Repeat rate |
+| --- | ---: | ---: |
+| No project memory | 6/12 | 50% |
+| Plain `CLAUDE.md` | 0/12 | 0% |
+| Lore hook output | 0/12 | 0% |
+
+The December 1, 2026 run tested two phrasings each of six repository conventions covering archive format, test placement, and latency units. Both memory conditions started with the same active rules. Each of the 36 trials used a fresh hosted Codex agent that received the task and its assigned context. The scorer checked its JSON choice against a held-out answer. All 12 cases had a scored answer in every condition.
+
+This measures following supplied rules on closed-choice tasks. Learning rules from live sessions and repeat rates in everyday work remain unmeasured here. The host did not expose the exact model revision, seed, or decoding settings.
+
+Reproduce the table from the saved responses using Python 3 at the repository root.
+
+```sh
+results=bench/repeat-mistakes/results/2026-12-01
+scripts/bench-repeat-mistakes score "$results/plan.json" "$results/decisions.json"
+```
+
+To collect new observations, prepare fresh trial workspaces with a built Lore binary and run one isolated answering session per trial. [Trial collection instructions](bench/repeat-mistakes/README.md)
+
 ## Development
 
 `scripts/synth-archive.sh` writes a fake Claude Code and Codex profile to test against. Never point a development run at your real history. Set `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `LORE_ARCHIVE_DIR`, and `LORE_VAULT_DIR` first.
