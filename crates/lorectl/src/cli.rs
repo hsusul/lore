@@ -138,7 +138,9 @@ impl Command {
             Command::Search => "Full-text search across archived sessions",
             Command::Hook => "Agent hook entry point; run by an agent, not a person",
             Command::Log => "Show learned note changes, their IDs, and why they changed",
-            Command::Report => "Corrections, lessons, delivery, and repeats over a window",
+            Command::Report => {
+                "Summarize learned notes, undo events, and repeated receipts over a window"
+            }
             Command::Mcp => "MCP server on stdin/stdout; run by an agent, not a person",
             Command::Skills => "`ls` every agent skill folder, or `doctor` to report problems",
             Command::Mem => "Memory notes in a git vault; see Memory below",
