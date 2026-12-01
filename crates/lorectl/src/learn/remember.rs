@@ -109,7 +109,8 @@ mod tests {
                 json!({"type":"user", "sessionId":session, "uuid":"turn-record", "userType":"external", "cwd":cwd, "timestamp":ts, "message":{"role":"user","content":text}}),
             ],
             Agent::Codex => vec![
-                json!({"type":"session_meta","payload":{"id":session,"cwd":cwd}}),
+                json!({"type":"session_meta","payload":{"id":session,"source":"cli","cwd":cwd}}),
+                json!({"type":"turn_context","timestamp":ts,"payload":{"turn_id":"fixture-turn","cwd":cwd}}),
                 json!({"type":"response_item","timestamp":ts,"payload":{"type":"message","role":"user","content":[{"type":"input_text","text":text}],"internal_chat_message_metadata_passthrough":{"content_item_metadata":[{"provenance":{"type":"user"}}],"content_item_kinds":["user.text"]}}}),
             ],
         };
