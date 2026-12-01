@@ -57,6 +57,16 @@ jobs:
         env:
           LORE_EGRESS_REQUIRE_RUNTIME: "1"
         run: ./scripts/egress-check.sh
+      - name: Exercise experimental prompt recall with denied networking and trace attempts
+        run: |
+          cargo build --locked --release -p lorectl --features recall-experiment
+          sudo apt-get update -qq && sudo apt-get install -y strace
+          trace=$(mktemp)
+          unshare --user --map-current-user --net -- strace -f -qq -e trace=network -o "$trace" \
+            python3 -B scripts/test-recall-experiment.py target/release/lorectl
+          if grep -E 'socket\(AF_INET6?[,)]|connect\(.*(systemd/resolve|nscd/socket|mDNSResponder)' "$trace"; then
+            exit 1
+          fi
 
   scale:
     # The ~1M-message search benchmark. Heavy (minutes), hardware-sensitive, and

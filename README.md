@@ -73,7 +73,7 @@ lorectl init --review
 
 It offers each proposal to accept, reject, or skip, then each lesson it mined itself to accept, edit, or skip. `--no-review` only lists them. From the next session on, the plugin's hooks show the accepted notes to the agent, each with a freshness label: at session start, next to a prompt they match, and before an edit to a file they are anchored to. [Plugins](#plugins) says what each hook does.
 
-Without the plugin, or for Codex, run `lorectl connect`. It says whether each agent runs the MCP server and the three hooks, and prints the exact command or config to add for each one missing. A piece an enabled plugin runs reads as `connected (plugin <name>)`, with nothing to add. Codex runs a hook only after you approve it, so a Codex hook that is configured but not yet approved reads as `configured but not approved (Codex skips it)`; approve it by starting `codex` and choosing "Trust all and continue" (or "Review hooks") at the "Hooks need review" prompt, or with `/hooks` in a running session. It reads the agents' config files and writes none. `lorectl help mem` prints the memory commands alone.
+Without the plugin, or for Codex, run `lorectl connect`. It says whether each agent runs the MCP server and the four hooks, and prints the exact command or config to add for each one missing. A piece an enabled plugin runs reads as `connected (plugin <name>)`, with nothing to add. Codex runs a hook only after you approve it, so a Codex hook that is configured but not yet approved reads as `configured but not approved (Codex skips it)`; approve it by starting `codex` and choosing "Trust all and continue" (or "Review hooks") at the "Hooks need review" prompt, or with `/hooks` in a running session. It reads the agents' config files and writes none. `lorectl help mem` prints the memory commands alone.
 
 ### Moving from the desktop app
 
@@ -185,6 +185,10 @@ lorectl mem retire <NOTE> --reason "<TEXT>"
 
 `mem accept`, `mem retire`, and `lorectl init --review` run only with a terminal on stdin. An agent's shell tool, such as Claude Code's, runs a command without one, so there they exit 1 and write nothing. This keeps an agent from accepting its own proposal by accident; it is not a lock, since an agent that asks for a terminal, or runs `mem add`, can still get past it.
 
+Suspend a note with `mem contest <NOTE> --scope global|repo:<key> --reason <TEXT>`. A global note can be suspended in one repository and continue to apply elsewhere. To restore delivery, run `mem resolve-contest` with the same note, scope and a reason. Both commands require a terminal. The note records contested scopes in its frontmatter and the reason in its timeline. Session start, prompt recall, anchored edit hints, MCP and tool enforcement honor these scopes after reindexing and while the archive is offline. When a possible rewording cannot be ruled out, proposals in an overlapping scope stay in review.
+
+`mem contest-sync` reconciles complete, archived human withdrawals in an identified repository. The exact instruction `Stop applying Lore note <ID> in this repository.` names the note and scope. `Stop applying this rule: <exact note title>` also requires delivery or enforcement of that note in the same session before the withdrawal. Ambiguous titles stay unchanged. An explicit resolution takes precedence over earlier receipts.
+
 Under each proposal, `mem inbox` prints its receipt: the archived session it came from, that session's date, and a short redacted excerpt of the passage that shares the most words with the proposal. With no archive, or a session the archive does not hold, it says so in one line. `--json` carries the same as `receipt`.
 
 `mem inbox` marks each proposal's source `(verified)` when the archive held that agent's session at the time the proposal was filed, and `(unverified)` otherwise. Proposals filed with `mem propose`, or before Lore recorded this, are unverified.
@@ -265,7 +269,7 @@ Run `lorectl help archive` for database backups, scheduled maintenance, custom t
 
 ### Plugins
 
-`plugins/` holds a plugin for each agent. Each one runs three hooks, and the agent passes each its hook JSON on stdin:
+`plugins/` holds a plugin for each agent. Each one runs four hooks, and the agent passes each its hook JSON on stdin:
 
 - `lorectl hook session-start` when a session starts. Its output becomes context the session starts with: a warning about agent work at risk, up to 10 memory notes with their freshness labels and how many more `recall_memory` lists, and `Lore session: <ID>` when the archive holds the session. An agent that passes that id to `propose_memory` gets its proposals marked verified. A session started since the last scan gets no id line. In a repository, its notes and your global notes share the 10, with at least 4 for global notes when there are that many. When more notes apply than fit, the ones recent sessions were shown least go first, so every note reaches an agent within a few sessions. Of two notes with near-identical titles, only one is shown.
 - `lorectl hook prompt` when a person sends a prompt. It adds up to 3 notes that hold at least two of the prompt's content words, or whose title holds its only one, and that the session has not been shown yet. A prompt like "yes" adds nothing.

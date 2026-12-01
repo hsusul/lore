@@ -27,10 +27,10 @@ use crate::note::Note;
 
 pub const INDEX_FILE: &str = "index.db";
 const TEMP_FILE: &str = "index.db.tmp";
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 const SCHEMA: &str = "CREATE VIRTUAL TABLE notes USING fts5(
     path UNINDEXED, id UNINDEXED, slug UNINDEXED, scope UNINDEXED,
-    note_type UNINDEXED, status UNINDEXED, title, body, timeline, lesson,
+    note_type UNINDEXED, status UNINDEXED, title, body, timeline, lesson, contested_scopes UNINDEXED,
     tokenize = 'porter unicode61'
 );
 CREATE TABLE files (
@@ -255,7 +255,7 @@ impl Index {
         };
         let statement = self.conn.prepare_cached(&format!(
             "{SELECT_HITS} WHERE notes MATCH ?1 AND status = 'active'
-               AND scope IN ('global', ?3) ORDER BY score, path LIMIT ?2"
+               AND scope IN ('global', ?3) AND NOT EXISTS (SELECT 1 FROM json_each(notes.contested_scopes) WHERE value IN ('global', ?3)) ORDER BY score, path LIMIT ?2"
         ))?;
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         collect_hits(statement, params![fts, limit, repo.unwrap_or("global")])
@@ -277,7 +277,7 @@ impl Index {
         };
         let statement = self.conn.prepare_cached(&format!(
             "{SELECT_HITS} WHERE notes MATCH ?1 AND status = 'active'
-               AND scope IN ('global', ?3) ORDER BY score, path LIMIT ?2"
+               AND scope IN ('global', ?3) AND NOT EXISTS (SELECT 1 FROM json_each(notes.contested_scopes) WHERE value IN ('global', ?3)) ORDER BY score, path LIMIT ?2"
         ))?;
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         collect_hits(statement, params![fts, limit, repo.unwrap_or("global")])
@@ -312,7 +312,7 @@ impl Index {
     pub fn list_active(&self, repo: Option<&str>, limit: usize) -> Result<Vec<Hit>, IndexError> {
         let statement = self.conn.prepare_cached(
             "SELECT path, id, slug, scope, note_type, status, title, body, 0.0 FROM notes
-               WHERE status = 'active' AND scope IN ('global', ?2) ORDER BY path LIMIT ?1",
+               WHERE status = 'active' AND scope IN ('global', ?2) AND NOT EXISTS (SELECT 1 FROM json_each(notes.contested_scopes) WHERE value IN ('global', ?2)) ORDER BY path LIMIT ?1",
         )?;
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let mut hits = collect_hits(statement, params![limit, repo.unwrap_or("global")])?;
@@ -325,7 +325,7 @@ impl Index {
     /// How many active notes apply in `repo` (or globally if `None`).
     pub fn count_active(&self, repo: Option<&str>) -> Result<usize, IndexError> {
         let mut statement = self.conn.prepare_cached(
-            "SELECT count(*) FROM notes WHERE status = 'active' AND scope IN ('global', ?1)",
+            "SELECT count(*) FROM notes WHERE status = 'active' AND scope IN ('global', ?1) AND NOT EXISTS (SELECT 1 FROM json_each(notes.contested_scopes) WHERE value IN ('global', ?1))",
         )?;
         let count: i64 = statement.query_row(params![repo.unwrap_or("global")], |r| r.get(0))?;
         Ok(usize::try_from(count).unwrap_or_default())
@@ -420,8 +420,8 @@ fn collect_hits(
 }
 
 const INSERT: &str = "INSERT INTO notes
-    (path, id, slug, scope, note_type, status, title, body, timeline, lesson)
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)";
+    (path, id, slug, scope, note_type, status, title, body, timeline, lesson, contested_scopes)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)";
 const STAMP: &str = "INSERT OR REPLACE INTO files (path, size, mtime) VALUES (?1, ?2, ?3)";
 const SET_FINGERPRINT: &str = "INSERT OR REPLACE INTO meta (key, value) VALUES ('fingerprint', ?1)";
 
@@ -451,6 +451,12 @@ fn row<'a>(rel: &'a str, note: &'a Note) -> impl rusqlite::Params + 'a {
         statement,
         timeline,
         lesson,
+        serde_json::json!(note
+            .contested_scopes
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>())
+        .to_string(),
     )
 }
 
