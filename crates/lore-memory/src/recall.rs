@@ -464,10 +464,10 @@ mod hybrid_tests {
         let both = note(&scope, "amber valve tuning");
         let dense_only = note("global", "plumbing reference");
         let seen = note(&scope, "amber valve");
-        let foreign = note("repo:2222222222222222", "amber valve foreign");
+        let foreign = note("repo:2222222222222222", "amber pressure foreign");
         let mut retired = note("global", "amber valve retired");
         retired.status = Status::Retired;
-        let mut contested = note("global", "amber valve disputed");
+        let mut contested = note("global", "valve pressure disputed");
         contested.contested_scopes.push(Scope::Repo(repo.clone()));
         let index = Index::in_memory([
             ("a.md", &seen),
@@ -480,7 +480,7 @@ mod hybrid_tests {
         .unwrap();
         let result = candidates_with(
             &index,
-            "amber valve",
+            "amber valve pressure",
             Some(&repo),
             2,
             |id| id == seen.id.as_str(),
