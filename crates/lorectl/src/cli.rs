@@ -705,7 +705,7 @@ mod tests {
         assert_eq!(exit::exit_code(&err), USAGE);
         assert_eq!(
             err.to_string(),
-            "--vault works only with `lorectl init`, `lorectl mem`, `lorectl learn`, `lorectl lessons`, `lorectl report`, `lorectl log`"
+            "--vault works only with `lorectl init`, `lorectl mem`, `lorectl learn`, `lorectl lessons`, `lorectl report`, `lorectl log`, `lorectl pause`, `lorectl resume`"
         );
     }
 
