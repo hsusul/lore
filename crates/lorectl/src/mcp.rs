@@ -18,7 +18,8 @@
 //! them, so `recall_memory` and `read_note` pass every title, excerpt, and body
 //! through [`inbox::redact`] on the way out.
 //!
-//! `propose_memory` is the one tool that writes, and only through
+//! `remember` writes via the learner using an owner receipt from the calling native session.
+//! `propose_memory` files a proposal through
 //! [`inbox::propose`]: one redacted line in `<vault>/_inbox/<agent>-<session>.jsonl`,
 //! never a note. A person accepts it into memory.
 //!
@@ -29,6 +30,8 @@
 //! `isError` result the agent can read, rather than ending the server: an
 //! archive that appears later is picked up on the next call, because each call
 //! opens the database afresh.
+
+pub(crate) mod receipt_binding;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -147,7 +150,12 @@ struct Tool {
     input_schema: fn() -> Value,
     /// A string error is plain text, as the first two tools have always
     /// answered. Any other error is `{code, message, fix, field?}`.
-    call: fn(&Ctx, &Value) -> Result<Value, Value>,
+    call: Handler,
+}
+
+enum Handler {
+    Arguments(fn(&Ctx, &Value) -> Result<Value, Value>),
+    Request(fn(&Ctx, &Value, &Value) -> Result<Value, Value>),
 }
 
 /// What one connection knows beyond each request.
@@ -180,7 +188,7 @@ ANDed. Filters: agent:claude-code|codex, path:<file>, tool:<name>, model:<id>, r
 branch:<name>, commit:<sha>, before:<date>, after:<date>, has:error, has:patch. Returns \
 each matching session once with a redacted snippet and its match count.",
         input_schema: search_schema,
-        call: search_sessions,
+        call: Handler::Arguments(search_sessions),
     },
     Tool {
         name: "read_session",
@@ -188,7 +196,7 @@ each matching session once with a redacted snippet and its match count.",
 labelled by role, then any recorded patches. Paged; pass next_cursor back to continue. \
 Thinking and raw tool payloads are not included.",
         input_schema: read_schema,
-        call: read_session,
+        call: Handler::Arguments(read_session),
     },
     Tool {
         name: "recall_memory",
@@ -197,14 +205,14 @@ notes (conventions, pitfalls, decisions) for it, each labelled with whether its 
 still match. total counts every active note for the repo, so a reply may hold fewer notes \
 than total; pass query words to reach the others.",
         input_schema: recall_schema,
-        call: recall_memory,
+        call: Handler::Arguments(recall_memory),
     },
     Tool {
         name: "read_note",
         description: "Call when a recalled note's excerpt is not enough, or before proposing \
 an update to it.",
         input_schema: read_note_schema,
-        call: read_note,
+        call: Handler::Arguments(read_note),
     },
     Tool {
         name: "mine_candidates",
@@ -232,7 +240,7 @@ with signal: \"reply\" and its text cut to 600 characters: most correct nothing,
 those that correct the agent or state a standing rule. Results are paged: while next_cursor \
 is not null, call again with it, and read every page before you group anything.",
         input_schema: mine_schema,
-        call: mine_candidates,
+        call: Handler::Arguments(mine_candidates),
     },
     Tool {
         name: "propose_memory",
@@ -242,7 +250,13 @@ note. Retiring a note needs a person. Pass `enforce` only for a mechanical lesso
 violation shows in one tool call: a hook then denies a call its narrow pattern matches. A rule \
 an active note or a pending proposal already says is refused as `already_filed`.",
         input_schema: propose_schema,
-        call: propose_memory,
+        call: Handler::Arguments(propose_memory),
+    },
+    Tool {
+        name: "remember",
+        description: "Save a repository note using an exact quote from the person in this session.",
+        input_schema: receipt_binding::schema,
+        call: Handler::Request(receipt_binding::remember),
     },
 ];
 
@@ -475,7 +489,11 @@ fn call_tool(ctx: &Ctx, params: &Value) -> Result<Value, (i64, String)> {
         .find(|t| t.name == name)
         .ok_or_else(|| (INVALID_PARAMS, format!("unknown tool `{name}`")))?;
     let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
-    Ok(match (tool.call)(ctx, &arguments) {
+    let result = match tool.call {
+        Handler::Arguments(call) => call(ctx, &arguments),
+        Handler::Request(call) => call(ctx, &arguments, &params["_meta"]),
+    };
+    Ok(match result {
         Ok(value) => json!({
             "content": [{ "type": "text", "text": value.to_string() }],
             "structuredContent": value,
