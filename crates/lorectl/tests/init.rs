@@ -13,7 +13,16 @@ fn lorectl(home: &Path, args: &[&str]) -> Output {
 }
 
 fn command(home: &Path, args: &[&str]) -> Command {
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for name in ["claude", "codex"] {
+        let fake = bin.join(name);
+        std::fs::write(&fake, "#!/bin/sh\nexit 1\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     let mut command = Command::new(env!("CARGO_BIN_EXE_lorectl"));
+    command.env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
     command
         .args(args)
         .env("HOME", home)
@@ -120,9 +129,9 @@ fn archived_id(home: &Path, n: u32) -> String {
 
 const NEXT: &str = "\
 Next
-  Better lessons: in Claude Code, run /lore:lore-lessons, then lorectl init --review
-  Keep one:       lorectl mem mine --propose <id>, then lorectl mem accept
-  Connect agents: lorectl connect
+  Lesson runs    lorectl lessons log
+  Decisions      lorectl mem log
+  Agent setup    lorectl connect
 ";
 
 #[test]
@@ -179,6 +188,7 @@ fn init_creates_the_vault_scans_and_shows_the_lesson_then_reuses_both() {
             "Lore\n\
              Vault      created {vault}\n\
              Archive    scanned 4 new sessions from the last 30d in N s\n\
+             Learning   deferred: no signed-in lesson provider\n\
              {lessons}{NEXT}",
             vault = vault.display()
         )

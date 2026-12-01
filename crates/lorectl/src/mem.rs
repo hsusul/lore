@@ -21,6 +21,7 @@ use crate::exit::{self, CliError};
 /// `lorectl mem --help`, and `lorectl mem <SUB> --help`.
 pub const USAGE: &str = "\
 Memory (lorectl mem <SUBCOMMAND> [--vault <DIR>]):
+    auto              status, enable or disable a policy scope (see `mem auto --help`)
     init              Create the vault, a git repository Obsidian can open
     add <FILE>        Add a note file (`-` reads stdin); id, created, status,
                       and scope may be left out. The same file twice is one
@@ -200,6 +201,9 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
     let sub = invocation.operand.as_deref().unwrap_or_default();
     if matches!(sub, "log" | "undo" | "allow-refiling" | "policy-store") {
         return crate::policy_history::run(sub, invocation);
+    }
+    if sub == "auto" {
+        return crate::activation::command(invocation);
     }
     if sub == "mine" {
         return crate::mine::run(invocation, USAGE);

@@ -208,9 +208,9 @@ Options:
                       files first, and show lessons; default 60. The rest
                       waits for the next scan.
     --review          With `init`: offer each lesson to keep, skip, or edit.
-                      On by default when stdin is a terminal; `--no-review`
+                      Opt in at a terminal with `--review`. `--no-review`
                       turns it off. Refused without a terminal.
-    --vault <DIR>     With `init`, `mem`, and `report`: the vault directory.
+    --vault <DIR>     With `init`, `mem`, `lessons`, and `report`: the vault directory.
     -h, --help        Print this help.
     -V, --version     Print the version.
 
