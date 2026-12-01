@@ -93,7 +93,11 @@ const CLAUDE_HOOKS: [&str; 4] = [
     r#"merge this into {file}:
   {"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": {hook}, "timeout": 5}]}]}}"#,
     r#"merge this into {file}:
-  {"hooks": {"PreToolUse": [{"matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit", "hooks": [{"type": "command", "command": {hook}, "timeout": 5}]}]}}"#,
+  {"hooks": {"PreToolUse": [
+    {"matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit", "hooks": [{"type": "command", "command": {hook}, "timeout": 5}]},
+    {"matcher": "mcp__lore__remember", "hooks": [{"type": "command", "command": {hook}, "timeout": 5}]},
+    {"matcher": "mcp__plugin_lore_lore__remember", "hooks": [{"type": "command", "command": {hook}, "timeout": 5}]}
+  ]}}"#,
     r#"merge this into {file}:
   {"hooks": {"SessionEnd": [{"hooks": [{"type": "command", "command": {hook}, "timeout": 5}]}]}}"#,
 ];
@@ -582,14 +586,20 @@ fn find_mcp(
 /// `hooks.<event>[].hooks[].command` running `lorectl hook <sub>`, the shape
 /// both agents share.
 fn hook_entry(root: &Value, event: &str, sub: &str) -> Option<String> {
-    let groups = root["hooks"][event].as_array()?.iter();
-    let hooks = groups
-        .filter_map(|group| group["hooks"].as_array())
-        .flatten();
-    let mut commands = hooks.filter_map(|hook| hook["command"].as_str());
-    commands
-        .any(|command| runs_lorectl(command, &["hook", sub]))
+    let groups = root["hooks"][event].as_array()?;
+    groups
+        .iter()
+        .any(|group| group_runs_hook(group, sub))
         .then(|| format!("hooks.{event}"))
+}
+
+fn group_runs_hook(group: &Value, sub: &str) -> bool {
+    group["hooks"].as_array().is_some_and(|hooks| {
+        hooks
+            .iter()
+            .filter_map(|hook| hook["command"].as_str())
+            .any(|command| runs_lorectl(command, &["hook", sub]))
+    })
 }
 
 /// Whether the command line runs `lorectl`, by basename or path, quoted or
