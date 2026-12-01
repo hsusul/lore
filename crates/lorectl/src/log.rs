@@ -28,9 +28,10 @@ fn invalid(line: usize) -> VaultError {
     ))
 }
 
-fn display(path: &Path, json: bool) -> Result<String, VaultError> {
-    let mut text = String::new();
-    let mut rows = Vec::new();
+pub(crate) fn read_events(
+    path: &Path,
+    mut visit: impl FnMut(&str, &str, &Value),
+) -> Result<(), VaultError> {
     let file = match File::open(path) {
         Ok(file) => Some(file),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -57,18 +58,27 @@ fn display(path: &Path, json: bool) -> Result<String, VaultError> {
             {
                 return Err(invalid(number));
             }
-            if json {
-                rows.push(event);
-            } else {
-                let title = event["title"].as_str().unwrap_or("(title not recorded)");
-                let reason = event["reason"]
-                    .as_str()
-                    .or_else(|| event["receipt"].as_str())
-                    .unwrap_or("(reason not recorded)");
-                text.push_str(&format!("{action}  {id}  {title:?}\n    {reason:?}\n"));
-            }
+            visit(action, id, &event);
         }
     }
+    Ok(())
+}
+
+fn display(path: &Path, json: bool) -> Result<String, VaultError> {
+    let mut text = String::new();
+    let mut rows = Vec::new();
+    read_events(path, |action, id, event| {
+        if json {
+            rows.push(event.clone());
+        } else {
+            let title = event["title"].as_str().unwrap_or("(title not recorded)");
+            let reason = event["reason"]
+                .as_str()
+                .or_else(|| event["receipt"].as_str())
+                .unwrap_or("(reason not recorded)");
+            text.push_str(&format!("{action}  {id}  {title:?}\n    {reason:?}\n"));
+        }
+    })?;
     if json {
         Ok(format!("{}\n", Value::Array(rows)))
     } else if text.is_empty() {
