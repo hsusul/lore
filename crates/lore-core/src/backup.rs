@@ -459,9 +459,18 @@ fn backup_path(backup_dir: &Path) -> PathBuf {
 }
 
 /// Refuse to keep a backup that does not open cleanly or fails an integrity
-/// check. Content-free: a failure is reported as `Io`, never the diagnostic.
+/// check. SQLite treats a zero-byte file as an empty database, so check the
+/// header before asking it to verify pages.
 fn verify(path: &Path) -> Result<()> {
-    let conn = Connection::open(path).map_err(|_| BackupError::Io)?;
+    let mut header = [0; 16];
+    File::open(path)?
+        .read_exact(&mut header)
+        .map_err(|_| BackupError::Broken)?;
+    if &header != b"SQLite format 3\0" {
+        return Err(BackupError::Broken);
+    }
+    let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .map_err(|_| BackupError::Io)?;
     let result: String = conn
         .query_row("PRAGMA integrity_check", [], |row| row.get(0))
         .map_err(|_| BackupError::Io)?;
@@ -513,9 +522,9 @@ pub fn list_backups(backup_dir: &Path) -> Result<Vec<PathBuf>> {
 /// closes the active DB first (SECURITY.md §6). Original agent logs are never
 /// needed: a backup contains the entire archive. Content-free on failure.
 ///
-/// A compressed backup is decompressed to a hidden temporary file beside
-/// `dst_db_path` and integrity-checked first; one that fails either is
-/// [`BackupError::Broken`] and the destination is left untouched.
+/// Compressed backups are first decompressed to a temporary file beside
+/// `dst_db_path`. Both formats undergo the same integrity check before opening
+/// the destination. An invalid backup returns [`BackupError::Broken`].
 pub fn restore_backup(backup_path: &Path, dst_db_path: &Path) -> Result<()> {
     if !backup_path.is_file() {
         return Err(BackupError::Io);
@@ -527,26 +536,15 @@ pub fn restore_backup(backup_path: &Path, dst_db_path: &Path) -> Result<()> {
         dst_db_path,
         &format!("restore-{}", BACKUP_SEQ.fetch_add(1, Ordering::Relaxed)),
     );
-    let res = decompress(backup_path, &tmp)
-        .and_then(|()| {
-            // An empty or headerless file opens as an empty database and
-            // passes `integrity_check`; a backup is never that.
-            let mut header = [0u8; 16];
-            File::open(&tmp)?
-                .read_exact(&mut header)
-                .map_err(|_| BackupError::Broken)?;
-            if &header != b"SQLite format 3\0" {
-                return Err(BackupError::Broken);
-            }
-            verify(&tmp).map_err(|_| BackupError::Broken)
-        })
-        .and_then(|()| restore_db(&tmp, dst_db_path));
+    let res = decompress(backup_path, &tmp).and_then(|()| restore_db(&tmp, dst_db_path));
     let _ = std::fs::remove_file(&tmp);
     res
 }
 
 /// Restore the uncompressed database `src` into `dst_db_path`.
 fn restore_db(src: &Path, dst_db_path: &Path) -> Result<()> {
+    verify(src).map_err(|_| BackupError::Broken)?;
+    let existed = dst_db_path.try_exists()?;
     let restore_res = (|| -> Result<()> {
         let mut dst = Connection::open(dst_db_path).map_err(|_| BackupError::Io)?;
         dst.restore(
@@ -558,11 +556,10 @@ fn restore_db(src: &Path, dst_db_path: &Path) -> Result<()> {
         verify(dst_db_path)
     })();
 
-    if let Err(e) = restore_res {
+    if restore_res.is_err() && !existed {
         let _ = std::fs::remove_file(dst_db_path);
-        return Err(e);
     }
-    Ok(())
+    restore_res
 }
 
 fn is_backup_file(path: &Path) -> bool {

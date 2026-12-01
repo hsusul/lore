@@ -88,7 +88,8 @@ fn recover_archive_quarantines_corruption_and_restores_from_backup() {
     populate(&conn, &blobs);
     let expected = counts(&conn);
     let backups = dir.path().join("backups");
-    create_backup(&conn, &backups, DEFAULT_BACKUP_RETENTION).unwrap();
+    let valid = create_backup(&conn, &backups, DEFAULT_BACKUP_RETENTION).unwrap();
+    std::fs::write(backups.join("lore-99999999999999999999-0000.db"), []).unwrap();
     drop(conn);
     drop(blobs);
 
@@ -114,9 +115,9 @@ fn recover_archive_quarantines_corruption_and_restores_from_backup() {
         corrupt,
         "the only archive was preserved, never discarded"
     );
-    assert!(
-        backup_path.starts_with(&backups),
-        "restored from a Lore-owned backup"
+    assert_eq!(
+        backup_path, valid.path,
+        "skip a newer truncated legacy backup"
     );
 
     let (restored, _) = archive(dir.path());
