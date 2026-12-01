@@ -25,6 +25,8 @@ pub fn usage_for(topic: Option<Command>) -> String {
         Some(Command::Install) => "lore install\nConnect detected Claude Code and Codex profiles to Lore hooks and MCP. Changed configuration files are backed up beside the original. Review new Codex hooks with /hooks.\n".into(),
         Some(Command::Learn) => "Usage: lorectl learn TRANSCRIPT [--vault DIR]\nRead a Claude Code or Codex transcript and learn notes for the current repository.\n".to_owned(),
         Some(Command::Doctor) => "Usage: lorectl doctor [--file TRANSCRIPT]\nCheck native agent configuration and hook approvals. Optionally check a native transcript for format errors. Exits 1 when a check needs attention.\n".into(),
+        Some(Command::Pause) => "Usage: lorectl pause [--vault DIR]\nPause learning for this vault. Recall remains available.\n".into(),
+        Some(Command::Resume) => "Usage: lorectl resume [--vault DIR]\nResume learning. Turns recorded during the pause stay excluded.\n".into(),
         Some(Command::Connect) => CONNECT_USAGE.to_string(),
         Some(Command::Report) => crate::report::USAGE.to_string(),
         _ => usage(),

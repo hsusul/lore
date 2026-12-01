@@ -1,0 +1,341 @@
+#!/usr/bin/env python3
+"""Score the session-end learner on the frozen two-host corpus in a new directory.
+
+    scripts/bench-learner capture --binary /path/to/lorectl --output /scratch/capture
+    scripts/bench-learner score --capture /scratch/capture --responses replies.json --output /scratch/score
+
+Capture measures a fresh process per session-end hook (ordinary OS caches) and
+executes the public learner twice to check persisted decisions after restart.
+The synthetic provider supplies the checked-in operations for the scripted run.
+A functional, final-recall, or 50 ms timing failure exits nonzero. See report.json.
+
+For independent model judgment, present only the captured prompts.json values
+to the chosen model and retain its original operation arrays. The response file
+contains {"model": "...", "prompts_sha256": "...", "replies": {"s01": [...]}}.
+Supply one reply per captured prompt. One cross-repository session has no prompt.
+Run score while the capture directory and binary are still at their original paths.
+
+Each judgment starts from the scripted history preceding that session. Scoring
+checks operations, targets, repo scope and native evidence. The receipt must contain
+the labeled evidence phrase inside the eligible block. Model wording can differ.
+Inspect the saved events and note bodies to assess meaning. The speed results
+measure hook return. Model latency and provider authentication are outside this run.
+"""
+import argparse
+import fcntl
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import shutil
+import statistics
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = ROOT / "tests/fixtures/learner"
+
+
+def load(path):
+    return json.loads(path.read_text())
+
+
+def save(path, value):
+    path.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n")
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        checksum = hashlib.sha256()
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            checksum.update(chunk)
+        return checksum.hexdigest()
+
+
+def run(args, env, cwd, data=None, check=True):
+    return subprocess.run(args, input=data, text=True, capture_output=True, check=check,
+                          timeout=200, env=env, cwd=cwd)
+
+
+def events(vault):
+    path = vault / ".lore/log.jsonl"
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def environment(run_dir, vault, case_dir, host):
+    home = case_dir / "home"
+    return {
+        "HOME": str(home),
+        "PATH": os.pathsep.join([str(run_dir / "bin"), str(Path(sys.executable).parent), os.defpath]),
+        "TMPDIR": str(run_dir / "tmp"),
+        "XDG_CACHE_HOME": str(home / "cache"),
+        "CLAUDE_CONFIG_DIR": str(home / "claude"),
+        "CODEX_HOME": str(home / "codex"),
+        "LORE_VAULT_DIR": str(vault),
+        "LORE_ARCHIVE_DIR": str(home / "unused-archive"),
+        "LORE_TEST_MODEL_DIR": str(case_dir),
+        "LORE_LEARN_PROVIDER": host,
+        "LORE_LEARN_DAILY_LIMIT": "100",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+
+
+def initialize(run_dir):
+    run_dir.mkdir(parents=True, exist_ok=False)
+    for name in ("bin", "tmp", "home"):
+        (run_dir / name).mkdir()
+    for agent in ("codex", "claude"):
+        (run_dir / "bin" / agent).symlink_to(ROOT / "bench/learner/provider.py")
+
+
+def run_case(binary, case_dir, env, cwd, transcript):
+    vault = Path(env["LORE_VAULT_DIR"])
+    cmd = [binary, "learn", "--", transcript]
+    def head():
+        return run(["git", "rev-parse", "HEAD"], env, vault).stdout.strip()
+
+    before, initial_head = events(vault), head()
+    worker = run(cmd, env, cwd, check=False)
+    after, final_head = events(vault), head()
+    calls = case_dir / "prompts.jsonl"
+    prompts = [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
+    restarted = run(cmd, env, cwd, check=False)
+    after_calls = len(calls.read_text().splitlines()) if calls.exists() else 0
+    return {
+        "exit": worker.returncode,
+        "stderr": worker.stderr,
+        "prompts": prompts,
+        "events": after[len(before):],
+        "committed": final_head != initial_head,
+        "replay_ok": restarted.returncode == worker.returncode and head() == final_head
+                     and events(vault) == after and (worker.returncode != 0 or after_calls == len(prompts)),
+    }
+
+
+def owner_text(session, source):
+    row = session["records"][source["line"]]
+    if session["host"] == "claude":
+        assert row["type"] == "user" and row["userType"] == "external"
+        value = row["message"]
+    else:
+        value = row["payload"]
+        meta = value["internal_chat_message_metadata_passthrough"]["content_item_metadata"]
+        assert meta[source["block"]]["provenance"]["type"] == "user"
+    assert value["role"] == "user"
+    content = value["content"]
+    block = content if isinstance(content, str) else content[source["block"]]["text"]
+    return block, row["timestamp"][:10]
+
+
+def grade(result, gold, session, scope, ids, scripted):
+    write = gold.get("write")
+    changes = result["events"]
+    should_reject = "reject" in gold and (scripted or gold.get("calls") == 0)
+    checks = {
+        "worker": (result["exit"] != 0 and gold["reject"] in result["stderr"]) if should_reject
+                  else result["exit"] == 0,
+        "provider_calls": len(result["prompts"]) == gold.get("calls", 1),
+        "operation": [item["op"] for item in changes] == ([write] if write else []),
+        "commit": result["committed"] == bool(write),
+        "replay": result["replay_ok"],
+    }
+    if write and len(changes) == 1:
+        event = changes[0]
+        block, date = owner_text(session, gold["source"])
+        span = gold["source"]
+        start, end = span["start_byte"], span["end_byte"]
+        native_bytes, quote = block.encode(), event["receipt"].encode()
+        covers = native_bytes.find(quote, max(0, end - len(quote)), start + len(quote)) >= 0
+        checks["receipt"] = (native_bytes[start:end].decode() == gold["receipt"] and covers
+                             and (not scripted or event["receipt"] == gold["receipt"]))
+        checks["scope"] = event["scope"] == scope
+        checks["source"] = (event["session"] == session["native"] and event["date"] == date
+                            and event["agent"] == ("claude-code" if session["host"] == "claude" else "codex"))
+        checks["target"] = write == "add" or event["id"] == ids.get(gold["note"])
+    return checks
+
+
+def wait_for_hook(vault, case, expects_call, previous):
+    lock = vault / ".lore/learner.lock"
+    evidence = case / "prompts.jsonl" if expects_call else lock
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if evidence.exists() and lock.exists():
+            with lock.open("rb") as stream:
+                try:
+                    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return events(vault)[previous:]
+                except BlockingIOError:
+                    pass
+        time.sleep(.01)
+    return None
+
+
+def replace_roots(value, repos):
+    if isinstance(value, dict):
+        return {key: replace_roots(item, repos) for key, item in value.items()}
+    if isinstance(value, list):
+        return [replace_roots(item, repos) for item in value]
+    if isinstance(value, str) and value.startswith("$") and value[1:] in repos:
+        return str(repos[value[1:]])
+    return value
+
+
+def capture(args):
+    out, binary = args.output.resolve(), args.binary.resolve(strict=True)
+    initialize(out)
+    vault = out / "vault"
+    env = environment(out, vault, out, "claude")
+    run([binary, "mem", "init"], env, out)
+    repos, scopes = {}, {}
+    for key in ("atlas", "birch"):
+        repo = out / key
+        repo.mkdir()
+        run(["git", "init", "-q"], env, repo)
+        run(["git", "remote", "add", "origin", f"https://example.invalid/gate/{key}.git"], env, repo)
+        repos[key] = repo
+        scopes[key] = json.loads(run([binary, "mem", "recall", "--json", "--cwd", repo], env, repo).stdout)["repo"]["scope"]
+    labels = load(FIXTURES / "labels.json")
+    scripted = load(FIXTURES / "provider.json")
+    results, prompts, ids, timings = {}, {}, {}, []
+    for s in load(FIXTURES / "sessions.json"):
+        key = s["id"]
+        gold = labels["sessions"][key]
+        cwd = repos[s["repo"]]
+        case = out / key
+        case.mkdir()
+        (case / "home").mkdir()
+        transcript = case / (s["native"] + ".jsonl")
+        transcript.write_text("".join(json.dumps(r) + "\n" for r in replace_roots(s["records"], repos)))
+        replies = scripted[key]
+        for op in replies:
+            if op.get("id", "").startswith("@"):
+                op["id"] = ids.get(op["id"][1:], "missing-runtime-id")
+        save(case / "answer.json", replies)
+        shutil.copytree(vault, case / "before")
+        result = run_case(binary, case, environment(out, vault, case, s["host"]), cwd, transcript)
+        checks = grade(result, gold, s, scopes[s["repo"]], ids, True)
+        if gold.get("write") and len(result["events"]) == 1:
+            event = result["events"][0]
+            matches = []
+            for path in (vault / "repos").rglob("*.md"):
+                content = path.read_text()
+                if f"id: {event['id']}\n" in content.split("---\n", 2)[1]:
+                    matches.append(content)
+            checks["note"] = (len(matches) == 1 and gold["body"] in matches[0]
+                              and event["title"] == gold["title"] and event["receipt"] in matches[0]
+                              and ("status: retired" if gold["write"] == "retire" else "status: active") in matches[0])
+        if len(result["events"]) == 1 and gold.get("write") == "add":
+            ids[key] = result["events"][0]["id"]
+        if len(result["prompts"]) == 1:
+            prompts[key] = result["prompts"][0]
+        hook = case / "hook"
+        hook.mkdir()
+        (hook / "home").mkdir()
+        save(hook / "answer.json", replies)
+        hook_vault = hook / "vault"
+        shutil.copytree(case / "before", hook_vault)
+        hook_env = environment(out, hook_vault, hook, s["host"])
+        payload = json.dumps({"session_id": s["native"], "cwd": str(cwd), "transcript_path": str(transcript),
+                              "hook_event_name": "SessionEnd"})
+        (hook_vault / ".lore/learner.lock").unlink(missing_ok=True)
+        original_count = len(events(hook_vault))
+        start = time.perf_counter_ns()
+        proc = run([binary, "hook", "session-end"], hook_env, cwd, payload, check=False)
+        timings.append((time.perf_counter_ns() - start) / 1e6)
+        detached = wait_for_hook(hook_vault, hook, gold.get("calls", 1), original_count)
+        checks["hook"] = proc.returncode == 0 and detached is not None
+        if detached is not None:
+            fields = ("op", "scope", "receipt", "session", "agent")
+            checks["hook_writes"] = ([[v[k] for k in fields] for v in detached]
+                                     == [[v[k] for k in fields] for v in result["events"]])
+        save(case / "observed.json", result)
+        results[key] = {"checks": checks, "hook_ms": timings[-1], "events": result["events"]}
+    final = {}
+    names = {value: name for name, value in ids.items()}
+    for name, cwd in repos.items():
+        notes = json.loads(run([binary, "mem", "recall", "--json", "--cwd", cwd], env, cwd).stdout)["notes"]
+        final[name] = sorted(names.get(n["id"], n["id"]) for n in notes)
+    save(out / "prompts.json", prompts)
+    manifest = {"binary": str(binary), "binary_sha256": digest(binary), "ids": ids, "scopes": scopes,
+                "fixtures": {p.name: digest(p) for p in FIXTURES.glob("*.json")},
+                "prompts_sha256": digest(out / "prompts.json")}
+    save(out / "manifest.json", manifest)
+    report = {"mode": "scripted", "cases": results, "final_active": final,
+              "final_matches": final == labels["final_active"], "hook_ms": {
+        "p50": statistics.median(timings), "p95": sorted(timings)[math.ceil(.95 * len(timings)) - 1],
+        "max": max(timings), "under_50": sum(v < 50 for v in timings)}}
+    times = report["hook_ms"]
+    print(f"Hook returns <50 ms: {times['under_50']}/{len(timings)}. "
+          f"p50 {times['p50']:.2f} ms, p95 {times['p95']:.2f} ms, max {times['max']:.2f} ms.")
+    print("Final active notes match labels:", report["final_matches"])
+    return finish(out, report) and report["final_matches"] and max(timings) < 50
+
+
+def score(args):
+    base, out = args.capture.resolve(strict=True), args.output.resolve()
+    manifest = load(base / "manifest.json")
+    binary = Path(manifest["binary"])
+    scripted = load(base / "report.json")
+    if scripted["passed"] != scripted["sessions"] or not scripted["final_matches"]:
+        raise ValueError("Scripted capture failed functional checks")
+    responses = load(args.responses)
+    prompts = load(base / "prompts.json")
+    if (digest(binary) != manifest["binary_sha256"]
+            or digest(base / "prompts.json") != manifest["prompts_sha256"]
+            or responses["prompts_sha256"] != manifest["prompts_sha256"]
+            or set(responses["replies"]) != set(prompts)
+            or any(digest(FIXTURES / name) != value for name, value in manifest["fixtures"].items())):
+        raise ValueError("Binary, fixtures, prompt digest or response case IDs differ from capture")
+    initialize(out)
+    results = {}
+    labels = load(FIXTURES / "labels.json")["sessions"]
+    for s in load(FIXTURES / "sessions.json"):
+        key = s["id"]
+        case = out / key
+        case.mkdir()
+        (case / "home").mkdir()
+        copy = case / "vault"
+        shutil.copytree(base / key / "before", copy)
+        answer = responses["replies"].get(key, [])
+        save(case / "answer.json", answer)
+        result = run_case(binary, case, environment(out, copy, case, s["host"]), base / s["repo"],
+                          base / key / (s["native"] + ".jsonl"))
+        gold = labels[key]
+        checks = grade(result, gold, s, manifest["scopes"][s["repo"]], manifest["ids"], False)
+        checks["prompt_parity"] = result["prompts"] == ([prompts[key]] if key in prompts else [])
+        if key in prompts:
+            checks["decision"] = (isinstance(answer, list)
+                                  and [op.get("op") for op in answer if isinstance(op, dict)]
+                                  == [gold.get("write", "none")] and len(answer) == 1)
+        save(case / "observed.json", result)
+        results[key] = {"checks": checks, "events": result["events"], "answer": answer}
+    return finish(out, {"mode": "external-replies", "model": responses["model"], "cases": results})
+
+
+def finish(out, report):
+    passed = sum(all(row["checks"].values()) for row in report["cases"].values())
+    report.update(passed=passed, sessions=len(report["cases"]))
+    save(out / "report.json", report)
+    print(f"{passed}/{report['sessions']} sessions passed. Details in {out / 'report.json'}")
+    return passed == report["sessions"]
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="mode", required=True)
+    for name in ("capture", "score"):
+        cmd = sub.add_parser(name)
+        cmd.add_argument("--output", type=Path, required=True, help="new disposable directory")
+        if name == "capture":
+            cmd.add_argument("--binary", type=Path, required=True)
+        else:
+            cmd.add_argument("--capture", type=Path, required=True)
+            cmd.add_argument("--responses", type=Path, required=True)
+    args = parser.parse_args()
+    sys.exit(0 if (capture(args) if args.mode == "capture" else score(args)) else 1)
