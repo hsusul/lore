@@ -174,6 +174,50 @@ fn portable_snapshot_recovers_wal_sessions_and_all_external_blobs_in_a_new_archi
 }
 
 #[test]
+fn snapshot_checks_legacy_blob_contents_before_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    let (conn, blobs) = archive(&source);
+    // Historical address for "hello world": byte length followed by FNV-1a.
+    let hash = "000000000000000b779a65e7023cd2e7";
+    let rel = format!("00/{hash}");
+    std::fs::create_dir_all(blobs.root().join("00")).unwrap();
+    let file = blobs.root().join(&rel);
+    std::fs::write(&file, b"hello world").unwrap();
+    conn.execute(
+        "INSERT INTO blob (id,content_hash,media_type,byte_len,storage_relpath,scan_state,created_at)
+         VALUES ('old',?1,'text/plain',11,?2,'clean',0)",
+        rusqlite::params![hash, rel],
+    ).unwrap();
+
+    let valid = dir.path().join("valid");
+    lore_core::snapshot::create(&conn, &source, &valid).unwrap();
+    assert_eq!(
+        std::fs::read(valid.join("blobs").join(&rel)).unwrap(),
+        b"hello world"
+    );
+
+    std::fs::write(&file, b"hello World").unwrap();
+    let damaged = dir.path().join("damaged");
+    assert!(matches!(
+        lore_core::snapshot::create(&conn, &source, &damaged),
+        Err(lore_core::backup::BackupError::Broken)
+    ));
+    assert!(!damaged.exists());
+
+    std::fs::write(&file, b"hello world").unwrap();
+    conn.execute("UPDATE blob SET hash_algo='unknown' WHERE id='old'", [])
+        .unwrap();
+    let unsupported = dir.path().join("unsupported");
+    assert!(matches!(
+        lore_core::snapshot::create(&conn, &source, &unsupported),
+        Err(lore_core::backup::BackupError::Broken)
+    ));
+    assert!(!unsupported.exists());
+}
+
+#[test]
 fn retention_keeps_only_the_newest_backups() {
     let dir = tempfile::tempdir().unwrap();
     let (conn, _blobs) = archive(dir.path());
