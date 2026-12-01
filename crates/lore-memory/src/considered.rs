@@ -220,9 +220,9 @@ pub fn mark(
         .collect()
 }
 
-/// The corrections a lessons run would read: the new receipts of the lessons
-/// `mine_candidates` lists by default (default limits, one-off orders left
-/// out), and the ordinary replies at or after `replies_since_ms`
+/// The corrections a lessons run would read: the new receipts under the
+/// default limits with one-off orders excluded, and ordinary replies at or
+/// after `replies_since_ms`
 /// ([`mine::replies_in`]), given what earlier runs `considered`.
 #[must_use]
 pub fn unconsidered(

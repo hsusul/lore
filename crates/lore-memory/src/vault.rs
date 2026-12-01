@@ -27,6 +27,12 @@ use crate::enforce::RuleError;
 use crate::index::{fingerprint, FileStamp, Hit, Index, IndexError};
 use crate::note::{Note, NoteDate, NoteError, NoteId, RelPath};
 
+#[derive(Clone, Copy)]
+enum IndexRefresh {
+    InPlace,
+    Snapshot,
+}
+
 /// Environment variable that overrides the vault location.
 pub const VAULT_ENV: &str = "LORE_VAULT_DIR";
 /// The default vault directory name, under the home directory.
@@ -416,12 +422,19 @@ impl Vault {
     /// read of the stored fingerprint. When a person edited, renamed, added, or
     /// deleted a file, only those files are read again, under the write lock.
     pub fn index(&self) -> Result<Index, VaultError> {
-        self.index_with_timeout(LOCK_WAIT)
+        self.index_with_timeout(LOCK_WAIT, IndexRefresh::InPlace)
     }
 
     /// Bring the index up to date without waiting on another vault or SQLite writer.
     pub fn try_index(&self) -> Result<Index, VaultError> {
-        self.index_with_timeout(Duration::ZERO)
+        self.index_with_timeout(Duration::ZERO, IndexRefresh::InPlace)
+    }
+
+    /// Refresh the prompt index from a detached worker while readers keep
+    /// access to the last published snapshot.
+    pub fn refresh_prompt_index(&self) -> Result<(), VaultError> {
+        self.index_with_timeout(LOCK_WAIT, IndexRefresh::Snapshot)?;
+        Ok(())
     }
 
     /// The existing index for the prompt hook. Refresh belongs to its detached worker.
@@ -445,7 +458,11 @@ impl Vault {
         Ok(index.file_stamp(rel)? == Some((metadata.len(), modified_ns(&metadata))))
     }
 
-    fn index_with_timeout(&self, timeout: Duration) -> Result<Index, VaultError> {
+    fn index_with_timeout(
+        &self,
+        timeout: Duration,
+        refresh: IndexRefresh,
+    ) -> Result<Index, VaultError> {
         let stamps = self.stamps()?;
         if let Some(index) = Index::open_with_timeout(&self.lore_dir(), timeout)? {
             if index.fingerprint()?.as_deref() == Some(fingerprint(&stamps).as_str()) {
@@ -453,24 +470,31 @@ impl Vault {
             }
         }
         let _lock = self.lock_with_timeout(timeout)?;
-        self.refresh_locked_with_timeout(timeout)
+        self.refresh_locked_with_timeout(timeout, refresh)
     }
 
     /// [`Vault::index`] for a caller that holds the write lock.
     pub(crate) fn refresh_locked(&self) -> Result<Index, VaultError> {
-        self.refresh_locked_with_timeout(LOCK_WAIT)
+        self.refresh_locked_with_timeout(LOCK_WAIT, IndexRefresh::InPlace)
     }
 
-    fn refresh_locked_with_timeout(&self, timeout: Duration) -> Result<Index, VaultError> {
+    fn refresh_locked_with_timeout(
+        &self,
+        timeout: Duration,
+        refresh: IndexRefresh,
+    ) -> Result<Index, VaultError> {
         let stamps = self.stamps()?;
         let print = fingerprint(&stamps);
         let lore_dir = self.lore_dir();
+        let open_published_index = || {
+            Index::open_with_timeout(&lore_dir, timeout)?
+                .ok_or_else(|| VaultError::Missing(lore_dir.join(crate::index::INDEX_FILE)))
+        };
         let mut index = match Index::open_with_timeout(&lore_dir, timeout)? {
             Some(index) => index,
             None => {
                 self.build_locked(stamps)?;
-                return Index::open_with_timeout(&lore_dir, timeout)?
-                    .ok_or_else(|| VaultError::Missing(lore_dir.join(crate::index::INDEX_FILE)));
+                return open_published_index();
             }
         };
         if index.fingerprint()?.as_deref() == Some(print.as_str()) {
@@ -488,8 +512,16 @@ impl Vault {
             }
         }
         let removed: Vec<String> = stored.into_keys().collect();
-        index.refresh(&changed, &removed, &print)?;
-        Ok(index)
+        match refresh {
+            IndexRefresh::InPlace => {
+                index.refresh(&changed, &removed, &print)?;
+                Ok(index)
+            }
+            IndexRefresh::Snapshot => {
+                index.refresh_snapshot(&lore_dir, &changed, &removed, &print)?;
+                open_published_index()
+            }
+        }
     }
 
     /// Read and parse one vault file. The outer error is a failed read.

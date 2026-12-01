@@ -2,8 +2,7 @@
   "mcpServers": {
     "lore": {
       "command": "lorectl",
-      "args": ["mcp"],
-      "env": { "LORE_AGENT": "claude-code" }
+      "args": ["mcp"]
     }
   }
 }

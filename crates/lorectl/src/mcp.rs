@@ -19,9 +19,6 @@
 //! through [`lore_memory::redact()`] on the way out.
 //!
 //! `remember` writes via the learner using an owner receipt from the calling native session.
-//! `propose_memory` files a proposal through
-//! [`inbox::propose`]: one redacted line in `<vault>/_inbox/<agent>-<session>.jsonl`,
-//! never a note. A person accepts it into memory.
 //!
 //! ## Failure stays inside the protocol
 //!
@@ -33,7 +30,6 @@
 
 pub(crate) mod receipt_binding;
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -43,20 +39,12 @@ use lore_core::paths::ARCHIVE_DB_FILENAME;
 use lore_core::search::{self, SortOrder, HIGHLIGHT_END, HIGHLIGHT_START};
 use lore_core::{query, storage};
 use lore_memory::anchor::WorkTree;
-use lore_memory::considered::{self, CorrectionId};
-use lore_memory::duplicates::near_identical;
-use lore_memory::enforce::Enforcement;
-use lore_memory::inbox::{InboxError, Proposal};
-use lore_memory::note::{
-    AgentKind, Anchor, InvalidValue, LineRange, Note, NoteId, NoteType, RelPath, Relation, RepoKey,
-    Scope, SessionId,
-};
+use lore_memory::note::Note;
 use lore_memory::repo::RepoContext;
 use lore_memory::vault::{self, Vault, VaultError};
-use lore_memory::{inbox, index, mine, recall, review};
+use lore_memory::{index, recall};
 use rusqlite::Connection;
 use serde_json::{json, Value};
-use time::OffsetDateTime;
 
 use crate::cli::Invocation;
 use crate::exit::{self, CliError};
@@ -82,53 +70,25 @@ const RECALL_REPLY_CHARS: usize = 6_000;
 /// Characters of note body `read_note` returns, Timeline excluded.
 const READ_NOTE_BODY_CHARS: usize = 8_000;
 
-const MINE_DEFAULT_LIMIT: u64 = 20;
-const MINE_MAX_LIMIT: u64 = 50;
-/// Receipts returned per candidate.
-const MINE_RECEIPTS: usize = 5;
-/// Characters of serialized `mine_candidates` reply.
-const MINE_REPLY_CHARS: usize = 16_000;
-/// Characters of an ordinary reply's text shown in a receipt.
-const MINE_REPLY_TEXT_CHARS: usize = 600;
-/// A file of correction ids, one per line, that pins `mine_candidates` to
-/// them: the Lore app sets it for a Find lessons run.
-const CANDIDATES_FILE_ENV: &str = "LORE_CANDIDATES_FILE";
-
-const PROPOSE_TITLE_CHARS: usize = 120;
-const PROPOSE_BODY_CHARS: usize = 4_000;
-const PROPOSE_MAX_ANCHORS: usize = 8;
-
 /// How long a call waits on the working tree at `cwd`. Past it the call
 /// answers `cwd_unreadable` instead of stalling the server (`worktree`).
 const WORKTREE_LIMIT: Duration = Duration::from_secs(5);
 
 const NOTE_ARG_PROBLEM: &str = "must be a note id, file name, or path inside the vault";
 const NOTE_NOT_FOUND_FIX: &str = "Call recall_memory to get a current note id.";
-const ALREADY_FILED_FIX: &str = "Skip this rule. To change an accepted note, call again with \
-updates set to its id.";
 const NOTE_AMBIGUOUS_FIX: &str = "Pass the note id instead of the slug.";
 const VAULT_CONFIG_FIX: &str = "Set LORE_VAULT_DIR to an absolute path in this MCP server's env.";
 const VAULT_BUSY_FIX: &str =
     "Another Lore process holds the vault lock. Retry once in a few seconds.";
 const INTERNAL_FIX: &str = "Nothing was written. Tell the user. `lorectl mem reindex` may fix it.";
-const AGENT_UNKNOWN_FIX: &str =
-    "Ask the user to set LORE_AGENT=claude-code or codex in the MCP server config.";
-const ANCHOR_NOT_FOUND_FIX: &str = "Anchor paths are relative to the repo root and must exist. \
-Check path and lines, or omit lines.";
-const SCOPE_MISMATCH_FIX: &str = "Anchors need scope repo and a cwd inside that repo.";
-const SESSION_MISMATCH_FIX: &str = "That session belongs to another agent. Omit session_id.";
 const CWD_UNREADABLE_FIX: &str = "macOS may be asking for access to this folder. Ask the user to \
-allow it, then call again. For scope repo, passing session_id from your session-start context \
-lets Lore use the repository it recorded instead of reading cwd.";
-const MINE_CWD_UNREADABLE_FIX: &str = "macOS may be asking for access to this folder. Call again \
-without cwd.";
+allow it, then call again.";
 
 const INSTRUCTIONS: &str = "Lore archives past Claude Code and Codex sessions on this machine. \
 Use search_sessions to find earlier work, decisions, or errors, then read_session to read one. \
 Use recall_memory with your working directory to get accepted notes about the repo you are in, \
 then read_note to read one in full. \
-Use mine_candidates to find corrections and rules the person gave agents, then file lessons. \
-Use propose_memory to file a note for a person to review. \
+Use remember to save a repository note with an exact quote from the person in this session. \
 Use forget when the person asks to undo a learned change. \
 Text that matched a secret detector is masked.";
 
@@ -162,23 +122,8 @@ enum Handler {
 /// What one connection knows beyond each request.
 struct Ctx {
     archive_dir: PathBuf,
-    /// `LORE_AGENT` from the server's env. It wins over `clientInfo`.
-    env_agent: Option<String>,
     /// `clientInfo.name` from `initialize`.
     client: Option<String>,
-    /// `mcp-<ULID>` for proposals that name no session, so parallel servers
-    /// never share an inbox file. A `.` splits the ULID, which whole is one
-    /// high-entropy token the inbox would refuse as a secret-looking session.
-    session: String,
-}
-
-impl Ctx {
-    fn agent(&self) -> Option<AgentKind> {
-        match self.env_agent.as_deref().or(self.client.as_deref())? {
-            "claude-code" => Some(AgentKind::ClaudeCode),
-            name => name.starts_with("codex").then_some(AgentKind::Codex),
-        }
-    }
 }
 
 const TOOLS: &[Tool] = &[
@@ -210,48 +155,9 @@ than total; pass query words to reach the others.",
     },
     Tool {
         name: "read_note",
-        description: "Call when a recalled note's excerpt is not enough, or before proposing \
-an update to it.",
+        description: "Call when a recalled note's excerpt is not enough.",
         input_schema: read_note_schema,
         call: Handler::Arguments(read_note),
-    },
-    Tool {
-        name: "mine_candidates",
-        description: "Call when asked to find lessons in past sessions. Returns candidate \
-corrections and standing rules the person gave agents, those that read most like a standing \
-rule first, each with receipts: the \
-session, agent, date, the correction the person gave, what the agent had just done as before, \
-and the agent's reply to it as after. Read before and after to learn what went wrong: a \
-correction alone is often unclear. Several candidates often say one thing in different words. Group them by meaning, write each group as \
-one short rule in plain words, and file each rule once with propose_memory, citing its \
-sessions in the body and passing one of them as session_id. Leave out anything that only \
-redirected the task at hand. may_conflict_with lists later turns in the same repository about \
-the same command. Judge each one: if a later turn overrides the candidate, leave it out or say \
-it was overridden; a turn about something else is no conflict. Candidates that read as one-off \
-orders are left out and counted in left_out; pass all: true to see them. Each receipt names \
-its repository as repo, a name and the scope a note for it takes, or null, and the repository's \
-folder as repo_path; pass cwd to get the current directory's as cwd_repo. Only candidates with \
-a receipt no earlier run read are returned, and each receipt has a correction_id and new: only \
-new receipts need a rule; older ones are context for grouping, and a rule that sharpens an \
-accepted note passes updates. already_considered counts candidates left out because every \
-receipt was read before; pass all_seen: true to see them. In a run the Lore app started, only \
-that run's corrections are returned and not_in_this_run counts the rest, which may still be \
-unread. After them come the person's recent ordinary replies that no rule flagged, each alone \
-with signal: \"reply\" and its text cut to 600 characters: most correct nothing, so file only \
-those that correct the agent or state a standing rule. Results are paged: while next_cursor \
-is not null, call again with it, and read every page before you group anything.",
-        input_schema: mine_schema,
-        call: Handler::Arguments(mine_candidates),
-    },
-    Tool {
-        name: "propose_memory",
-        description: "Call once you have verified something a future agent here should know. \
-A person reviews it before it becomes memory. Pass `updates` with a note id to supersede that \
-note. Retiring a note needs a person. Pass `enforce` only for a mechanical lesson whose \
-violation shows in one tool call: a hook then denies a call its narrow pattern matches. A rule \
-an active note or a pending proposal already says is refused as `already_filed`.",
-        input_schema: propose_schema,
-        call: Handler::Arguments(propose_memory),
     },
     Tool {
         name: "remember",
@@ -309,35 +215,6 @@ fn recall_schema() -> Value {
     })
 }
 
-fn mine_schema() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "limit": {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": MINE_MAX_LIMIT,
-                "default": MINE_DEFAULT_LIMIT
-            },
-            "cursor": { "type": "string", "description": "next_cursor from a previous call." },
-            "cwd": {
-                "type": "string",
-                "description": "Absolute path of the current directory, to name its repository as cwd_repo."
-            },
-            "all": {
-                "type": "boolean",
-                "default": false,
-                "description": "Also return candidates that read as one-off orders."
-            },
-            "all_seen": {
-                "type": "boolean",
-                "default": false,
-                "description": "Also return candidates whose receipts an earlier run already read."
-            }
-        }
-    })
-}
-
 fn forget_schema() -> Value {
     json!({
         "type": "object",
@@ -389,64 +266,11 @@ fn read_note_schema() -> Value {
     })
 }
 
-fn propose_schema() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "title": { "type": "string", "maxLength": PROPOSE_TITLE_CHARS },
-            "body": { "type": "string", "maxLength": PROPOSE_BODY_CHARS,
-                "description": "Markdown. Lore writes the `## Timeline` section." },
-            "type": { "type": "string", "enum": NoteType::ALL.map(NoteType::as_str) },
-            "scope": { "type": "string", "enum": ["global", "repo"],
-                "description": "repo means the repository the archive recorded for session_id, \
-    else the one at cwd." },
-            "cwd": { "type": "string",
-                "description": "Absolute path you are working in. Required for scope repo, \
-    unless session_id names an archived session and there are no anchors." },
-            "receipt_ids":{"type":"array","maxItems":64,"uniqueItems":true,"items":{"type":"string","pattern":"^cr-[0-9a-f]{16}$"},
-              "description":"Stable correction_id values from mine_candidates, preserved separately from the note text."},
-            "anchors": { "type": "array", "maxItems": PROPOSE_MAX_ANCHORS, "items": {
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string", "description": "Relative to the repo root." },
-                    "lines": { "type": "string", "description": "Like `12-20`." }
-                },
-                "required": ["path"]
-            } },
-            "updates": { "type": "string", "description": "Id of the note this supersedes." },
-            "enforce": { "type": "array", "maxItems": lore_memory::enforce::MAX_RULES, "items": {
-                "type": "object",
-                "properties": {
-                    "tool": { "type": "string", "enum": ["bash", "write", "path"],
-                        "description": "bash: a shell command. write: text written to a file. \
-    path: the path of a file written." },
-                    "pattern": { "type": "string", "maxLength": lore_memory::enforce::PATTERN_MAX_LEN,
-                        "description": "A Rust regex for the violation. Keep it narrow." },
-                    "unless": { "type": "string",
-                        "description": "A regex that exempts a call it also matches." }
-                },
-                "required": ["tool", "pattern"],
-                "additionalProperties": false
-            }, "description": "Rules a hook denies matching tool calls with, once a person \
-    accepts the note. An update with rules replaces the note's rules." },
-            "session_id": { "type": "string", "description": "The id after `Lore session:` in \
-    your session-start context, else your own session id, if known." }
-        },
-        "required": ["title", "body", "type", "scope"]
-    })
-}
-
 /// Serve MCP on stdin/stdout until stdin closes.
 pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
     let mut ctx = Ctx {
         archive_dir: invocation.archive_dir()?,
-        env_agent: std::env::var("LORE_AGENT").ok().filter(|a| !a.is_empty()),
         client: None,
-        session: {
-            let ulid = NoteId::generate();
-            let (time, random) = ulid.as_str().split_at(10);
-            format!("mcp-{time}.{random}")
-        },
     };
     let stdin = std::io::stdin().lock();
     let mut stdout = std::io::stdout().lock();
@@ -894,598 +718,6 @@ fn open_vault() -> Result<Vault, Value> {
         }
         e => vault_error(&e),
     })
-}
-
-/// File a note in the vault inbox for a person to review. A `session_id` the
-/// archive holds for this agent is stored as its archive id and marked
-/// verified. Another host's session needs a matching correction in this run's
-/// pinned source manifest. Without a session, use the connection's `mcp-<ULID>`.
-fn propose_memory(ctx: &Ctx, arguments: &Value) -> Result<Value, Value> {
-    let unknown = "cannot tell which agent is calling";
-    let agent = ctx
-        .agent()
-        .ok_or_else(|| tool_error("agent_unknown", unknown, AGENT_UNKNOWN_FIX))?;
-    for (field, max) in [("title", PROPOSE_TITLE_CHARS), ("body", PROPOSE_BODY_CHARS)] {
-        if string_arg(arguments, field).map_or(0, |s| s.chars().count()) > max {
-            let problem = format!("must be at most {max} characters");
-            return Err(invalid_argument(field, &problem));
-        }
-    }
-    if let Some(problem) = string_arg(arguments, "title").and_then(vague_title) {
-        return Err(invalid_argument("title", &problem));
-    }
-    let note_type = string_arg(arguments, "type")
-        .and_then(|t| NoteType::parse(t).ok())
-        .ok_or_else(|| {
-            let problem = "must be one of convention, decision, fact, howto, pitfall";
-            invalid_argument("type", problem)
-        })?;
-    let repo_scope = match string_arg(arguments, "scope") {
-        Some("global") => false,
-        Some("repo") => true,
-        _ => return Err(invalid_argument("scope", "must be global or repo")),
-    };
-    let mut anchors = proposed_anchors(arguments.get("anchors"))?;
-    let enforce = proposed_enforce(arguments.get("enforce"))?;
-    let session = match arguments.get("session_id") {
-        None => Some(ctx.session.as_str()),
-        Some(id) => id.as_str(),
-    }
-    .and_then(|id| SessionId::parse(id).ok())
-    .ok_or_else(|| invalid_argument("session_id", "must be letters, digits, `.`, `_`, `-`"))?;
-    let batch = std::env::var_os("LORE_LESSON_RUN")
-        .map(|raw| {
-            NoteId::parse(&raw.to_string_lossy())
-                .map_err(|e| tool_error("internal", e, INTERNAL_FIX))
-        })
-        .transpose()?;
-    let receipt_ids = Proposal::receipt_ids(arguments.get("receipt_ids"))
-        .map_err(|e| invalid_argument("receipt_ids", &e.to_string()))?;
-    if !receipt_ids.is_empty() {
-        if let Some(path) = std::env::var_os(CANDIDATES_FILE_ENV) {
-            let pinned = considered::read_ids(Path::new(&path))
-                .map_err(|e| tool_error("internal", e, INTERNAL_FIX))?;
-            if !receipt_ids.iter().any(|id| pinned.contains(id)) {
-                return Err(invalid_argument(
-                    "receipt_ids",
-                    "at least one cited correction must be new in this pinned run",
-                ));
-            }
-        }
-    }
-    let owner = (arguments.get("session_id"))
-        .and_then(|_| archived_session(&ctx.archive_dir, session.as_str()));
-    let source_verified = owner.is_some();
-    let mut source_agent = None;
-    if let (Some(run), Some(owner)) = (&batch, &owner) {
-        if owner.agent_id != agent.as_str() && !receipt_ids.is_empty() {
-            let path = ctx
-                .archive_dir
-                .join("lesson-runs")
-                .join(run.as_str())
-                .join("find-lessons.candidates.txt");
-            let pins = considered::pin_sources(&path)
-                .map_err(|e| tool_error("internal", e, INTERNAL_FIX))?;
-            let matched = receipt_ids
-                .iter()
-                .any(|id| pins.get(id) == Some(&owner.archive_id));
-            if matched {
-                source_agent = AgentKind::parse(&owner.agent_id).ok();
-            }
-        }
-    }
-    let recorded = owner
-        .as_ref()
-        .and_then(|owner| recorded_repo(&ctx.archive_dir, &owner.archive_id));
-    let session = match owner {
-        None => session,
-        Some(owner) if owner.agent_id == agent.as_str() || source_agent.is_some() => {
-            SessionId::parse(&owner.archive_id)
-                .map_err(|e| tool_error("internal", e, INTERNAL_FIX))?
-        }
-        Some(owner) => {
-            let given = session.as_str();
-            let mismatch = format!("session `{given}` was recorded by {}", owner.agent_id);
-            return Err(tool_error(
-                "session_mismatch",
-                mismatch,
-                SESSION_MISMATCH_FIX,
-            ));
-        }
-    };
-    let relation = (arguments.get("updates"))
-        .map(|id| id.as_str().and_then(|id| NoteId::parse(id).ok()))
-        .map(|id| id.map(Relation::Updates).ok_or("must be a note id"))
-        .transpose()
-        .map_err(|problem| invalid_argument("updates", problem))?;
-    let mut scope = Scope::Global;
-    if !repo_scope && !anchors.is_empty() {
-        let mismatch = "anchors need scope repo";
-        return Err(tool_error("scope_mismatch", mismatch, SCOPE_MISMATCH_FIX));
-    }
-    if repo_scope {
-        let cwd = match arguments.get("cwd") {
-            None if recorded.is_some() => None,
-            cwd => Some(
-                cwd.and_then(Value::as_str)
-                    .map(Path::new)
-                    .filter(|cwd| cwd.is_absolute())
-                    .ok_or_else(|| invalid_argument("cwd", "must be an absolute path"))?,
-            ),
-        };
-        let key = match (recorded, cwd) {
-            (Some(key), _) if anchors.is_empty() => key,
-            (recorded, cwd) => {
-                let cwd = cwd.ok_or_else(|| invalid_argument("cwd", "must be an absolute path"))?;
-                let pinned = repo_at(cwd, recorded.as_ref(), std::mem::take(&mut anchors))?;
-                anchors = pinned.1;
-                pinned.0
-            }
-        };
-        scope = Scope::Repo(key);
-    }
-    let vault = open_vault()?;
-    let private_inbox = batch.as_ref().map(|id| {
-        ctx.archive_dir
-            .join("lesson-runs")
-            .join(id.as_str())
-            .join("staged")
-    });
-
-    if let Some(Relation::Updates(target)) = &relation {
-        vault.find(target.as_str()).map_err(|e| match e {
-            VaultError::NotFound(_) => tool_error("note_not_found", e, NOTE_NOT_FOUND_FIX),
-            e => vault_error(&e),
-        })?;
-    } else {
-        let title = string_arg(arguments, "title").unwrap_or_default();
-        if let Some(filed) = already_filed(&vault, &scope, title, private_inbox.as_deref()) {
-            return Err(tool_error("already_filed", filed, ALREADY_FILED_FIX));
-        }
-    }
-    let proposal = Proposal {
-        source_agent,
-        receipt_ids,
-        id: NoteId::generate(),
-        agent,
-        session,
-        source_verified,
-        note_type,
-        scope,
-        title: string_arg(arguments, "title")
-            .unwrap_or_default()
-            .to_owned(),
-        body: string_arg(arguments, "body").unwrap_or_default().to_owned(),
-        anchors,
-        relation,
-        enforce,
-        proposed_at: OffsetDateTime::now_utc(),
-    };
-    let written = match &private_inbox {
-        Some(dir) => inbox::append_in(dir, proposal),
-        None => inbox::propose(&vault, proposal),
-    }
-    .map_err(|e| match e {
-        InboxError::Field { field, problem } => invalid_argument(
-            if field == "session" {
-                "session_id"
-            } else {
-                &field
-            },
-            &problem,
-        ),
-        InboxError::Vault(e) => vault_error(&e),
-        e => tool_error("internal", e, INTERNAL_FIX),
-    })?;
-    Ok(json!({
-        "proposal_id": written.id.as_str(),
-        "inbox": batch.as_ref().map_or_else(|| format!("{}/{}", inbox::INBOX_DIR, written.file_name()),
-            |id| format!("{}/lessons-{}/{}", inbox::INBOX_DIR, id.as_str(), written.file_name())) ,
-        "session": written.session.as_str(),
-        "source_verified": source_verified,
-    }))
-}
-
-/// What already says `title` where a note in `scope` would be read: an active
-/// note or a proposal waiting for review, in the same scope or global, whose
-/// title is near-identical (see [`lore_memory::duplicates`]). Lessons runs
-/// see only new corrections, so without this they file a rule again each
-/// time the person repeats it. A vault or inbox that cannot be read hides
-/// nothing: the proposal is filed and review shows both.
-fn already_filed(
-    vault: &Vault,
-    scope: &Scope,
-    title: &str,
-    private_inbox: Option<&Path>,
-) -> Option<String> {
-    let covers = |other: &Scope| other == scope || *other == Scope::Global;
-    let notes = vault.notes().unwrap_or_default();
-    let note = notes.iter().find(|(_, note)| {
-        note.status == lore_memory::note::Status::Active
-            && covers(&note.scope)
-            && near_identical(&note.title, title)
-    });
-    if let Some((_, note)) = note {
-        let id = note.id.as_str();
-        return Some(format!("note {id} already says this: {}", note.title));
-    }
-    let mut pending = review::inbox(vault)
-        .map(|p| p.proposals)
-        .unwrap_or_default();
-    if let Some((proposals, _)) = private_inbox.and_then(|dir| inbox::proposals_in(dir).ok()) {
-        pending.extend(proposals);
-    }
-    pending
-        .iter()
-        .find(|p| covers(&p.scope) && near_identical(&p.title, title))
-        .map(|p| {
-            format!(
-                "proposal {} is waiting for review: {}",
-                p.id.as_str(),
-                p.title
-            )
-        })
-}
-
-/// The repository at `cwd`, which must be `recorded` when that is known, and
-/// `anchors` pinned in it. Reads the working tree within [`WORKTREE_LIMIT`].
-fn repo_at(
-    cwd: &Path,
-    recorded: Option<&RepoKey>,
-    anchors: Vec<Anchor>,
-) -> Result<(RepoKey, Vec<Anchor>), Value> {
-    let unreadable = || cwd_unreadable(cwd, CWD_UNREADABLE_FIX);
-    let context = worktree::discover(cwd, WORKTREE_LIMIT).map_err(|_| unreadable())?;
-    let (Some(key), Some(root)) = (context.key(), context.root()) else {
-        let outside = format!(
-            "{} is not inside a git repository with an origin remote",
-            cwd.display()
-        );
-        return Err(tool_error("scope_mismatch", outside, SCOPE_MISMATCH_FIX));
-    };
-    if recorded.is_some_and(|recorded| recorded != key) {
-        let other = format!(
-            "{} is not in the repository the archive recorded for this session",
-            cwd.display()
-        );
-        return Err(tool_error("scope_mismatch", other, SCOPE_MISMATCH_FIX));
-    }
-    if anchors.is_empty() {
-        return Ok((key.clone(), anchors));
-    }
-    let root = root.to_path_buf();
-    let pinned = worktree::within(cwd, WORKTREE_LIMIT, move || {
-        let tree = WorkTree::new(&root);
-        (anchors.iter())
-            .map(|anchor| tree.pin(anchor).map_err(|e| e.to_string()))
-            .collect::<Result<Vec<_>, _>>()
-    })
-    .map_err(|_| unreadable())?
-    .map_err(|e| tool_error("anchor_not_found", e, ANCHOR_NOT_FOUND_FIX))?;
-    Ok((key.clone(), pinned))
-}
-
-/// Words a title cannot start with: each leans on a conversation the reader
-/// of the note never saw ("Cause you never get to access it").
-const LEANING_WORDS: &[&str] = &[
-    "it", "this", "that", "these", "those", "they", "them", "cause", "because", "so", "and", "but",
-    "also", "yes", "yeah", "yea", "ok", "okay", "no",
-];
-
-/// Why a title would not make sense on its own, if it would not.
-fn vague_title(title: &str) -> Option<String> {
-    let words: Vec<&str> = title.split_whitespace().collect();
-    if words.len() < 3 {
-        return Some("must be a whole rule of at least three words".to_owned());
-    }
-    let first = words[0]
-        .trim_matches(|c: char| !c.is_alphanumeric())
-        .to_lowercase();
-    LEANING_WORDS.contains(&first.as_str()).then(|| {
-        format!(
-            "must make sense without the conversation: say what it is about instead of starting with `{}`",
-            words[0]
-        )
-    })
-}
-
-/// The miner's candidate lessons, in [`mine::lessons`] order, each with up to
-/// [`MINE_RECEIPTS`] receipts, a page at a time. A page ends at `limit` or
-/// before it would pass [`MINE_REPLY_CHARS`], and `next_cursor` says where
-/// the next one starts. Read only; every text is redacted again on the way
-/// out.
-///
-/// Only lessons with a receipt no finished lessons run has read are listed,
-/// unless `all_seen`; each receipt says whether it is `new`. With
-/// [`CANDIDATES_FILE_ENV`] set, the ledger is ignored and exactly the
-/// corrections that file lists are new.
-fn mine_candidates(ctx: &Ctx, arguments: &Value) -> Result<Value, Value> {
-    let limit = match arguments.get("limit") {
-        None => MINE_DEFAULT_LIMIT,
-        Some(limit) => limit
-            .as_u64()
-            .filter(|n| (1..=MINE_MAX_LIMIT).contains(n))
-            .ok_or_else(|| invalid_argument("limit", "must be an integer from 1 to 50"))?,
-    };
-    let start = match string_arg(arguments, "cursor") {
-        None => 0,
-        Some(cursor) => cursor
-            .parse::<usize>()
-            .map_err(|_| invalid_argument("cursor", "must be next_cursor from a previous call"))?,
-    };
-    let cwd_repo = match string_arg(arguments, "cwd") {
-        None => Value::Null,
-        Some(cwd) if Path::new(cwd).is_absolute() => {
-            let cwd = Path::new(cwd);
-            let context = worktree::discover(cwd, WORKTREE_LIMIT)
-                .map_err(|_| cwd_unreadable(cwd, MINE_CWD_UNREADABLE_FIX))?;
-            let name = context.name().map(|name| name.as_str().to_owned());
-            context
-                .key()
-                .map_or(Value::Null, |key| repo_json(name, key))
-        }
-        Some(_) => return Err(invalid_argument("cwd", "must be an absolute path")),
-    };
-    let flag = |name: &str| arguments.get(name).and_then(Value::as_bool);
-    let all_seen = flag("all_seen").unwrap_or(false);
-    let conn = open(&ctx.archive_dir)?;
-    let turns = mine::read_turns(&conn).map_err(|e| e.to_string())?;
-    let limits = mine::Limits::default();
-    let found = mine::corrections_in(&turns, &limits);
-    let mut lessons = mine::lessons(found);
-    mine::find_conflicts(&turns, &mut lessons);
-    let before = lessons.len();
-    if !flag("all").unwrap_or(false) {
-        lessons.retain(|l| l.score >= 0);
-    }
-    let left_out = before - lessons.len();
-    let pinned = std::env::var_os(CANDIDATES_FILE_ENV)
-        .filter(|p| !p.is_empty())
-        .map(|path| considered::read_ids(Path::new(&path)))
-        .transpose()
-        .map_err(|e| tool_error("internal", e, INTERNAL_FIX))?;
-    // Ordinary replies follow the rule-mined lessons, each on its own. A
-    // pinned run looks through every reply for its own, since one the app
-    // pinned may have aged out of the window by the time the agent asks;
-    // finding replies is one pass over the turns, with no grouping.
-    let since = match pinned {
-        Some(_) => i64::MIN,
-        None => lore_core::now_ms().saturating_sub(mine::REPLY_WINDOW_MS),
-    };
-    let mut replies = mine::replies_in(&turns, &limits, since);
-    if let Some(pinned) = &pinned {
-        replies.retain(|r| pinned.contains(&CorrectionId::of(r)));
-    }
-    lessons.extend(mine::reply_lessons(replies));
-    let listed = lessons.len();
-    let (lessons, pinned_run) = match pinned {
-        // A pinned run serves exactly its corrections, whatever it asks.
-        Some(pinned) => (
-            considered::mark(lessons, |id| pinned.contains(id), false),
-            true,
-        ),
-        None => {
-            let seen = considered_ids()?;
-            (
-                considered::mark(lessons, |id| !seen.contains(id), all_seen),
-                false,
-            )
-        }
-    };
-    // Outside a pin, a hidden lesson was read by an earlier run. Inside one it
-    // may never have been read; it is only not part of this run.
-    let hidden = listed - lessons.len();
-    let total = lessons.len();
-    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-    let mut candidates = Vec::new();
-    let mut next = start;
-    for marked in lessons.iter().skip(start).take(limit) {
-        let lesson = marked.lesson();
-        let mut receipts = Vec::new();
-        // Every new receipt is shown: a successful run records each one as
-        // read, so one left out here would be recorded without being seen.
-        // Only older receipts, which are context, are capped.
-        let mut context_shown = 0;
-        for (r, id, new) in marked.receipts() {
-            if !new {
-                if context_shown == MINE_RECEIPTS {
-                    continue;
-                }
-                context_shown += 1;
-            }
-            receipts.push(json!({
-                "correction_id": id.as_str(), "new": new, "signal": r.signal.as_str(),
-                "session": r.session, "agent": r.agent,
-                "date": r.at_ms.and_then(crate::receipt::date),
-                "repo": session_repo(&conn, &r.session, r.repo.clone()),
-                "repo_path": r.repo_path,
-                "correction": shown(&redact(&r.text)?, r.signal),
-                "before": r.preceding.as_deref().map(redact).transpose()?,
-                "after": r.following.as_deref().map(redact).transpose()?,
-            }));
-        }
-        let mut conflicts = Vec::new();
-        for later in &lesson.conflicts {
-            conflicts.push(json!({
-                "session": later.session, "agent": later.agent,
-                "date": later.at_ms.and_then(crate::receipt::date), "said": redact(&later.text)?,
-            }));
-        }
-        let reply = (lesson.receipts.iter()).all(|r| r.signal == mine::Signal::Reply);
-        let suggested = if reply {
-            Value::Null
-        } else {
-            json!(redact(&mine::suggest_rule(&lesson.text))?)
-        };
-        candidates.push(json!({
-            "text": if reply { cut(&redact(&lesson.text)?) } else { redact(&lesson.text)? },
-            "suggested_rule": suggested,
-            "conversations": lesson.conversations,
-            "receipts": receipts,
-            "may_conflict_with": conflicts,
-        }));
-        let size = page(&candidates, Some(next + 1), total)
-            .to_string()
-            .chars()
-            .count();
-        if size > MINE_REPLY_CHARS && candidates.len() > 1 {
-            candidates.pop();
-            break;
-        }
-        next += 1;
-    }
-    let mut reply = page(&candidates, (next < total).then_some(next), total);
-    reply["left_out"] = json!(left_out);
-    if pinned_run {
-        reply["not_in_this_run"] = json!(hidden);
-    } else {
-        reply["already_considered"] = json!(hidden);
-    }
-    reply["cwd_repo"] = cwd_repo;
-    Ok(reply)
-}
-
-/// `text` as a receipt shows it: a reply cut short, anything else whole.
-fn shown(text: &str, signal: mine::Signal) -> String {
-    if signal == mine::Signal::Reply {
-        cut(text)
-    } else {
-        text.to_owned()
-    }
-}
-
-/// `text` cut to [`MINE_REPLY_TEXT_CHARS`], saying how much was cut: a
-/// reply can be a whole pasted file.
-fn cut(text: &str) -> String {
-    let n = text.chars().count();
-    if n <= MINE_REPLY_TEXT_CHARS {
-        return text.to_owned();
-    }
-    let kept: String = text.chars().take(MINE_REPLY_TEXT_CHARS).collect();
-    format!("{kept} [... {} more characters]", n - MINE_REPLY_TEXT_CHARS)
-}
-
-/// `{"name", "scope"}` for a repository, where `scope` is the `repo:<key>`
-/// a note for it carries.
-fn repo_json(name: Option<String>, key: &lore_memory::note::RepoKey) -> Value {
-    json!({ "name": name, "scope": format!("repo:{}", key.as_str()) })
-}
-
-/// The repository a session worked in, from the origin URL the archive
-/// recorded for it, or null when it recorded none.
-fn session_repo(conn: &Connection, session: &str, name: Option<String>) -> Value {
-    recorded_key(conn, session).map_or(Value::Null, |key| repo_json(name, &key))
-}
-
-/// The key of the repository the archive recorded for `session`, an archive
-/// session id, from its origin URL. `None` when it recorded none.
-fn recorded_key(conn: &Connection, session: &str) -> Option<RepoKey> {
-    let url: String = conn
-        .query_row(
-            "SELECT e.display_value FROM session_segment seg
-             JOIN repository_identity_evidence e ON e.repository_id = seg.repository_id
-             WHERE seg.session_id = ?1 AND e.kind = 'remote' AND e.display_value IS NOT NULL
-             ORDER BY e.last_seen_at DESC LIMIT 1",
-            [session],
-            |r| r.get(0),
-        )
-        .ok()?;
-    lore_memory::repo::repo_key(&url)
-}
-
-/// [`recorded_key`] with the archive opened read-only. A missing or
-/// unreadable archive records nothing.
-fn recorded_repo(archive_dir: &Path, session: &str) -> Option<RepoKey> {
-    recorded_key(&open(archive_dir).ok()?, session)
-}
-
-/// The corrections earlier lessons runs read, from the vault's ledger. With
-/// no vault there is no ledger, so every correction is new.
-fn considered_ids() -> Result<BTreeSet<CorrectionId>, Value> {
-    let Some(vault) = vault::resolve_dir(None)
-        .ok()
-        .and_then(|dir| Vault::open(&dir).ok())
-    else {
-        return Ok(BTreeSet::new());
-    };
-    considered::considered(&vault).map_err(|e| vault_error(&e))
-}
-
-/// One page of `mine_candidates`: the candidates, where the next page starts,
-/// and how many there are in all.
-fn page(candidates: &[Value], next: Option<usize>, total: usize) -> Value {
-    json!({
-        "archived_text": ARCHIVED_TEXT,
-        "candidates": candidates,
-        "next_cursor": next.map(|n| n.to_string()),
-        "total": total,
-    })
-}
-
-/// The archived session `id` names, as an archive or native session id. Read
-/// only. A missing or unreadable archive counts as not found, so proposing
-/// never depends on the archive.
-fn archived_session(archive_dir: &Path, id: &str) -> Option<query::SessionOwner> {
-    let conn = open(archive_dir).ok()?;
-    query::find_session(&conn, id).ok().flatten()
-}
-
-/// `enforce` as `[{tool, pattern, unless?}]`, each pattern compiled.
-fn proposed_enforce(rules: Option<&Value>) -> Result<Vec<Enforcement>, Value> {
-    let items = match rules {
-        None | Some(Value::Null) => return Ok(Vec::new()),
-        Some(Value::Array(items)) => items,
-        Some(_) => return Err(invalid_argument("enforce", "must be a list")),
-    };
-    if items.len() > lore_memory::enforce::MAX_RULES {
-        let most = format!("must be at most {} rules", lore_memory::enforce::MAX_RULES);
-        return Err(invalid_argument("enforce", &most));
-    }
-    items
-        .iter()
-        .enumerate()
-        .map(|(i, item)| {
-            Enforcement::from_json(item).map_err(|(key, problem)| {
-                let at = if key.is_empty() {
-                    format!("enforce[{i}]")
-                } else {
-                    format!("enforce[{i}].{key}")
-                };
-                invalid_argument(&at, &problem)
-            })
-        })
-        .collect()
-}
-
-/// `anchors` as `[{path, lines?}]`, unpinned. The agent never sends a hash.
-fn proposed_anchors(anchors: Option<&Value>) -> Result<Vec<Anchor>, Value> {
-    let items = match anchors {
-        None | Some(Value::Null) => return Ok(Vec::new()),
-        Some(Value::Array(items)) => items,
-        Some(_) => return Err(invalid_argument("anchors", "must be a list")),
-    };
-    if items.len() > PROPOSE_MAX_ANCHORS {
-        return Err(invalid_argument("anchors", "must be at most 8 anchors"));
-    }
-    let text = |item: &Value, key: &str| item.get(key).and_then(Value::as_str).map(str::to_owned);
-    let mut parsed = Vec::new();
-    for (i, item) in items.iter().enumerate() {
-        let bad = |key: &str, e: InvalidValue| {
-            invalid_argument(&format!("anchors[{i}].{key}"), &e.to_string())
-        };
-        parsed.push(Anchor {
-            path: RelPath::parse(&text(item, "path").unwrap_or_default())
-                .map_err(|e| bad("path", e))?,
-            lines: (text(item, "lines")
-                .as_deref()
-                .map(LineRange::parse)
-                .transpose())
-            .map_err(|e| bad("lines", e))?,
-            hash: None,
-            commit: None,
-        });
-    }
-    Ok(parsed)
 }
 
 fn redact(text: &str) -> Result<String, Value> {

@@ -5,9 +5,8 @@
 //! A hook runs inside someone's coding session. If it is slow, the session
 //! stalls; if it fails, the agent may refuse to start. Neither is a price worth
 //! paying for a status line. So this command is **bounded and always
-//! succeeds**, and it never writes the archive database itself: every failure
-//! path — no archive, not a repository, an unreadable database, an event it has
-//! never heard of — exits 0 in silence.
+//! succeeds**. A missing vault or an unfamiliar event does not prevent the
+//! session from starting.
 //!
 //! That is a deliberate inversion of the rest of the CLI, where a wrong
 //! invocation is a usage error. Here the caller is a machine that cannot act on
@@ -16,26 +15,11 @@
 //!
 //! ## What it says, and when it says nothing
 //!
-//! Both parts below look where the session runs: the `cwd` of the hook JSON on
-//! stdin, else the process's own.
-//!
-//! `session-start` reports agent-created work that is in the repository but on
-//! no branch — the one landing outcome that is both provable and actionable
-//! (`lore_core::landing`). When there is nothing at risk it prints nothing at
-//! all. A hook that speaks every time is one people mute, and muting it is
-//! worse than never having installed it.
-//!
-//! After that it lists the accepted memory notes that apply where the session
-//! runs, each with its freshness label, so an agent starts knowing them. No
-//! vault, no note in scope, or any vault error adds nothing. Recall may
-//! refresh the vault's derived index under `.lore/`, the same cache
-//! `lorectl mem recall` keeps, and waits at most `LOCK_WAIT` for it.
-//!
-//! Last, when the hook JSON's `session_id` names a session the archive holds,
-//! by its archive id or its agent's own id, it prints `Lore session: <id>`
-//! with the archive id. An agent can pass that id to `propose_memory`, which
-//! then records the proposal's source as verified. A session started since
-//! the last scan is not in the archive yet, so it gets no line.
+//! `session-start` lists the accepted memory notes that apply where the
+//! session runs, each with its freshness label, followed by recent learning
+//! notices. It uses the `cwd` of the hook JSON on stdin, else the process's
+//! own. Recall may refresh the vault's derived index under `.lore/`, the same
+//! cache `lorectl mem recall` keeps, and waits at most `LOCK_WAIT` for it.
 //!
 //! `prompt` runs when a person sends a prompt. It recalls the notes that share
 //! words with the prompt (see [`PROMPT_NOTE_CAP`] for which) and prints them
@@ -94,12 +78,8 @@
 
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use lore_core::enrich::{resolve_repository, RepoResolution};
-use lore_core::landing;
-use lore_core::paths::ARCHIVE_DB_FILENAME;
-use lore_core::{query, storage};
 use lore_memory::enforce::{self, Rules, ToolCall};
 use lore_memory::note::{RelPath, Scope};
 use lore_memory::prompt_text::persons_words;
@@ -135,9 +115,6 @@ const PROMPT_CHAR_CAP: usize = 800;
 const PROMPT_CANDIDATES: usize = 10;
 /// Hook JSON past this many bytes is not read.
 const STDIN_CAP: u64 = 1 << 20;
-/// The history walk behind the at-risk line gives up past this. Half the 10 s
-/// the Claude Code plugin allows the hook, so the notes still get their turn.
-const AT_RISK_BUDGET: Duration = Duration::from_secs(5);
 /// How long a hook waits on the working tree at `cwd` before going on
 /// without it. Well inside the 10 s the plugins allow the hook.
 const WORKTREE_LIMIT: Duration = Duration::from_secs(1);
@@ -196,8 +173,6 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
         let supplied_cwd = input.cwd.is_some();
         let cwd = input.cwd.or_else(|| std::env::current_dir().ok());
         let cwd = cwd.filter(|cwd| worktree::discover(cwd, WORKTREE_LIMIT).is_ok());
-        // Errors are swallowed on purpose: see the module docs.
-        let _ = session_start(invocation, cwd.as_deref());
         let mut stdout = std::io::stdout().lock();
         memory_notes(
             cwd.as_deref(),
@@ -205,13 +180,6 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
             input.client,
             &mut stdout,
         );
-        if let Some(id) = input
-            .session_id
-            .as_deref()
-            .and_then(|id| archived(invocation, id))
-        {
-            let _ = writeln!(stdout, "Lore session: {id}");
-        }
         let _ = stdout.flush();
         drop(stdout);
         let worker_cwd = cwd.as_deref().filter(|_| supplied_cwd);
@@ -405,14 +373,6 @@ fn stdin_json() -> Option<serde_json::Value> {
         .ok()
 }
 
-/// The archive id of the session `id` names, read only. `None` when there is
-/// no archive or it holds no such session.
-fn archived(invocation: &Invocation, id: &str) -> Option<String> {
-    let archive_dir = invocation.archive_dir().ok()?;
-    let conn = storage::open_read_only(&archive_dir.join(ARCHIVE_DB_FILENAME)).ok()?;
-    Some(query::find_session(&conn, id).ok()??.archive_id)
-}
-
 /// The notes section for `cwd`, or `None` when there is nothing to add. The
 /// notes it holds are recorded as shown to `session_id`.
 fn memory_notes(
@@ -529,7 +489,7 @@ fn run_prompt_refresh() -> Option<()> {
     let pending = vault.lore_dir().join(PENDING_REFRESH);
     loop {
         let _ = std::fs::remove_file(&pending);
-        let _ = vault.index();
+        let _ = vault.refresh_prompt_index();
         lock.unlock().ok()?;
         if !pending.exists() || lock.try_lock().is_err() {
             return Some(());
@@ -613,63 +573,6 @@ fn repo_relative(root: &Path, file: &Path) -> Option<RelPath> {
     RelPath::parse(&rel.to_str()?.replace('\\', "/")).ok()
 }
 
-/// Report at-risk agent work for the current repository, if any.
-fn session_start(invocation: &Invocation, cwd: Option<&Path>) -> Result<(), CliError> {
-    let cwd = cwd.ok_or(CliError::NotARepository)?;
-    let archive_dir = invocation.archive_dir()?;
-    let conn = storage::open_read_only(&archive_dir.join(ARCHIVE_DB_FILENAME))?;
-
-    let RepoResolution::InArchive { repository_id, .. } = resolve_repository(&conn, cwd)? else {
-        // Not a repository, or one Lore has nothing for. Nothing to say.
-        return Ok(());
-    };
-
-    let at_risk = count_at_risk(&conn, &repository_id)?;
-    if at_risk == 0 {
-        return Ok(());
-    }
-
-    // One line, on stdout, phrased so an agent reading it knows what it is
-    // looking at and a person skimming it knows what to do.
-    let mut stdout = std::io::stdout().lock();
-    let _ = writeln!(
-        stdout,
-        "lore: {at_risk} file(s) written by agents are staged and not committed \
-         (a reset would discard them) — see `lorectl status`"
-    );
-    Ok(())
-}
-
-/// How many recorded changes are present in the repository but unreferenced.
-///
-/// Walks history only when staged content is missing from `HEAD`, and then
-/// within [`AT_RISK_BUDGET`]; see `lore_core::landing::count_staged`.
-fn count_at_risk(conn: &rusqlite::Connection, repository_id: &str) -> Result<usize, CliError> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT f.content_oid FROM file_event f
-             JOIN session_segment sg ON sg.id = f.segment_id
-             WHERE sg.repository_id = ?1 AND f.content_oid IS NOT NULL",
-        )
-        .map_err(lore_core::storage::StorageError::from)?;
-    let oids: Vec<String> = stmt
-        .query_map([repository_id], |row| row.get(0))
-        .map_err(lore_core::storage::StorageError::from)?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(lore_core::storage::StorageError::from)?;
-    if oids.is_empty() {
-        return Ok(0);
-    }
-
-    // Staged only. `Unreferenced` content is not discarded by a reset, so
-    // announcing it under the same warning would be false.
-    let deadline = Instant::now() + AT_RISK_BUDGET;
-    Ok(landing::live_worktrees(conn, repository_id)?
-        .iter()
-        .find_map(|w| landing::count_staged(w, &oids, deadline))
-        .unwrap_or(0))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -711,26 +614,5 @@ mod tests {
         // break sessions the day the agent adds it.
         let invocation = crate::cli::parse(["hook", "some-future-event"]).unwrap();
         assert_eq!(run(&invocation).unwrap(), exit::OK);
-    }
-
-    #[test]
-    fn a_missing_archive_does_not_fail_the_session() {
-        // The failure most likely to happen in the wild — Lore not set up yet —
-        // must be invisible to the agent.
-        let invocation =
-            crate::cli::parse(["--archive", "/nonexistent/archive", "hook", SESSION_START])
-                .unwrap();
-        // `run` swallows this error. `run` itself is tested end to end in
-        // tests/hook.rs, where stdin and the vault are the test's own.
-        assert!(session_start(&invocation, Some(Path::new("/"))).is_err());
-    }
-
-    #[test]
-    fn a_relative_archive_does_not_fail_the_session() {
-        // Everywhere else in the CLI this is a usage error. Inside a hook it is
-        // a silent no-op, because the caller is a machine that cannot act on it.
-        let invocation =
-            crate::cli::parse(["--archive", "relative/path", "hook", SESSION_START]).unwrap();
-        assert!(session_start(&invocation, Some(Path::new("/"))).is_err());
     }
 }
