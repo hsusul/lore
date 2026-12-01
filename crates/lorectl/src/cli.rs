@@ -504,7 +504,7 @@ pub fn parse_env() -> Result<Invocation, CliError> {
 mod tests {
     use super::*;
     use crate::exit::{self, USAGE};
-    use lore_core::paths::{ARCHIVE_DB_FILENAME, PathError};
+    use lore_core::paths::{PathError, ARCHIVE_DB_FILENAME};
     use std::path::Path;
 
     fn parsed(args: &[&str]) -> Invocation {
