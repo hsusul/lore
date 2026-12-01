@@ -39,7 +39,6 @@ mod report;
 mod review;
 mod scan;
 mod skills;
-mod status;
 mod sync;
 mod undo;
 mod worktree;
@@ -119,7 +118,6 @@ fn run() -> Result<u8, CliError> {
             );
             Ok(exit::OK)
         }
-        Action::Run(cli::Command::Status) => status::run(&invocation),
         Action::Run(cli::Command::Hook) => hook::run(&invocation),
         Action::Run(cli::Command::Mcp) => mcp::run(&invocation),
         Action::Run(cli::Command::Mem) => mem::run(&invocation),
@@ -154,7 +152,7 @@ mod tests {
     ///
     /// Deliberately narrow. An earlier version handled every `Action::Run` as
     /// unimplemented, which made it a fiction the moment a command was
-    /// implemented: a test could assert `status` was unimplemented and pass,
+    /// implemented: a test could assert `scan` was unimplemented and pass,
     /// while the real `run` implemented it. Implemented commands are exercised
     /// as real processes in `tests/`, because their contracts are about
     /// archives, locks, and exit codes.
@@ -217,7 +215,7 @@ mod tests {
 
     #[test]
     fn a_not_implemented_error_names_the_command_the_user_typed() {
-        let error = CliError::NotImplemented(Command::Status.name());
-        assert!(error.to_string().contains("lorectl status"), "{error}");
+        let error = CliError::NotImplemented(Command::Scan.name());
+        assert!(error.to_string().contains("lorectl scan"), "{error}");
     }
 }

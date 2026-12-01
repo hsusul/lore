@@ -276,7 +276,7 @@ fn init_accepts_vault_flag_before_the_command() {
 fn vault_flag_is_refused_for_commands_that_do_not_take_it() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
-    let o = lorectl(home, &["--vault", "/tmp/v", "status"]);
+    let o = lorectl(home, &["--vault", "/tmp/v", "doctor"]);
     assert_eq!(o.status.code(), Some(1));
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(
