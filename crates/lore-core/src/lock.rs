@@ -37,11 +37,8 @@
 //!
 //! ## Scope, stated plainly
 //!
-//! This module provides the lock; a writer only benefits from it if it takes
-//! it. Both do: `lorectl scan` holds it for a scan, and the desktop app takes
-//! it at startup and holds it for its whole run (`src-tauri/src/lib.rs`), since
-//! its worker may ingest at any moment. The visible consequence is deliberate —
-//! `lorectl scan` exits 5 while the app is open.
+//! Archive writers acquire this lock for the duration of their operation. A
+//! competing writer reports exit 5, including when an older desktop app holds it.
 
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
