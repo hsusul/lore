@@ -134,17 +134,33 @@ struct Sources {
 }
 
 impl Sources {
-    fn records(&mut self, original: &str, fingerprint: &str) -> Result<Option<&Native>> {
+    fn records(
+        &mut self,
+        original: &str,
+        fingerprint: &str,
+        size: usize,
+    ) -> Result<Option<&Native>> {
         let Some(name) = Path::new(original).file_name() else {
             return Ok(None);
         };
         let Some([path]) = self.by_name.get(name).map(Vec::as_slice) else {
             return Ok(None);
         };
-        if !self.latest.as_ref().is_some_and(|(last, _)| last == path) {
+        if self
+            .latest
+            .as_ref()
+            .is_none_or(|(last, native)| last != path || native.fingerprint != fingerprint)
+        {
             let raw = fs::read(path)?;
+            let Some(raw) = raw.get(..size) else {
+                return Ok(None);
+            };
+            let found = lore_core::hash::fnv1a64_hex(raw);
+            if found != fingerprint {
+                return Ok(None);
+            }
             let mut native = Native {
-                fingerprint: lore_core::hash::fnv1a64_hex(&raw),
+                fingerprint: found,
                 rows: vec![],
                 offsets: vec![],
             };
@@ -158,11 +174,7 @@ impl Sources {
             }
             self.latest = Some((path.clone(), native));
         }
-        Ok(self
-            .latest
-            .as_ref()
-            .map(|(_, v)| v)
-            .filter(|v| v.fingerprint == fingerprint))
+        Ok(self.latest.as_ref().map(|(_, v)| v))
     }
 }
 
@@ -179,7 +191,7 @@ impl Evidence<'_> {
         body: &str,
         accepted: bool,
     ) -> Result<Vec<Value>> {
-        let mut stmt=self.conn.prepare("SELECT a.native_session_id,sa.current_path,m.source_offset,m.ts,sd.redacted_text,p.ordinal,e.display_value,sa.full_hash
+        let mut stmt=self.conn.prepare("SELECT a.native_session_id,sa.current_path,m.source_offset,m.ts,sd.redacted_text,p.ordinal,e.display_value,sa.full_hash,sa.size
             FROM agent_session a JOIN message m ON m.session_id=a.id
             JOIN message_part p ON p.message_id=m.id AND p.kind='text'
             JOIN search_document sd ON sd.session_id=a.id AND sd.source_id=p.id AND sd.source_kind='message_part'
@@ -200,13 +212,14 @@ impl Evidence<'_> {
                     r.get::<_, usize>(5)?,
                     r.get::<_, Option<String>>(6)?,
                     r.get::<_, Option<String>>(7)?,
+                    r.get::<_, Option<usize>>(8)?,
                 ))
             },
         )?;
         let mut receipts = Vec::new();
         let mut unmatched = Vec::new();
         for row in rows {
-            let (session, path, offset, ts, archived, ordinal, remote, fingerprint) = row?;
+            let (session, path, offset, ts, archived, ordinal, remote, fingerprint, size) = row?;
             let Some(repo) = remote.as_deref().and_then(repo_key) else {
                 continue;
             };
@@ -225,13 +238,17 @@ impl Evidence<'_> {
             } else {
                 None
             };
+            if !accepted && matched.is_none() {
+                continue;
+            }
             let agent = match source.agent {
                 AgentKind::ClaudeCode => Agent::Claude,
                 AgentKind::Codex => Agent::Codex,
             };
-            let records = self
-                .sources
-                .records(&path, fingerprint.as_deref().unwrap_or(""))?;
+            let records = match (fingerprint, size) {
+                (Some(hash), Some(size)) => self.sources.records(&path, &hash, size)?,
+                _ => None,
+            };
             let verified = if let (Some(text), Some(records)) = (matched, records) {
                 let rows = &records.rows;
                 let header_ok = agent == Agent::Claude
@@ -311,8 +328,9 @@ pub fn preview(
     let mut pending = Vec::new();
     for p in proposals {
         let receipts = evidence.receipts(&p.source(), &p.scope, &p.body, false)?;
+        let verified = !receipts.is_empty();
         let input: Value = serde_json::from_str(&p.to_line())?;
-        pending.push(json!({"proposal":input,"receipts":receipts}));
+        pending.push(json!({"proposal":input,"has_native_receipt":verified,"receipts":receipts}));
     }
     Ok(
         json!({"active":active,"pending":pending,"ready_batches":batches,"unavailable_sources":scan.unavailable}),
