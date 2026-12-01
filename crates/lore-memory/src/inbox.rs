@@ -196,6 +196,12 @@ impl Proposal {
 
     /// Refuse anything that would not become a valid note byte for byte.
     pub fn validate(&self) -> Result<(), InboxError> {
+        if self.source_agent.is_some() && (!self.source_verified || self.receipt_ids.is_empty()) {
+            return Err(field(
+                "source_agent",
+                "requires an archived session and a cited correction",
+            ));
+        }
         if self.receipt_ids.len() > 64
             || self
                 .receipt_ids

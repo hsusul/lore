@@ -833,8 +833,8 @@ fn open_vault() -> Result<Vault, Value> {
 
 /// File a note in the vault inbox for a person to review. A `session_id` the
 /// archive holds for this agent is stored as its archive id and marked
-/// verified; one it holds for another agent is refused; any other is stored
-/// as given. Without `session_id`, the session is the connection's `mcp-<ULID>`.
+/// verified. Another host's session needs a matching correction in this run's
+/// pinned source manifest. Without a session, use the connection's `mcp-<ULID>`.
 fn propose_memory(ctx: &Ctx, arguments: &Value) -> Result<Value, Value> {
     let unknown = "cannot tell which agent is calling";
     let agent = ctx
