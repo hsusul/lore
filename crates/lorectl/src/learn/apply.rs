@@ -169,7 +169,19 @@ pub(crate) fn consolidate(
     reason: &str,
 ) -> Result<bool, String> {
     let lock = vault.lock().map_err(err)?;
-    finish_pending(vault, &lock)?;
+    consolidate_locked(vault, &lock, path, expected, note, op, reason)
+}
+
+pub(crate) fn consolidate_locked(
+    vault: &Vault,
+    lock: &WriteLock,
+    path: &str,
+    expected: &str,
+    note: &Note,
+    op: &str,
+    reason: &str,
+) -> Result<bool, String> {
+    finish_pending(vault, lock)?;
     if Pauses::load(vault)?.paused() || vault.read(path).map_err(err)? != expected {
         return Ok(false);
     }
@@ -202,7 +214,7 @@ pub(crate) fn consolidate(
     if after == expected {
         return Ok(false);
     }
-    match learner_write::check(vault, &lock, path, Some(expected)) {
+    match learner_write::check(vault, lock, path, Some(expected)) {
         Ok(()) => {}
         Err(lore_memory::vault::VaultError::Conflict(_)) => return Ok(false),
         Err(error) => return Err(err(error)),
@@ -238,7 +250,7 @@ pub(crate) fn consolidate(
         PENDING,
         &serde_json::to_string(&[change]).map_err(err)?,
     )?;
-    finish_pending(vault, &lock)?;
+    finish_pending(vault, lock)?;
     Ok(true)
 }
 

@@ -792,6 +792,7 @@ fn catch_up_rewrites_verified_history_once_and_preserves_declines_and_owner_edit
         "fabricated",
         "owner-edit",
         "active-qualifier",
+        "sibling-undo",
     ] {
         let f = Fixture::new("claude");
         for dir in ["claude/projects", "codex/sessions"] {
@@ -802,6 +803,13 @@ fn catch_up_rewrites_verified_history_once_and_preserves_declines_and_owner_edit
         f.answer(json!({"op":"add","title":TITLE,"body":first,"receipt":first}));
         success(f.learn());
         let (path, initial) = f.vault.notes().unwrap().remove(0);
+        let sibling = (case == "sibling-undo").then(|| {
+            let quote = "Track rollback alerts on the dashboard.";
+            f.turn(quote);
+            f.answer(json!({"op":"add","title":"Dashboard alerts","body":quote,"receipt":quote}));
+            success(f.learn());
+            f.events()[1]["id"].clone()
+        });
         let update = |body: &str, receipt: &str| {
             json!({"op":"update", "id":initial.id.as_str(),
             "title":TITLE, "body":body, "receipt":receipt})
@@ -814,7 +822,14 @@ fn catch_up_rewrites_verified_history_once_and_preserves_declines_and_owner_edit
         };
         for (body, quote) in [(previous.to_string(), previous), (verbose.clone(), LATEST)] {
             f.turn(quote);
-            if case == "rewrite" && quote == previous {
+            if sibling.is_some() && quote == LATEST {
+                let retire = json!({"op":"retire","id":sibling,"reason":"Replaced old guidance","receipt":quote});
+                fs::write(
+                    f.home.join("answer"),
+                    json!([update(&body, quote), retire]).to_string(),
+                )
+                .unwrap();
+            } else if case == "rewrite" && quote == previous {
                 // An add corroborating this exact note retains an add operation key.
                 f.answer(json!({"op":"add","title":TITLE,"body":first,"receipt":quote}));
             } else {
@@ -822,7 +837,8 @@ fn catch_up_rewrites_verified_history_once_and_preserves_declines_and_owner_edit
             }
             success(f.learn());
         }
-        assert_eq!(f.events().len(), 3);
+        let seed_count = if sibling.is_some() { 5 } else { 3 };
+        assert_eq!(f.events().len(), seed_count);
         let file = f.vault.root().join(path);
         if case == "owner-edit" {
             let mut content = fs::read_to_string(&file).unwrap();
@@ -836,10 +852,19 @@ fn catch_up_rewrites_verified_history_once_and_preserves_declines_and_owner_edit
             "fabricated" => update("Always publish to production.", LATEST),
             _ => update(LATEST, LATEST),
         });
+        let mut undo_key = String::new();
+        if let Some(ref sibling_id) = sibling {
+            let events = f.events();
+            assert_eq!(events[3]["receipt_key"], events[4]["receipt_key"]);
+            assert_eq!(events[4]["id"], *sibling_id);
+            undo_key = events[4]["key"].as_str().unwrap().into();
+        }
         let catch_up = |limit: &str| {
             f.command()
                 .args(["learn", "--catch-up"])
                 .env("LORE_CONSOLIDATE_DAILY_LIMIT", limit)
+                .env("LORE_TEST_EXE", env!("CARGO_BIN_EXE_lorectl"))
+                .env("LORE_TEST_UNDO", &undo_key)
                 .output()
                 .unwrap()
         };
@@ -879,7 +904,11 @@ fn catch_up_rewrites_verified_history_once_and_preserves_declines_and_owner_edit
             .unwrap()
             .lines()
             .count();
-        assert_eq!(count, if eligible { 4 } else { 3 }, "{case}");
+        assert_eq!(
+            count,
+            3 + usize::from(sibling.is_some()) + usize::from(eligible),
+            "{case}"
+        );
         let after = fs::read_to_string(&file).unwrap();
         if matches!(case, "rewrite" | "superseded") {
             assert_eq!(
@@ -905,7 +934,12 @@ fn catch_up_rewrites_verified_history_once_and_preserves_declines_and_owner_edit
             assert_eq!(events[3]["parent_key"], events[2]["key"]);
         } else {
             assert_eq!(before, after);
-            assert_eq!(f.events().len(), 3);
+            let events = f.events();
+            assert_eq!(events.len(), seed_count + usize::from(sibling.is_some()));
+            if sibling.is_some() {
+                assert_eq!(events[5]["undo_of"], undo_key);
+                assert_eq!(events[5]["outcome"], "reverted");
+            }
         }
         // Initial catch-up may initialize discovery metadata. The learner charge is independent.
         let original: Value = serde_json::from_slice(&seen).unwrap();
