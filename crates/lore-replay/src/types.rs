@@ -96,6 +96,15 @@ impl FromStr for Agent {
     }
 }
 
+/// A verbatim match within a single eligible owner block on `Case::correction_line`.
+/// Offsets are a half-open UTF-8 byte range in the decoded original block text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CorrectionSpan {
+    pub block: usize,
+    pub start: usize,
+    pub end: usize,
+}
+
 /// A correction point: the human turn that prompted an assistant turn, that
 /// assistant turn, and the human turn that corrected it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -121,6 +130,9 @@ pub struct Case {
     pub prompt_line: usize,
     /// Zero-based line of the correcting human turn.
     pub correction_line: usize,
+    /// Absent for legacy cases, approximate matches and whitespace-only equivalence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correction_span: Option<CorrectionSpan>,
     pub correction_ms: i64,
     /// Where the prompt was given. `None` when the session line did not say.
     pub cwd: Option<PathBuf>,

@@ -21,6 +21,7 @@ workspace = true
 # crate; it is kept out of the network-incapable list in
 # scripts/egress-check.sh because the process it launches is not.
 [dependencies]
+lore-transcripts = { path = "../lore-transcripts" }
 # The archive, read only: where each session lives and HEAD at a past moment.
 lore-core = { path = "../lore-core" }
 # The mined corrections, the same candidates `lorectl mem mine --all` lists.
