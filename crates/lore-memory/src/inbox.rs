@@ -397,6 +397,18 @@ pub fn propose(vault: &Vault, proposal: Proposal) -> Result<Proposal, InboxError
     proposal.validate()?;
     let dir = vault.root().join(INBOX_DIR);
     fs::create_dir_all(&dir).map_err(io_error("create _inbox"))?;
+    append_valid(&dir, proposal)
+}
+
+/// File a proposal in an existing private batch. Only the runner creates this
+/// directory. A late write after publication or abandonment must fail.
+pub fn append_in(dir: &std::path::Path, proposal: Proposal) -> Result<Proposal, InboxError> {
+    let proposal = proposal.redacted()?;
+    proposal.validate()?;
+    append_valid(dir, proposal)
+}
+
+fn append_valid(dir: &std::path::Path, proposal: Proposal) -> Result<Proposal, InboxError> {
     let name = proposal.file_name();
     let mut file = OpenOptions::new()
         .create(true)
@@ -424,22 +436,14 @@ pub fn propose(vault: &Vault, proposal: Proposal) -> Result<Proposal, InboxError
 /// the lines that are not valid proposals.
 pub fn proposals(vault: &Vault) -> Result<(Vec<Proposal>, Vec<Skipped>), InboxError> {
     let dir = vault.root().join(INBOX_DIR);
-    let entries = match fs::read_dir(&dir) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((Vec::new(), Vec::new())),
-        Err(e) => return Err(io_error("list _inbox")(e)),
-    };
+    proposals_in(&dir)
+}
+
+/// Read the same validated session lines from an ordinary inbox or an
+/// unpublished run directory.
+pub fn proposals_in(dir: &std::path::Path) -> Result<(Vec<Proposal>, Vec<Skipped>), InboxError> {
     let mut names = Vec::new();
-    for entry in entries {
-        let name = entry
-            .map_err(io_error("list _inbox"))?
-            .file_name()
-            .to_string_lossy()
-            .into_owned();
-        if name.ends_with(".jsonl") && !name.starts_with('.') {
-            names.push(name);
-        }
-    }
+    list_files(dir, None, &mut names)?;
     names.sort();
     let mut found = Vec::new();
     let mut skipped = Vec::new();
@@ -462,14 +466,21 @@ pub fn proposals(vault: &Vault) -> Result<(Vec<Proposal>, Vec<Skipped>), InboxEr
                 continue;
             }
             match Proposal::from_line(line) {
-                Ok(p) if p.file_name() == name.to_ascii_lowercase() => match refusal(&p) {
-                    None => found.push(p),
-                    Some(problem) => skipped.push(Skipped {
-                        at,
-                        id: Some(p.id),
-                        reason: format!("refused: {problem}"),
-                    }),
-                },
+                Ok(p)
+                    if name
+                        .rsplit('/')
+                        .next()
+                        .is_some_and(|file| p.file_name() == file.to_ascii_lowercase()) =>
+                {
+                    match refusal(&p) {
+                        None => found.push(p),
+                        Some(problem) => skipped.push(Skipped {
+                            at,
+                            id: Some(p.id),
+                            reason: format!("refused: {problem}"),
+                        }),
+                    }
+                }
                 Ok(_) => skipped.push(Skipped {
                     at,
                     id: None,
@@ -484,6 +495,35 @@ pub fn proposals(vault: &Vault) -> Result<(Vec<Proposal>, Vec<Skipped>), InboxEr
         }
     }
     Ok((found, skipped))
+}
+
+/// Collect ordinary session files and files in atomically published lesson batches.
+fn list_files(
+    dir: &std::path::Path,
+    batch: Option<&str>,
+    names: &mut Vec<String>,
+) -> Result<(), InboxError> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(io_error("list _inbox")(e)),
+    };
+    for entry in entries {
+        let entry = entry.map_err(io_error("list _inbox"))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let ty = entry.file_type().map_err(io_error("read inbox entry"))?;
+        if ty.is_file() && name.ends_with(".jsonl") && !name.starts_with('.') {
+            names.push(batch.map_or_else(|| name.clone(), |b| format!("{b}/{name}")));
+        } else if batch.is_none()
+            && ty.is_dir()
+            && name
+                .strip_prefix("lessons-")
+                .is_some_and(|id| NoteId::parse(id).is_ok())
+        {
+            list_files(&entry.path(), Some(&name), names)?;
+        }
+    }
+    Ok(())
 }
 
 /// Why a parsed inbox line cannot be trusted: it was not written by

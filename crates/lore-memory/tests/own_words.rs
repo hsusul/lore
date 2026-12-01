@@ -104,6 +104,37 @@ fn long_same_session_qualification_and_historical_cutoff() {
 }
 
 #[test]
+fn an_unindexed_later_human_turn_blocks_an_earlier_rule() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = archive::codex_archive(
+        dir.path(),
+        &[&[
+            ("user", RULE),
+            ("user", "Actually, only for that migration."),
+        ]],
+    );
+    let session = archive::session_id(&db, 1);
+    attach(&db, &session, FIRST);
+    let proposal = p(&session, RULE, Scope::Repo(repo_key(FIRST).unwrap()));
+    let later = db
+        .query_row(
+            "SELECT id FROM message WHERE session_id=?1 ORDER BY seq DESC LIMIT 1",
+            [&session],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap();
+    for sql in [
+        "DELETE FROM search_document WHERE source_id IN (SELECT id FROM message_part WHERE message_id=?1)",
+        "DELETE FROM message_part WHERE message_id=?1",
+    ] {
+        assert_eq!(db.execute(sql, [&later]).unwrap(), 1);
+        let result = predict(Some(&db), &proposal, i64::MAX, &[]);
+        assert_eq!(result.verdict, "hold");
+        assert_eq!(result.json(&proposal)["conflicting_message_id"], later);
+    }
+}
+
+#[test]
 fn explicit_global_rule_needs_two_identified_independent_repositories() {
     let dir = tempfile::tempdir().unwrap();
     let rule = "In every repository, run cargo fmt";
@@ -184,6 +215,7 @@ fn shadow_scores_future_decisions_in_their_own_scope_and_version() {
         shadow::Shadow,
     };
     let mut shadow = Shadow::default();
+    let mut previous = Shadow::default();
     let mut cases = vec![];
     let scope = Scope::Repo(repo_key(FIRST).unwrap());
     for i in 0..59 {
@@ -193,6 +225,10 @@ fn shadow_scores_future_decisions_in_their_own_scope_and_version() {
         let row = serde_json::json!({"policy_version":lore_memory::own_words::VERSION, "scope":p.scope.as_str(), "proposal_id":p.id.as_str(),
             "source_session":session, "receipts":[{"message":"fixture"}],"verdict":"accept"});
         assert!(shadow.observe(&p, row.clone(), observed));
+        let mut old_row = row;
+        old_row["policy_version"] = serde_json::json!("own-words/2");
+        assert!(previous.observe(&p, old_row, observed));
+        assert!(previous.has_observation(&p));
         assert!(!shadow.observe(&p, serde_json::Value::Null, observed));
         let decision = observed + time::Duration::SECOND;
         cases.push((
@@ -204,6 +240,10 @@ fn shadow_scores_future_decisions_in_their_own_scope_and_version() {
         ));
     }
     let key = scope.as_str();
+    assert_eq!(
+        previous.score(&cases, true)[key.as_ref()]["shadow_accepts"],
+        0
+    );
     assert_eq!(shadow.score(&cases, false)[key.as_ref()]["eligible"], false);
     assert_eq!(shadow.score(&cases, true)[key.as_ref()]["eligible"], true);
     cases[0].0.label = Label::Reject;

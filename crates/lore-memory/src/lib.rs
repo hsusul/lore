@@ -33,6 +33,8 @@ pub mod mine;
 pub mod note;
 pub mod own_words;
 pub mod policy;
+pub mod policy_log;
+pub mod policy_store;
 pub mod recall;
 #[cfg(feature = "recall-experiment")]
 mod recall_experiment;

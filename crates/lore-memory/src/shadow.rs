@@ -11,12 +11,12 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 use crate::eval::{self, Case, Label};
 use crate::inbox::Proposal;
-use crate::note::{Note, NoteId};
+use crate::note::{Note, NoteId, Relation};
 use crate::own_words::VERSION;
 use crate::review::{self, Decision};
-use crate::vault::{write_atomically, Vault, VaultError, WriteLock};
+use crate::vault::{Vault, VaultError, WriteLock};
 
-const FILE: &str = "own-words-shadow-v1.json";
+use crate::policy_store::{self, SHADOW as FILE};
 /// Zero errors in 59 independent accepts gives a one-sided 95% lower
 /// confidence bound just above .95 for precision under a binomial model.
 pub const REQUIRED_ACCEPTS: usize = 59;
@@ -28,7 +28,7 @@ pub struct Shadow {
 
 impl Shadow {
     pub fn read(vault: &Vault) -> Result<Self, VaultError> {
-        let raw = match fs::read(vault.lore_dir().join(FILE)) {
+        let raw = match fs::read(policy_store::dir(vault)?.join(FILE)) {
             Ok(raw) => raw,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => return Err(VaultError::Io(format!("read {FILE}"), e)),
@@ -52,7 +52,7 @@ impl Shadow {
     pub fn save_locked(&self, vault: &Vault, _lock: &WriteLock) -> Result<(), VaultError> {
         let text = serde_json::to_string(&self.rows)
             .map_err(|e| VaultError::Io(format!("encode {FILE}"), e.into()))?;
-        write_atomically(&vault.lore_dir().join(FILE), &text)
+        policy_store::replace(&policy_store::dir(vault)?.join(FILE), text.as_bytes())
     }
 
     /// A prospective case never contributes to the retrospective gate, even
@@ -179,9 +179,11 @@ pub fn human_cases(
             let Some(sha) = commits.get(id) else { continue };
             let original = Note::parse(&vault.git(&["show", &format!("{sha}:{note}")])?)?;
             let p = &case.proposal;
-            if original.title != p.title
+            // An accepted update replaces the body and retains the target's
+            // title and type, even when the proposal suggests different ones.
+            let update = matches!(&p.relation, Some(Relation::Updates(_)));
+            if (!update && (original.title != p.title || original.note_type != p.note_type))
                 || original.scope != p.scope
-                || original.note_type != p.note_type
                 || original
                     .body
                     .split("\n## Timeline")

@@ -349,7 +349,13 @@ fn memory_notes(cwd: Option<&Path>, session_id: Option<&str>) -> Option<String> 
     let found = session_start::session_start(&vault, cwd?).ok()??;
     let shown = found.notes.iter().take(found.shown);
     Shown::open(&vault, session_id).record(shown.map(|r| r.note.id.as_str()));
-    Some(found.text)
+    let mut text = found.text;
+    if let Ok(learned) = lore_memory::policy_log::learned(&vault, &found.context) {
+        for line in learned {
+            text.push_str(&line);
+        }
+    }
+    Some(text)
 }
 
 /// The notes that match what the person just sent and the session has not

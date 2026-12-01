@@ -17,6 +17,7 @@ use crate::exit;
 pub fn usage_for(topic: Option<Command>) -> String {
     match topic {
         Some(Command::Archive) => crate::archive::USAGE.to_string(),
+        Some(Command::Lessons) => crate::lessons::USAGE.to_string(),
         Some(Command::Mem) => crate::mem::USAGE.to_string(),
         Some(Command::Skills) => SKILLS_USAGE.to_string(),
         Some(Command::Mcp) => MCP_USAGE.to_string(),

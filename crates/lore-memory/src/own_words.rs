@@ -11,7 +11,7 @@ use crate::mine::{Candidate, Limits, Signal};
 use crate::note::{Note, Scope, Status};
 use crate::repo::repo_key;
 
-pub const VERSION: &str = "own-words/2";
+pub const VERSION: &str = "own-words/3";
 
 #[derive(Debug)]
 pub struct Prediction {
@@ -127,11 +127,13 @@ fn subsequent(
            AND ((m.session_id=?1 AND m.seq>?3)
                OR (m.session_id<>?1 AND (m.ts IS NULL OR m.ts>=?4)))
            AND (m.ts<=?6 OR m.ts IS NULL)
-           AND (s.parse_status<>'ok' OR EXISTS(SELECT 1 FROM message_part part
+           AND (s.parse_status<>'ok'
+             OR NOT EXISTS(SELECT 1 FROM message_part part WHERE part.message_id=m.id)
+             OR EXISTS(SELECT 1 FROM message_part part
              LEFT JOIN search_document d ON d.source_id=part.id AND d.session_id=m.session_id
                AND d.source_kind='message_part' AND d.created_at<=?6
              WHERE part.message_id=m.id AND part.kind NOT IN ('tool_result','tool_use')
-               AND (part.kind<>'text' OR (d.id IS NOT NULL AND trim(d.redacted_text)<>?7))))
+               AND (part.kind<>'text' OR d.id IS NULL OR trim(d.redacted_text)<>?7)))
          ORDER BY m.ts,m.seq LIMIT 1",
         params![
             r.session,

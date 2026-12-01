@@ -1524,6 +1524,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "lore-lessons"
+version = "0.2.6"
+dependencies = [
+ "lore-core",
+ "lore-ipc",
+ "lore-memory",
+ "rusqlite",
+ "rustix",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "lore-memory"
 version = "0.2.6"
 dependencies = [
@@ -1573,6 +1586,7 @@ dependencies = [
  "lexopt",
  "lore-core",
  "lore-ipc",
+ "lore-lessons",
  "lore-memory",
  "lore-skills",
  "rusqlite",
