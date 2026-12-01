@@ -140,40 +140,6 @@ impl Agent {
         format!("{skill}{HEADLESS}")
     }
 
-    /// The arguments for a run that only writes text: no tools and no MCP
-    /// servers. Codex writes its last message to `last`.
-    pub fn text_only_arguments(self, last: &Path) -> Vec<String> {
-        let owned = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-        match self {
-            Agent::Claude => owned(&[
-                "-p",
-                "--strict-mcp-config",
-                "--tools",
-                "",
-                "--output-format",
-                "json",
-            ]),
-            Agent::Codex => {
-                let mut args = owned(&[
-                    "exec",
-                    "--skip-git-repo-check",
-                    "--ephemeral",
-                    "-s",
-                    "read-only",
-                    "--ignore-user-config",
-                    "--strict-config",
-                ]);
-                for config in CODEX_OFF {
-                    args.extend(["-c".to_owned(), config.to_owned()]);
-                }
-                args.push("-o".to_owned());
-                args.push(last.display().to_string());
-                args.push("-".to_owned());
-                args
-            }
-        }
-    }
-
     /// The arguments for one headless run with only Lore's MCP server, given
     /// a scratch folder for the files it needs.
     fn arguments(self, lorectl: &Path, archive: &Path, scratch: &Path) -> Vec<String> {
@@ -1274,44 +1240,6 @@ if [ "$2" = hang ]; then sleep 600; fi"#;
         assert_eq!(result, Ok("Filed: 1 rule".to_owned()));
         assert!(!alive(dir.path(), "self.pid"), "the agent survived");
         assert!(!alive(dir.path(), "child.pid"), "its child survived");
-    }
-
-    #[test]
-    fn a_text_only_run_gets_no_tools() {
-        assert_eq!(
-            Agent::Claude.text_only_arguments(Path::new("/s/last.txt")),
-            [
-                "-p",
-                "--strict-mcp-config",
-                "--tools",
-                "",
-                "--output-format",
-                "json"
-            ]
-        );
-        assert_eq!(
-            Agent::Codex.text_only_arguments(Path::new("/s/last.txt")),
-            [
-                "exec",
-                "--skip-git-repo-check",
-                "--ephemeral",
-                "-s",
-                "read-only",
-                "--ignore-user-config",
-                "--strict-config",
-                "-c",
-                "features.shell_tool=false",
-                "-c",
-                "features.view_image=false",
-                "-c",
-                "features.multi_agent=false",
-                "-c",
-                "web_search=\"disabled\"",
-                "-o",
-                "/s/last.txt",
-                "-"
-            ]
-        );
     }
 
     #[test]
