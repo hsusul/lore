@@ -15,7 +15,7 @@ use std::path::Path;
 
 const PENDING: &str = "learn-pending.json";
 pub(crate) const LOG: &str = "log.jsonl";
-const RECEIPTS: &str = "\n\n## Learner receipts\n";
+pub(crate) const RECEIPTS: &str = "\n\n## Learner receipts\n";
 
 fn hash(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))

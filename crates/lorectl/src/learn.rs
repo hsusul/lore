@@ -50,6 +50,10 @@ pub(super) enum Operation {
     None {},
 }
 
+pub(crate) fn ask_consolidation(prompt: &str) -> Result<Vec<Operation>, String> {
+    provider::ask(prompt, &mut budget::Usage::default())
+}
+
 pub(super) struct VerifiedOp {
     pub op: Operation,
     pub enforcement: Option<lore_memory::enforce::Enforcement>,
