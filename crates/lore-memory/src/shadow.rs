@@ -2,14 +2,14 @@
 //! Recording and human review share the vault lock. A second run can never
 //! replace the first prediction for the same proposal and policy version.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io;
 
 use serde_json::{json, Value};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
-use crate::eval::{Case, Label};
+use crate::eval::{self, Case, Label};
 use crate::inbox::Proposal;
 use crate::note::{Note, NoteId};
 use crate::own_words::VERSION;
@@ -196,4 +196,80 @@ pub fn human_cases(
         labeled.push((case, *at));
     }
     Ok(labeled)
+}
+
+/// Historical and prospective evidence for one policy version. A scope
+/// clearing both still requires the operator's opt-in and behavioral replay.
+pub struct Evaluation {
+    pub report: eval::Report,
+    pub predictions: Vec<Value>,
+    pub scopes: Value,
+}
+
+impl Evaluation {
+    pub fn eligible_scopes(&self) -> BTreeSet<String> {
+        self.scopes
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(_, gate)| gate["eligible"] == true)
+            .map(|(scope, _)| scope.clone())
+            .collect()
+    }
+}
+
+/// Score only independent, recorded human decisions. The caller supplies a
+/// read transaction for a consistent archive view across all predictions.
+pub fn evaluate(
+    vault: &Vault,
+    conn: Option<&rusqlite::Connection>,
+) -> Result<Evaluation, review::ReviewError> {
+    let shadow = Shadow::read(vault)?;
+    let humans = human_cases(vault, eval::cases(vault)?)?;
+    let cases: Vec<_> = humans
+        .iter()
+        .filter(|(case, _)| !shadow.has_observation(&case.proposal))
+        .map(|(case, _)| case.clone())
+        .collect();
+    let mut accepted = BTreeSet::new();
+    let mut predictions = vec![];
+    for case in &cases {
+        let p = &case.proposal;
+        let until =
+            i64::try_from(p.proposed_at.unix_timestamp_nanos() / 1_000_000).unwrap_or(i64::MAX);
+        let mut prediction = crate::own_words::predict(conn, p, until, &[]);
+        if prediction.verdict == "accept" {
+            let notes = crate::own_words::historical_notes(vault, p.proposed_at)?;
+            prediction = crate::own_words::predict(conn, p, until, &notes);
+        }
+        if prediction.verdict == "accept" {
+            accepted.insert(p.id.as_str().to_owned());
+        }
+        predictions.push(prediction.json(p));
+    }
+    let report = eval::score(&OwnWordsAccepts(accepted), &cases);
+    let scopes = shadow.score(
+        &humans,
+        report.shortfalls(&eval::Gate::default()).is_empty(),
+    );
+    Ok(Evaluation {
+        report,
+        predictions,
+        scopes,
+    })
+}
+struct OwnWordsAccepts(BTreeSet<String>);
+
+impl crate::eval::Policy for OwnWordsAccepts {
+    fn name(&self) -> &'static str {
+        "own-words"
+    }
+
+    fn decide(&self, p: &Proposal, _: &[&Proposal]) -> eval::Verdict {
+        if self.0.contains(p.id.as_str()) {
+            eval::Verdict::Accept
+        } else {
+            eval::Verdict::Hold
+        }
+    }
 }

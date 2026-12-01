@@ -91,22 +91,6 @@ pub fn run(invocation: &Invocation, usage_text: &str) -> Result<u8, CliError> {
     Ok(exit::OK)
 }
 
-struct OwnWordsAccepts(BTreeSet<String>);
-
-impl Policy for OwnWordsAccepts {
-    fn name(&self) -> &'static str {
-        "own-words"
-    }
-
-    fn decide(&self, p: &inbox::Proposal, _: &[&inbox::Proposal]) -> eval::Verdict {
-        if self.0.contains(p.id.as_str()) {
-            eval::Verdict::Accept
-        } else {
-            eval::Verdict::Hold
-        }
-    }
-}
-
 fn own_words_eval(
     vault: &Vault,
     archive: Option<&Path>,
@@ -127,65 +111,33 @@ fn own_words_eval(
         .transpose()
         .map_err(storage::StorageError::from)?;
     let conn = transaction.as_deref();
-    let mut shadow = shadow::Shadow::read(vault)?;
-    let humans = if pending {
-        vec![]
-    } else {
-        shadow::human_cases(vault, eval::cases(vault)?)?
-    };
-    let cases: Vec<_> = humans
-        .iter()
-        .filter(|(c, _)| !shadow.has_observation(&c.proposal))
-        .map(|(c, _)| c.clone())
-        .collect();
-    let mut changed = false;
-    let pending_proposals = if pending {
-        review::inbox(vault)?.proposals
-    } else {
-        vec![]
-    };
-    let active: Vec<_> = if pending {
-        vault.notes()?.into_iter().map(|(_, note)| note).collect()
-    } else {
-        vec![]
-    };
-    let mut accepted = BTreeSet::new();
-    let mut rows = Vec::new();
-    let now = time::OffsetDateTime::now_utc();
-    for p in cases
-        .iter()
-        .map(|c| &c.proposal)
-        .chain(pending_proposals.iter())
-    {
-        let at = if pending { now } else { p.proposed_at };
-        let until = i64::try_from(at.unix_timestamp_nanos() / 1_000_000).unwrap_or(i64::MAX);
-        let mut prediction = own_words::predict(conn, p, until, &active);
-        if !pending && prediction.verdict == "accept" {
-            let old = own_words::historical_notes(vault, at)?;
-            prediction = own_words::predict(conn, p, until, &old);
-        }
-        if prediction.verdict == "accept" {
-            accepted.insert(p.id.as_str().to_owned());
-        }
-        let row = prediction.json(p);
-        if record {
-            changed |= shadow.observe(p, row.clone(), now);
-        }
-        rows.push(row);
-    }
-    if let Some(lock) = lock.as_ref().filter(|_| changed) {
-        shadow.save_locked(vault, lock)?;
-    }
     let mut output = std::io::stdout().lock();
-    let mut value = json!({"policy":"own-words", "policy_version":own_words::VERSION});
-    if !pending {
-        let report = eval::score(&OwnWordsAccepts(accepted), &cases);
+    let (mut value, rows) = if pending {
+        let active: Vec<_> = vault.notes()?.into_iter().map(|(_, note)| note).collect();
+        let now = time::OffsetDateTime::now_utc();
+        let until = i64::try_from(now.unix_timestamp_nanos() / 1_000_000).unwrap_or(i64::MAX);
+        let mut shadow = shadow::Shadow::read(vault)?;
+        let mut changed = false;
+        let mut rows = Vec::new();
+        for p in review::inbox(vault)?.proposals {
+            let row = own_words::predict(conn, &p, until, &active).json(&p);
+            if record {
+                changed |= shadow.observe(&p, row.clone(), now);
+            }
+            rows.push(row);
+        }
+        if let Some(lock) = lock.as_ref().filter(|_| changed) {
+            shadow.save_locked(vault, lock)?;
+        }
+        (json!({"policy":"own-words"}), rows)
+    } else {
+        let evaluation = shadow::evaluate(vault, conn)?;
+        let report = &evaluation.report;
         let shortfalls = report.shortfalls(&Gate::default());
-        value = report_json("own-words", &report, &shortfalls);
-        value["scopes"] = shadow.score(&humans, shortfalls.is_empty());
+        let mut value = report_json("own-words", report, &shortfalls);
         if !json_output {
-            let _ = write!(output, "{}", report_text("own-words", &report, &shortfalls));
-            if let Some(scopes) = value["scopes"].as_object() {
+            let _ = write!(output, "{}", report_text("own-words", report, &shortfalls));
+            if let Some(scopes) = evaluation.scopes.as_object() {
                 for (scope, readiness) in scopes {
                     let _ = writeln!(
                         output,
@@ -198,7 +150,9 @@ fn own_words_eval(
                 }
             }
         }
-    }
+        value["scopes"] = evaluation.scopes;
+        (value, evaluation.predictions)
+    };
     if json_output {
         value["policy_version"] = json!(own_words::VERSION);
         value["predictions"] = json!(rows);
