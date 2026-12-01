@@ -301,6 +301,33 @@ fn read_session_pages_until_the_cursor_runs_out() {
 }
 
 #[test]
+fn read_session_returns_no_cursor_at_the_last_full_page() {
+    let (archive, _homes) = scanned_archive(99);
+    let first = converse(
+        archive.path(),
+        &[call(
+            1,
+            "read_session",
+            json!({ "session_id": SESSION_UUID }),
+        )],
+    );
+    let page = structured(&first[0]);
+    let cursor = page["next_cursor"].as_str().unwrap();
+    let last = converse(
+        archive.path(),
+        &[call(
+            2,
+            "read_session",
+            json!({ "session_id": SESSION_UUID, "cursor": cursor }),
+        )],
+    );
+    let page = structured(&last[0]);
+    assert_eq!(page["entries"].as_array().unwrap().len(), 50);
+    assert_eq!(page["entries"][49]["text"], "step 98");
+    assert_eq!(page["next_cursor"], Value::Null);
+}
+
+#[test]
 fn read_session_resolves_native_session_id() {
     let (archive, _homes) = scanned_archive(1);
     let replies = converse(
