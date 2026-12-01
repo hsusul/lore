@@ -26,6 +26,38 @@ pub const MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// Stop accumulating repeated observations in unusually long sessions.
 const MAX_RECEIPT_BYTES: u64 = 256 * 1024;
 
+/// A repeat can be deferred only inside an interval covered by a durable
+/// matched-only row. The collector keeps its upper bound apart from real use.
+pub(crate) const REPEAT_WINDOW_SECONDS: u64 = 60;
+
+#[derive(serde::Deserialize, serde::Serialize)]
+pub struct DeferredMatch {
+    session_hash: String,
+    at_ns: u64,
+    ids: String,
+}
+
+impl DeferredMatch {
+    pub fn persist(&self, vault: &Vault) -> io::Result<()> {
+        if self.session_hash.len() != 32
+            || !self.session_hash.bytes().all(|b| b.is_ascii_hexdigit())
+            || self.ids.is_empty()
+            || self.ids.contains(['\t', '\r', '\n'])
+            || !self
+                .ids
+                .split(' ')
+                .all(|id| crate::note::NoteId::parse(id).is_ok())
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        append(
+            &vault.lore_dir().join(DIR).join(&self.session_hash),
+            &format!("v2\t{}\t{}\t\n", self.at_ns, self.ids),
+            Some(MAX_RECEIPT_BYTES),
+        )
+    }
+}
+
 /// The notes one session has been shown.
 #[derive(Debug, Default)]
 pub struct Shown {
@@ -67,10 +99,12 @@ impl Shown {
                 }
                 last = Some(row);
             }
-            last_match_only = last.filter(|row| row.shown.is_empty()).and_then(|row| {
-                let second = row.at?.duration_since(UNIX_EPOCH).ok()?.as_secs();
-                Some((second, row.matched.to_owned()))
-            });
+            last_match_only = last
+                .filter(|row| text.ends_with('\n') && row.shown.is_empty())
+                .and_then(|row| {
+                    let second = row.at?.duration_since(UNIX_EPOCH).ok()?.as_secs();
+                    Some((second, row.matched.to_owned()))
+                });
         }
         Self {
             path: Some(path),
@@ -96,6 +130,32 @@ impl Shown {
         };
         let text: String = new.iter().map(|id| format!("{id}\n")).collect();
         let _ = append(path, &text, None);
+    }
+
+    /// Defer a later ledger second only for the same previously recorded IDs.
+    pub fn defer_repeat<'a>(
+        &self,
+        ids: impl IntoIterator<Item = &'a str>,
+        now: SystemTime,
+    ) -> Option<DeferredMatch> {
+        let (previous, known) = self.last_match_only.as_ref()?;
+        let time = now.duration_since(UNIX_EPOCH).ok()?;
+        let elapsed = time.as_secs().checked_sub(*previous)?;
+        if !(1..=REPEAT_WINDOW_SECONDS).contains(&elapsed) {
+            return None;
+        }
+        let mut matched: Vec<_> = ids.into_iter().collect();
+        matched.sort_unstable();
+        matched.dedup();
+        let ids = matched.join(" ");
+        if ids != *known || ids.is_empty() {
+            return None;
+        }
+        Some(DeferredMatch {
+            session_hash: self.path.as_ref()?.file_name()?.to_str()?.to_owned(),
+            at_ns: u64::try_from(time.as_nanos()).ok()?,
+            ids,
+        })
     }
 
     /// Append the actual match and delivery observations in one receipt.
@@ -339,6 +399,59 @@ mod tests {
         assert_eq!(record(2_000, &["a", "b"], &[]), 2);
         assert_eq!(record(2_001, &["a", "c"], &[]), 3);
         assert_eq!(record(2_002, &["a", "c"], &["a"]), 4);
+    }
+
+    #[test]
+    fn interrupted_deferred_repeat_is_bounded_without_inventing_a_positive() {
+        use crate::note::NoteId;
+        use crate::usage::Observation;
+
+        let (_dir, vault) = vault();
+        let id = NoteId::parse("01JD0000000000000000000001").unwrap();
+        let other = "01JD0000000000000000000002";
+        let day = Duration::from_secs(86400);
+        let first = UNIX_EPOCH + day * 20000;
+        let session = || Shown::open(&vault, Some("session"));
+        session().record_usage_at(&vault, [id.as_str()], [], first);
+        let at = |seconds| first + Duration::from_secs(seconds);
+        assert!(session().defer_repeat([other], at(30)).is_none());
+        assert!(session().defer_repeat([id.as_str()], at(61)).is_none());
+        let repeat = session().defer_repeat([id.as_str()], at(60)).unwrap();
+        for days in (0..=90).step_by(6) {
+            crate::usage::collect(&vault, first + day * days).unwrap();
+        }
+        let decision =
+            Observation::collect(&vault, first + day * 90 + Duration::from_secs(61)).unwrap();
+        assert!(!decision.unused_since(&id, at(60)));
+        assert!(decision.unused_since(&id, at(61)));
+
+        let last = || {
+            let db = rusqlite::Connection::open(vault.lore_dir().join("usage.db")).unwrap();
+            db.query_row(
+                "SELECT matched, shown FROM note_observation WHERE id=?1",
+                [id.as_str()],
+                |r| Ok((r.get::<_, u64>(0)?, r.get::<_, Option<u64>>(1)?)),
+            )
+            .unwrap()
+        };
+        let seconds = first.duration_since(UNIX_EPOCH).unwrap().as_secs();
+        assert_eq!(last(), (seconds, None));
+        repeat.persist(&vault).unwrap();
+        crate::usage::collect(&vault, first + day * 91).unwrap();
+        assert_eq!(last(), (seconds + 60, None));
+    }
+
+    #[test]
+    fn an_unterminated_row_cannot_authorize_deferral() {
+        let (_dir, vault) = vault();
+        let session = Shown::open(&vault, Some("session"));
+        let path = session.path.unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "v2\t1000000000\tA\t").unwrap();
+        let reopened = Shown::open(&vault, Some("session"));
+        assert!(reopened
+            .defer_repeat(["A"], UNIX_EPOCH + Duration::from_secs(2))
+            .is_none());
     }
 
     #[test]

@@ -109,9 +109,11 @@ fn a_reindex_between_the_query_and_worker_preserves_the_coverage_gap() {
     assert!(prompt(&vault, home.path(), "filtered", "celadon zephyr").is_empty());
     let gap = dir.join("usage-gap");
     assert!(
-        gap.is_file(),
-        "a coalesced query cannot verify its own generation"
+        dir.join(lore_memory::usage::PENDING_REFRESH).is_file(),
+        "a coalesced query must durably register uncertainty"
     );
+    lore_memory::usage::fold_pending_gap(&vault).unwrap();
+    assert!(gap.is_file());
     fs::remove_file(&gap).unwrap();
     drop(lease);
 

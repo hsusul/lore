@@ -18,6 +18,7 @@ const MATCHES: &str = "matched";
 const GAP: &str = "usage-gap";
 pub const PROMPT_REFRESH_LOCK: &str = "prompt-refresh.lock";
 pub const PENDING_REFRESH: &str = "prompt-refresh.pending";
+const FOLDING_GAP: &str = "prompt-refresh.unverified";
 
 fn refresh_file(vault: &Vault, name: &str) -> io::Result<fs::File> {
     let dir = vault.lore_dir();
@@ -44,7 +45,7 @@ pub fn begin_prompt(vault: &Vault) -> Option<(fs::File, bool)> {
         let owned = file.try_lock().is_ok();
         (file, owned)
     });
-    if !matches!(lease, Some((_, true))) {
+    if !matches!(lease, Some((_, true))) && request_another_refresh(vault).is_err() {
         record_gap(vault);
     }
     lease
@@ -67,17 +68,47 @@ impl Drop for AgeLease {
 fn age_snapshot_lease(vault: &Vault) -> Option<AgeLease> {
     let lease = prompt_refresh_lock(vault).ok()?;
     lease.try_lock_shared().ok()?;
-    matches!(fs::symlink_metadata(vault.lore_dir().join(PENDING_REFRESH)), Err(e) if e.kind() == io::ErrorKind::NotFound)
-        .then_some(AgeLease(lease))
+    [PENDING_REFRESH, FOLDING_GAP].iter().all(|name|
+        matches!(fs::symlink_metadata(vault.lore_dir().join(name)), Err(e) if e.kind() == io::ErrorKind::NotFound)
+    ).then_some(AgeLease(lease))
 }
 
 /// Mark a locally visible interruption without delaying a hook on collection.
 pub fn record_gap(vault: &Vault) {
-    if let Ok(file) = shown::open_regular(
+    let _ = persist_gap(vault);
+}
+
+fn persist_gap(vault: &Vault) -> io::Result<()> {
+    shown::open_regular(
         &vault.lore_dir().join(GAP),
         fs::OpenOptions::new().create(true).append(true),
-    ) {
-        let _ = file.set_modified(SystemTime::now());
+    )?
+    .set_modified(SystemTime::now())
+}
+
+/// Called under the worker's exclusive lease. Rename first so a newer
+/// request can create its own pending marker. An interrupted fold retains
+/// either marker until the permanent gap has been written successfully.
+pub fn fold_pending_gap(vault: &Vault) -> io::Result<()> {
+    let dir = vault.lore_dir();
+    let folding = dir.join(FOLDING_GAP);
+    let finish = || -> io::Result<()> {
+        let meta = fs::symlink_metadata(&folding)?;
+        if !meta.is_file() || meta.len() != 0 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        persist_gap(vault)?;
+        fs::remove_file(&folding)
+    };
+    match fs::symlink_metadata(&folding) {
+        Ok(_) => finish()?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    match fs::rename(dir.join(PENDING_REFRESH), &folding) {
+        Ok(()) => finish(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
     }
 }
 
@@ -164,7 +195,7 @@ pub fn collect(vault: &Vault, now: SystemTime) -> io::Result<()> {
 /// A configured remote makes the absence of local use inconclusive.
 pub struct Observation {
     window: Option<(u64, u64)>,
-    last_use: HashMap<String, u64>,
+    latest_possible_use: HashMap<String, u64>,
 }
 
 impl Observation {
@@ -193,14 +224,22 @@ impl Observation {
             .map_err(io::Error::other)?
             .filter(|(_, through)| *through == now && lease.is_some());
         let mut query = db
-            .prepare("SELECT id, last_seen FROM note_use")
+            .prepare(
+                "SELECT id, MAX(at) FROM (
+                    SELECT id, last_seen AS at FROM note_use
+                    UNION ALL SELECT id, through AS at FROM possible_match
+                ) GROUP BY id",
+            )
             .map_err(io::Error::other)?;
-        let last_use = query
+        let latest_possible_use = query
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
             .map_err(io::Error::other)?
             .collect::<Result<HashMap<_, _>, _>>()
             .map_err(io::Error::other)?;
-        Ok(Self { window, last_use })
+        Ok(Self {
+            window,
+            latest_possible_use,
+        })
     }
 
     /// Whether the boundary is covered by this machine's uninterrupted sampled
@@ -213,7 +252,7 @@ impl Observation {
                 since <= boundary
                     && boundary <= through
                     && self
-                        .last_use
+                        .latest_possible_use
                         .get(id.as_str())
                         .is_none_or(|at| *at < boundary)
             })
@@ -244,6 +283,9 @@ fn fold(vault: &Vault, now: u64) -> io::Result<Connection> {
             singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
             since INTEGER NOT NULL, through INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS possible_match (
+            id TEXT PRIMARY KEY, through INTEGER NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS note_observation (
             id TEXT PRIMARY KEY, matched INTEGER, shown INTEGER
         );
@@ -272,6 +314,12 @@ fn fold(vault: &Vault, now: u64) -> io::Result<Connection> {
         .prepare(
             "INSERT INTO note_observation (id, shown) VALUES (?1, ?2)
              ON CONFLICT(id) DO UPDATE SET shown = MAX(COALESCE(shown, 0), excluded.shown)",
+        )
+        .map_err(io::Error::other)?;
+    let mut possible_match = tx
+        .prepare(
+            "INSERT INTO possible_match VALUES (?1, ?2) ON CONFLICT(id)
+         DO UPDATE SET through = MAX(through, excluded.through)",
         )
         .map_err(io::Error::other)?;
     let mut observe = |id: &str, timestamp: u64, matched: bool| -> io::Result<()> {
@@ -315,6 +363,11 @@ fn fold(vault: &Vault, now: u64) -> io::Result<Connection> {
             let at = at.unwrap_or(modified);
             for id in row.matched.split_ascii_whitespace() {
                 observe(id, at, true)?;
+                if row.at.is_some() && row.shown.is_empty() {
+                    possible_match
+                        .execute(params![id, at + shown::REPEAT_WINDOW_SECONDS])
+                        .map_err(io::Error::other)?;
+                }
             }
             for id in row.shown.split_ascii_whitespace() {
                 observe(id, at, false)?;
@@ -327,7 +380,7 @@ fn fold(vault: &Vault, now: u64) -> io::Result<Connection> {
         let id = name.to_str().ok_or(io::ErrorKind::InvalidData)?;
         observe(id, seconds(entry.metadata()?.modified()?)?, true)
     });
-    drop((upsert, upsert_match, upsert_shown));
+    drop((upsert, upsert_match, upsert_shown, possible_match));
     if let Err(err) = deliveries.and(matches) {
         tx.execute_batch("DELETE FROM coverage; DELETE FROM observed_coverage;")
             .map_err(io::Error::other)?;
@@ -580,12 +633,31 @@ mod tests {
             let db = fold(vault, now)?;
             let (_query, owned) = begin_prompt(vault).unwrap();
             assert!(!owned);
-            assert!(vault.lore_dir().join(GAP).is_file());
+            assert!(vault.lore_dir().join(PENDING_REFRESH).is_file());
             Ok(db)
         })
         .unwrap();
         assert!(eligible(first));
         assert!(!eligible(Observation::collect(&vault, at(91)).unwrap()));
+    }
+
+    #[test]
+    fn interrupted_pending_gap_keeps_age_evidence_unavailable() {
+        let dir = TempDir::new().unwrap();
+        let vault = Vault::init(dir.path()).unwrap().0;
+        let meta = vault.lore_dir();
+        request_another_refresh(&vault).unwrap();
+        assert!(age_snapshot_lease(&vault).is_none());
+        fs::rename(meta.join(PENDING_REFRESH), meta.join(FOLDING_GAP)).unwrap();
+        assert!(age_snapshot_lease(&vault).is_none());
+        fs::create_dir(meta.join(GAP)).unwrap();
+        assert!(fold_pending_gap(&vault).is_err());
+        assert!(meta.join(FOLDING_GAP).is_file());
+        assert!(age_snapshot_lease(&vault).is_none());
+        fs::remove_dir(meta.join(GAP)).unwrap();
+        fold_pending_gap(&vault).unwrap();
+        assert!(meta.join(GAP).is_file());
+        assert!(!meta.join(FOLDING_GAP).exists());
     }
 
     #[test]

@@ -124,6 +124,7 @@ const PRE_TOOL: &str = "pre-tool";
 const PROMPT: &str = "prompt";
 const REFRESH_PROMPT_INDEX: &str = "refresh-prompt-index";
 const PROMPT_REFRESH_WORKER: &str = "LORE_PROMPT_REFRESH_WORKER";
+const DEFERRED_MATCH: &str = "LORE_PROMPT_DEFERRED_MATCH";
 const WAIT_FOR_COLLECTOR: &str = "LORE_PROMPT_REFRESH_COLLECTOR";
 use lore_memory::usage::PENDING_REFRESH;
 
@@ -456,25 +457,49 @@ fn write_prompt_notes(input: &HookInput) -> Option<()> {
 
 fn prompt_notes_in(vault: &Vault, input: &HookInput, prompt: &str) -> Option<()> {
     let lease = usage::begin_prompt(vault);
+    let mut deferred = None;
     let fingerprint = if vault
         .lore_dir()
         .join(lore_memory::index::INDEX_FILE)
         .is_file()
     {
-        cached_prompt_notes(vault, input, prompt)
+        cached_prompt_notes(
+            vault,
+            input,
+            prompt,
+            matches!(lease, Some((_, true))),
+            &mut deferred,
+        )
     } else {
         usage::record_gap(vault);
         None
     };
     if let Some((lock, owned)) = lease {
-        if wake_prompt_index(vault, fingerprint.as_deref(), lock, owned).is_none() {
+        if wake_prompt_index(
+            vault,
+            fingerprint.as_deref(),
+            lock,
+            owned,
+            deferred.as_ref(),
+        )
+        .is_none()
+        {
+            if let Some(observation) = deferred {
+                let _ = observation.persist(vault);
+            }
             usage::record_gap(vault);
         }
     }
     fingerprint.map(|_| ())
 }
 
-fn cached_prompt_notes(vault: &Vault, input: &HookInput, prompt: &str) -> Option<String> {
+fn cached_prompt_notes(
+    vault: &Vault,
+    input: &HookInput,
+    prompt: &str,
+    can_defer: bool,
+    deferred: &mut Option<lore_memory::shown::DeferredMatch>,
+) -> Option<String> {
     let cwd = input.cwd.clone().or_else(|| std::env::current_dir().ok())?;
     let context = match worktree::discover(&cwd, WORKTREE_LIMIT) {
         Ok(context) => context,
@@ -508,11 +533,19 @@ fn cached_prompt_notes(vault: &Vault, input: &HookInput, prompt: &str) -> Option
         ids.push(note.id.as_str());
     }
     let delivered = !ids.is_empty() && reply("UserPromptSubmit", &out);
-    shown.record_usage(
-        vault,
-        found.matched.iter().map(String::as_str),
-        ids.into_iter().filter(|_| delivered),
-    );
+    if can_defer && ids.is_empty() && !found.incomplete {
+        *deferred = shown.defer_repeat(
+            found.matched.iter().map(String::as_str),
+            std::time::SystemTime::now(),
+        );
+    }
+    if deferred.is_none() {
+        shown.record_usage(
+            vault,
+            found.matched.iter().map(String::as_str),
+            ids.into_iter().filter(|_| delivered),
+        );
+    }
     found.fingerprint
 }
 
@@ -527,6 +560,7 @@ fn wake_prompt_index(
     fingerprint: Option<&str>,
     lock: std::fs::File,
     owned: bool,
+    deferred: Option<&lore_memory::shown::DeferredMatch>,
 ) -> Option<()> {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
@@ -548,7 +582,12 @@ fn wake_prompt_index(
             Err(std::fs::TryLockError::Error(_)) => return None,
         }
     };
-    Command::new(std::env::current_exe().ok()?)
+    let mut command = Command::new(std::env::current_exe().ok()?);
+    command.env_remove(DEFERRED_MATCH);
+    if let Some(observation) = deferred {
+        command.env(DEFERRED_MATCH, serde_json::to_string(observation).ok()?);
+    }
+    command
         .args(["hook", REFRESH_PROMPT_INDEX])
         .env(vault::VAULT_ENV, vault.root())
         .env(PROMPT_REFRESH_WORKER, fingerprint.unwrap_or_default())
@@ -579,9 +618,18 @@ fn run_prompt_refresh() -> Option<()> {
     } else {
         lease
     };
+    if let Ok(payload) = std::env::var(DEFERRED_MATCH) {
+        let observation = serde_json::from_str::<lore_memory::shown::DeferredMatch>(&payload);
+        if observation
+            .ok()
+            .is_none_or(|record| record.persist(&vault).is_err())
+        {
+            usage::record_gap(&vault);
+        }
+    }
     let observed = std::env::var(PROMPT_REFRESH_WORKER).ok()?;
     loop {
-        let _ = std::fs::remove_file(&pending);
+        usage::fold_pending_gap(&vault).ok()?;
         let after = vault
             .index()
             .ok()
