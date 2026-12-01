@@ -255,23 +255,20 @@ fn refused_sources_are_reported_and_leave_the_queue() {
     );
     assert_eq!(reason(&unreadable).as_deref(), Some("unreadable"));
     assert_eq!(queued(&archive), 0);
-    // Readable again: the next event for it retries the failed source.
+    // Readable again: a later reconciliation retries it without another end event.
     std::fs::set_permissions(
         &unreadable,
         std::os::unix::fs::PermissionsExt::from_mode(0o600),
     )
     .unwrap();
-    let out = run(
-        &archive,
-        &homes,
-        &["ingest", "--file", unreadable.to_str().unwrap()],
-    );
+    let out = run(&archive, &homes, &["ingest", "--catch-up"]);
     assert!(out.status.success(), "{out:?}");
     assert_eq!(search(&archive, &homes, "y"), 1);
     let out = run(&archive, &homes, &["ingest", "--catch-up"]);
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("not ingested, most recent first:"), "{text}");
     assert!(text.contains("(missing)"), "{text}");
+    assert!(!text.contains("(unreadable)"), "{text}");
 }
 
 #[test]
@@ -358,4 +355,60 @@ fn ingest_needs_exactly_one_mode() {
     }
     let out = run(&archive, &homes, &["scan", "--catch-up"]);
     assert_eq!(out.status.code(), Some(1), "{out:?}");
+}
+
+#[test]
+fn single_file_ingest_does_not_discover_other_transcripts() {
+    let (_tmp, archive, homes) = setup();
+    let source = write_claude(&homes, "selected", "fixtureselected", 1);
+    write_claude(&homes, "unselected", "fixtureunselected", 1);
+    assert!(run(
+        &archive,
+        &homes,
+        &["ingest", "--file", source.to_str().unwrap()]
+    )
+    .status
+    .success());
+    assert_eq!(counts(&archive), (1, 1));
+}
+
+#[test]
+fn catch_up_includes_a_restored_transcript_with_an_old_timestamp() {
+    let (_tmp, archive, homes) = setup();
+    assert!(run(&archive, &homes, &["ingest", "--catch-up"])
+        .status
+        .success());
+    let source = write_claude(&homes, "restored", "fixturerestored", 1);
+    std::fs::File::open(&source)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(20))
+        .unwrap();
+    assert!(run(&archive, &homes, &["ingest", "--catch-up"])
+        .status
+        .success());
+    assert_eq!(counts(&archive), (1, 1));
+}
+
+#[test]
+fn hook_and_reconciliation_only_accept_transcripts_inside_source_roots() {
+    let (tmp, archive, homes) = setup();
+    let outside = tmp.path().join("outside.jsonl");
+    std::fs::write(&outside, claude_lines("other", "fixtureoutside", 1)).unwrap();
+    let linked = homes.join("claude/projects/-repo/linked.jsonl");
+    std::os::unix::fs::symlink(&outside, &linked).unwrap();
+    let unrelated = homes.join("claude/projects/-repo/journal.jsonl");
+    std::fs::write(&unrelated, claude_lines("journal", "fixturejournal", 1)).unwrap();
+    for path in [linked, unrelated] {
+        assert!(run(
+            &archive,
+            &homes,
+            &["ingest", "--file", path.to_str().unwrap()]
+        )
+        .status
+        .success());
+    }
+    assert!(run(&archive, &homes, &["ingest", "--catch-up"])
+        .status
+        .success());
+    assert_eq!(counts(&archive), (0, 0));
 }

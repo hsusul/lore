@@ -211,7 +211,20 @@ impl<'a> Pipeline<'a> {
     /// transcript root.
     #[must_use]
     pub fn owns(&self, path: &Path) -> bool {
-        owner_of(self.registry, self.config, path).is_some()
+        let Ok(resolved) = std::fs::canonicalize(path) else {
+            return false;
+        };
+        let Some(agent) = owner_of(self.registry, self.config, &resolved) else {
+            return false;
+        };
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            return false;
+        };
+        match agent.0 {
+            "claude-code" => name.ends_with(".jsonl") && name != "journal.jsonl",
+            "codex" => name.starts_with("rollout-") && name.ends_with(".jsonl"),
+            _ => false,
+        }
     }
 
     /// The ingest job for `path`, when an adapter owns the path and one has

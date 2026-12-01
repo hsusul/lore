@@ -141,7 +141,7 @@ pub enum FinishOutcome {
 /// - a `running` row → set `redo` so it re-runs on completion (the mid-run
 ///   change is never dropped);
 /// - a finished (`done`/`failed`) row with the same payload → leave it, unless
-///   it failed on a busy database;
+///   it failed on source I/O or a busy database;
 /// - any other finished row → re-arm it to `pending`.
 pub fn schedule_source(
     conn: &Connection,
@@ -184,11 +184,12 @@ pub fn schedule_source(
         {
             Ok(SourceSchedule::CoalescedDone)
         }
-        // A busy database says nothing about the source, so that failure is
-        // re-armed even when the source has not changed since.
+        // File permissions and database locks can change without modifying the
+        // source. Retry these failures once per discovery pass.
         Some("failed")
             if existing.as_ref().is_some_and(|(_, payload, kind)| {
-                payload.as_deref() == job.payload_json && kind.as_deref() != Some("sqlite_busy")
+                payload.as_deref() == job.payload_json
+                    && !matches!(kind.as_deref(), Some("sqlite_busy" | "source_io"))
             }) =>
         {
             Ok(SourceSchedule::CoalescedFailed)

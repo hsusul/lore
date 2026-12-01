@@ -33,7 +33,7 @@
 //! archive lives on a volume that is not mounted, nothing is written anywhere:
 //! no queue, no fallback. The transcripts stay where the agents wrote them,
 //! and the first worker after the volume returns finds them by comparing every
-//! transcript modified since the last finished reconcile with what the archive
+//! discovered transcript's size and modification time with what the archive
 //! holds. That reconcile is resumable: its pending jobs live in the archive's
 //! job table, so a pass cut short by its time budget continues on the next
 //! wake, newest sources first.
@@ -79,13 +79,8 @@ const LOCK_BACKOFF_MS: [u64; 7] = [50, 100, 200, 400, 800, 1_600, 3_200];
 const RECOVERY_BATCH: usize = 32;
 /// How long one worker run spends before leaving the rest for the next wake.
 const RUN_BUDGET: Duration = Duration::from_secs(30);
-/// How far before the last finished reconcile the next one looks, so a file
-/// written while that pass ran is not missed.
-const RECONCILE_SLACK_MS: i64 = 60_000;
-/// When the last reconcile that reached every source started.
+/// When the last full reconcile that reached every source started.
 const RECONCILED_KEY: &str = "ingest.reconciled_through_ms";
-/// When the reconcile now in progress started, while one is.
-const PASS_KEY: &str = "ingest.reconcile_pass_started_ms";
 /// Failures the status file keeps, newest first.
 const FAILURES_KEPT: usize = 20;
 /// A temporary queue file this old was left by a crashed writer.
@@ -115,7 +110,7 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
         enqueue(&archive_dir, &file).map_err(|_| CliError::Storage(StorageError::Io))?;
     }
     let lock = take_lock(&archive_dir)?;
-    let report = work(&archive_dir)?;
+    let report = work(&archive_dir, invocation.catch_up)?;
     let status = write_status(&archive_dir, &report);
     drop(lock);
     let mut stdout = std::io::stdout().lock();
@@ -290,6 +285,7 @@ struct Report {
     recovered: usize,
     drained: DrainSummary,
     failures: Vec<Failure>,
+    previous_failures: Vec<Value>,
     queued_left: usize,
     reconcile_left: usize,
     reconciled_through_ms: Option<i64>,
@@ -310,7 +306,7 @@ impl Report {
 
 /// Drain the queue, then reconcile in bounded batches, with the writer lock
 /// held by the caller.
-fn work(archive_dir: &Path) -> Result<Report, CliError> {
+fn work(archive_dir: &Path, reconcile: bool) -> Result<Report, CliError> {
     let db_path = archive_dir.join(ARCHIVE_DB_FILENAME);
     let conn = storage::open(&db_path)?;
     let blobs = BlobStore::open(archive_dir.join(BLOBS_DIRNAME))?;
@@ -333,78 +329,51 @@ fn work(archive_dir: &Path) -> Result<Report, CliError> {
     let deadline = Instant::now() + RUN_BUDGET;
 
     drain_queue(archive_dir, &worker, &mut report)?;
-    let pass = start_pass(&conn, &worker)?;
-    loop {
-        if Instant::now() >= deadline {
-            break;
-        }
-        let mut progressed = false;
-        for _ in 0..RECOVERY_BATCH {
-            let batch = worker.drain_batch(&NullSink)?;
-            report.add(&batch);
-            if batch.processed() == 0 && batch.requeued == 0 {
+    if reconcile {
+        // A copied or restored transcript may already be older than the last
+        // successful run. The pipeline coalesces unchanged job payloads.
+        let started_ms = lore_core::now_ms();
+        worker.enqueue_scan_since(&NullSink, None)?;
+        while Instant::now() < deadline {
+            let mut drained = false;
+            for _ in 0..RECOVERY_BATCH {
+                let batch = worker.drain_batch(&NullSink)?;
+                report.add(&batch);
+                if batch.processed() == 0 && batch.requeued == 0 {
+                    drained = true;
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    break;
+                }
+            }
+            drain_queue(archive_dir, &worker, &mut report)?;
+            if drained {
+                settings::set(&conn, RECONCILED_KEY, &started_ms.to_string())?;
+                settings::record_scan_completed(&conn, lore_core::now_ms())?;
                 break;
             }
-            progressed = true;
-            if Instant::now() >= deadline {
-                break;
-            }
         }
-        if !progressed {
-            finish_pass(&conn, &pass)?;
-            break;
-        }
-        drain_queue(archive_dir, &worker, &mut report)?;
     }
-    drain_queue(archive_dir, &worker, &mut report)?;
 
     report.queued_left = entries(archive_dir).len();
     report.reconcile_left = worker.queue_depth()?.pending;
     report.reconciled_through_ms = read_ms(&conn, RECONCILED_KEY);
+    report.previous_failures = fs::read_to_string(archive_dir.join(STATUS_FILENAME))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|v| v["failures"].as_array().cloned())
+        .unwrap_or_default();
+    report.previous_failures.retain(|old| {
+        let Some(path) = old["transcript_path"].as_str().map(Path::new) else {
+            return false;
+        };
+        refusal(&worker, path).is_some()
+            || !matches!(worker.source_job(path), Ok(Some(job)) if job.state == JobState::Done)
+    });
     drop(worker);
     storage::checkpoint(&conn);
     Ok(report)
-}
-
-/// A reconcile in progress: when it started and what it looked back to.
-struct Pass {
-    started_ms: i64,
-    since_ms: Option<i64>,
-}
-
-/// Schedule every source modified since the last finished reconcile (all of
-/// them, the first time). The jobs coalesce with what is already queued, so
-/// resuming a pass costs one discovery walk and no repeated ingest.
-fn start_pass(conn: &rusqlite::Connection, worker: &Worker) -> Result<Pass, CliError> {
-    let started_ms = match read_ms(conn, PASS_KEY) {
-        Some(started) => started,
-        None => {
-            let now = lore_core::now_ms();
-            settings::set(conn, PASS_KEY, &now.to_string())?;
-            now
-        }
-    };
-    let since_ms = read_ms(conn, RECONCILED_KEY).map(|at| at.saturating_sub(RECONCILE_SLACK_MS));
-    let since = since_ms
-        .and_then(|ms| u64::try_from(ms).ok())
-        .map(|ms| UNIX_EPOCH + Duration::from_millis(ms));
-    worker.enqueue_scan_since(&NullSink, since)?;
-    Ok(Pass {
-        started_ms,
-        since_ms,
-    })
-}
-
-/// Record that every source modified since `pass.since_ms` is archived.
-fn finish_pass(conn: &rusqlite::Connection, pass: &Pass) -> Result<(), CliError> {
-    settings::set(conn, RECONCILED_KEY, &pass.started_ms.to_string())?;
-    settings::set(conn, PASS_KEY, "null")?;
-    let now = lore_core::now_ms();
-    let _ = match pass.since_ms {
-        None => settings::record_scan_completed(conn, now),
-        Some(since) => settings::record_window_scan_completed(conn, now, since),
-    };
-    Ok(())
 }
 
 fn read_ms(conn: &rusqlite::Connection, key: &str) -> Option<i64> {
@@ -542,11 +511,6 @@ fn fault(point: &str) {
 /// transcripts not retried since, and return it.
 fn write_status(archive_dir: &Path, report: &Report) -> Value {
     let path = archive_dir.join(STATUS_FILENAME);
-    let previous: Vec<Value> = fs::read_to_string(&path)
-        .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .and_then(|v| v["failures"].as_array().cloned())
-        .unwrap_or_default();
     let now = lore_core::now_ms();
     let mut failures: Vec<Value> = report
         .failures
@@ -559,10 +523,10 @@ fn write_status(archive_dir: &Path, report: &Report) -> Value {
             })
         })
         .collect();
-    for old in previous {
+    for old in &report.previous_failures {
         let same = |f: &Value| f["transcript_path"] == old["transcript_path"];
         if !failures.iter().any(same) {
-            failures.push(old);
+            failures.push(old.clone());
         }
     }
     failures.truncate(FAILURES_KEPT);

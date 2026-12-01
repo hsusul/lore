@@ -745,7 +745,7 @@ fn collect_jsonl(dir: &std::path::Path, out: &mut Vec<SessionRef>) {
         };
         if file_type.is_dir() {
             collect_jsonl(&entry.path(), out);
-        } else {
+        } else if file_type.is_file() {
             let file_name = entry.file_name();
             // A workflow's `journal.jsonl` logs its steps, not a conversation.
             if file_name != "journal.jsonl"
