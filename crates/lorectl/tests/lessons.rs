@@ -186,6 +186,94 @@ fn parse(o: &Output) -> Value {
 }
 
 #[test]
+fn catch_up_recovers_a_withdrawal_committed_before_its_callback() {
+    let f = Fixture::new();
+    let repo = f.root().join("project");
+    fs::create_dir(&repo).unwrap();
+    for args in [
+        vec!["init", "-q"],
+        vec!["remote", "add", "origin", "https://example.invalid/scope"],
+        vec![
+            "-c",
+            "user.name=fixture",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "fixture",
+        ],
+    ] {
+        let result = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+    }
+    let (note, _) = f
+        .vault
+        .add("---\ntype: convention\ntitle: Use pnpm everywhere\n---\nRun pnpm locally.\n")
+        .unwrap();
+    let request = format!(
+        "Stop applying Lore note {} in this repository.",
+        note.id.as_str()
+    );
+    let path = f.root().join("claude/projects/-repo/withdrawal.jsonl");
+    let row = json!({"type":"user","uuid":"human-correction","sessionId":"withdrawal","cwd":repo,
+        "timestamp":"2026-11-30T08:00:00Z","message":{"role":"user","content":request}});
+    fs::write(&path, format!("{row}\n")).unwrap();
+    f.ok(&["ingest", "--file", path.to_str().unwrap(), "--json"]);
+    let in_scope = || {
+        lore_memory::recall::recall(&f.vault, "", &repo, 10)
+            .unwrap()
+            .notes
+            .len()
+    };
+    // This wake also owes a policy maintenance pass, even with lessons
+    // disabled. A dirty note blocks reconciliation and keeps that work pending.
+    use lore_memory::{policy_log, policy_store};
+    policy_store::relocate(&f.vault, &f.archive).unwrap();
+    f.ok(&["lessons", "settings", "--disable", "--json"]);
+    let old = time::OffsetDateTime::now_utc() - time::Duration::days(31);
+    let held = inbox::Proposal::from_line(&json!({
+        "id": lore_memory::note::NoteId::generate().as_str(), "agent":"codex", "session":"earlier",
+        "scope":"global", "type":"convention", "title":"An old proposal", "body":"Pending review.",
+        "proposed_at":old.format(&time::format_description::well_known::Rfc3339).unwrap()
+    }).to_string()).unwrap();
+    let held = inbox::propose(&f.vault, held).unwrap();
+    let proof = policy_log::FilingEvidence {
+        version: lore_memory::own_words::VERSION.into(),
+        receipts: vec![],
+        reason: "unverified".into(),
+    };
+    policy_log::hold(&f.vault, &held, &proof, old).unwrap();
+    let expirations = || {
+        policy_log::events(&f.vault)
+            .unwrap()
+            .iter()
+            .filter(|row| row["outcome"] == "expired" && row["proposal_id"] == held.id.as_str())
+            .count()
+    };
+    let note_path = f.vault.root().join(f.vault.find(note.id.as_str()).unwrap());
+    let original = fs::read_to_string(&note_path).unwrap();
+    fs::write(&note_path, format!("{original}\nOwner draft.\n")).unwrap();
+    f.ok(&["ingest", "--catch-up", "--json"]);
+    assert_eq!(expirations(), 0);
+    fs::write(&note_path, original).unwrap();
+
+    assert_eq!(in_scope(), 1);
+    f.ok(&["ingest", "--catch-up", "--json"]);
+    assert_eq!(in_scope(), 0);
+    assert_eq!(expirations(), 1);
+    f.ok(&["ingest", "--catch-up", "--json"]);
+    assert_eq!(in_scope(), 0);
+    assert_eq!(expirations(), 1);
+    assert_eq!(f.calls(), 0);
+}
+
+#[test]
 fn catch_up_only_launches_after_a_commit_and_single_flights_concurrent_calls() {
     let f = Fixture::new();
     assert_eq!(f.run()["status"], "no_new_corrections");

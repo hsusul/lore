@@ -74,14 +74,30 @@ pub fn run(invocation: &Invocation) -> std::result::Result<u8, CliError> {
 /// Runs in the already-detached catch-up process, after the archive commit.
 /// A headless archive without a memory vault has no lessons to file.
 pub fn after_ingest(archive: &Path, changed: bool) {
+    // The previous worker may have committed and died before reconciliation.
+    // Handle even an unchanged archive before a potentially long backup.
+    let vault =
+        lore_lessons::open_vault().and_then(|vault| match reconcile_withdrawals(archive, &vault) {
+            Ok(()) => Some(vault),
+            Err(error) => {
+                eprintln!("lorectl: note contest reconciliation deferred: {error}");
+                None
+            }
+        });
     if let Err(error) = maintain(archive) {
         eprintln!("lorectl: archive maintenance deferred: {error}");
     }
-    if let Some(vault) = lore_lessons::open_vault() {
+    if let Some(vault) = vault {
         if let Err(error) = schedule(archive, &vault, changed) {
             eprintln!("lorectl: lessons: {error}");
         }
     }
+}
+
+fn reconcile_withdrawals(archive: &Path, vault: &Vault) -> Result<()> {
+    let db = lore_core::storage::open_read_only(&archive.join(ARCHIVE_DB_FILENAME))?;
+    lore_memory::contest::apply_verified(vault, &db)?;
+    Ok(())
 }
 
 fn journal(archive: &Path) -> Result<Connection> {
