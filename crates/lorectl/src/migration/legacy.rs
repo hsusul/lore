@@ -89,10 +89,16 @@ fn pending(vault: &Vault, archive: &Path, original: &Path) -> Result<(Vec<Propos
         )?;
         for run in runs {
             let (id, count) = run?;
-            let pins = lore_lessons::batch_pins(archive, &id, count)?;
+            NoteId::parse(&id)?;
+            let batch = archive.join("lesson-runs").join(&id);
+            let pins =
+                lore_memory::considered::read_ids(&batch.join("find-lessons.candidates.txt"))?;
+            if pins.is_empty() || pins.len() != count {
+                return Err(format!("ready batch {id} has incomplete pinned corrections").into());
+            }
             let published = vault.root().join("_inbox").join(format!("lessons-{id}"));
             if !published.try_exists()? {
-                let stage = archive.join("lesson-runs").join(&id).join("staged");
+                let stage = batch.join("staged");
                 if !stage.is_dir() {
                     return Err(format!("ready batch {id} has no staging directory").into());
                 }
