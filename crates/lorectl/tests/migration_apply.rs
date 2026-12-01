@@ -230,14 +230,8 @@ fn migrated_receipts_require_eligible_words_from_the_cited_source() {
         vault.add(&note.render()).unwrap();
         let mut pending = proposal(DUP, "Package manager", archived);
         pending["session"] = json!(session);
-        fs::write(
-            vault
-                .root()
-                .join("_inbox")
-                .join(format!("claude-code-{session}.jsonl")),
-            format!("{pending}\n"),
-        )
-        .unwrap();
+        lore_memory::inbox::propose(&vault, Proposal::from_line(&pending.to_string()).unwrap())
+            .unwrap();
         let before = vault.read(&path).unwrap();
         let head = git(vault.root(), &["rev-parse", "HEAD"]);
         let preview =
