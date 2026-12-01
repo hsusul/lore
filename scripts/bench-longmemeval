@@ -8,6 +8,10 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from uuid import uuid4
+
+
+HOOK_NOTE_CAP = 3
 
 
 def load_corpus(path):
@@ -38,6 +42,37 @@ def transcript(path, session, date, turns, repo):
             row = dict(type=role, userType="external", sessionId=session, cwd=str(repo),
                        timestamp=stamp, message=dict(role=role, content=content))
             print(json.dumps(row), file=f)
+
+
+def recall(run, binary, route, question, repo, vault, k):
+    if route == "lexical":
+        reply = json.loads(run([binary, "mem", "recall", question, "--cwd", repo,
+                                "--json", "--limit", str(k)]))
+        if reply["skipped"]:
+            raise ValueError("recall skipped malformed notes")
+        notes = reply["notes"]
+        return [n["id"] for n in notes], {"notes": [
+            dict(title=n["title"], excerpt=n["excerpt"]) for n in notes]}
+
+    shown = vault / ".lore" / "shown"
+    # Only this hook runs in the case vault. Its new session creates one record on a hit.
+    prior = set(shown.glob("*"))
+    payload = dict(session_id=str(uuid4()), cwd=str(repo), hook_event_name="UserPromptSubmit",
+                   prompt=question)
+    output = run([binary, "hook", "prompt"], repo, json.dumps(payload))
+    records = set(shown.glob("*")) - prior
+    if not output.strip() and not records:
+        return [], {"additionalContext": ""}
+    if not output.strip() or len(records) != 1:
+        raise ValueError("prompt hook output and new shown record disagree")
+    reply = json.loads(output)["hookSpecificOutput"]
+    context = reply["additionalContext"]
+    if reply["hookEventName"] != "UserPromptSubmit" or not isinstance(context, str) or not context:
+        raise ValueError("invalid UserPromptSubmit context")
+    ids = records.pop().read_text().splitlines()
+    if not 1 <= len(ids) <= HOOK_NOTE_CAP or len(ids) != len(set(ids)) or "" in ids:
+        raise ValueError("invalid prompt hook shown record")
+    return ids, {"additionalContext": context}
 
 
 def run_case(args, root, q):
@@ -72,11 +107,7 @@ def run_case(args, root, q):
         transcript(path, session, date, turns, repo)
         run([args.lore, "learn", path])
 
-    reply = json.loads(run([args.lore, "mem", "recall", q["question"], "--cwd", repo,
-                            "--json", "--limit", str(args.k)]))
-    if reply["skipped"]:
-        raise ValueError("recall skipped malformed notes")
-    notes = reply["notes"]
+    note_ids, context = recall(run, args.lore, args.recall_route, q["question"], repo, vault, args.k)
     events = vault / ".lore" / "log.jsonl"
     sources_by_note = {}
     if events.exists():
@@ -84,15 +115,14 @@ def run_case(args, root, q):
             event = json.loads(line)
             if event.get("op") in ("add", "update"):
                 sources_by_note.setdefault(event["id"], []).append(source[event["session"]])
-    ranked = list(dict.fromkeys(source_id for note in notes
-                                for source_id in reversed(sources_by_note[note["id"]])))[:args.k]
-    prompt = dict(question=q["question"], question_date=q["question_date"],
-                  notes=[dict(title=n["title"], excerpt=n["excerpt"]) for n in notes])
+    ranked = list(dict.fromkeys(source_id for note_id in note_ids
+                                for source_id in reversed(sources_by_note[note_id])))[:args.k]
+    prompt = dict(question=q["question"], question_date=q["question_date"], **context)
     hypothesis = run([args.reader], root / "reader", json.dumps(prompt)).strip()
     if not hypothesis:
         raise ValueError("empty reader response")
     return dict(question_id=q["question_id"], hypothesis=hypothesis,
-                note_ids=[n["id"] for n in notes], source_sessions=ranked)
+                note_ids=note_ids, source_sessions=ranked)
 
 
 def run_benchmark(args):
@@ -102,6 +132,8 @@ def run_benchmark(args):
     for attr in ("reader", "learner", "lore"):
         setattr(args, attr, getattr(args, attr).resolve(strict=True))
     manifest = dict(dataset_sha256=digest, question_count=len(questions), k=args.k,
+                    recall_route=args.recall_route,
+                    note_cap=HOOK_NOTE_CAP if args.recall_route == "prompt-hook" else args.k,
                     learner_model=args.learner_model, reader_model=args.reader_model,
                     provider=args.provider, daily_call_budget=args.budget,
                     binaries={name: sha256(getattr(args, name).read_bytes()).hexdigest()
@@ -187,6 +219,7 @@ if __name__ == "__main__":
     run.add_argument("--learner-model", required=True)
     run.add_argument("--reader-model", required=True)
     run.add_argument("--budget", type=int, required=True, help="maximum learner calls per question per day")
+    run.add_argument("--recall-route", choices=["lexical", "prompt-hook"], default="lexical")
     run.add_argument("-k", type=int, default=3)
     evaluate.add_argument("--judgments", type=Path)
     args = parser.parse_args()
