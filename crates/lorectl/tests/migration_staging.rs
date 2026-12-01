@@ -149,7 +149,7 @@ fn rollback_refuses_foreign_intent_and_linked_alternates() {
 fn linked_git_worktree_cannot_be_staged() {
     let root = tempfile::tempdir().unwrap();
     let repository = root.path().join("repository");
-    Vault::init(&repository).unwrap();
+    init_snapshot_vault(&repository);
     let linked = root.path().join("linked");
     let status = std::process::Command::new("git")
         .arg("-C")
