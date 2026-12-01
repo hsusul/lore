@@ -1,6 +1,6 @@
 //! A directly usable archive snapshot. Callers hold the archive writer lock.
 use std::fs;
-use std::io;
+use std::io::{self, BufRead};
 use std::path::Path;
 
 use rusqlite::{Connection, DatabaseName, OpenFlags};
@@ -66,10 +66,7 @@ pub fn create(conn: &Connection, archive: &Path, destination: &Path) -> Result<(
                 return Err(BackupError::Broken);
             }
             writer.sync_all()?;
-            let digest = blake3::Hasher::new()
-                .update_reader(fs::File::open(&dst)?)?
-                .finalize();
-            if algo == "blake3" && hash != format!("{size:016x}{digest}") {
+            if copied_address(fs::File::open(&dst)?, &algo, size)? != hash {
                 return Err(BackupError::Broken);
             }
         }
@@ -78,6 +75,31 @@ pub fn create(conn: &Connection, archive: &Path, destination: &Path) -> Result<(
     fs::File::open(&database)?.sync_all()?;
     publish(stage.path(), destination)?;
     Ok(())
+}
+
+fn copied_address(file: fs::File, algorithm: &str, size: u64) -> Result<String> {
+    let digest = match algorithm {
+        "blake3" => blake3::Hasher::new()
+            .update_reader(file)?
+            .finalize()
+            .to_string(),
+        "fnv1a" => {
+            let mut hasher = crate::hash::Fnv1a64::new();
+            let mut reader = io::BufReader::new(file);
+            loop {
+                let chunk = reader.fill_buf()?;
+                if chunk.is_empty() {
+                    break;
+                }
+                hasher.update(chunk);
+                let len = chunk.len();
+                reader.consume(len);
+            }
+            hasher.finish_hex()
+        }
+        _ => return Err(BackupError::Broken),
+    };
+    Ok(format!("{size:016x}{digest}"))
 }
 
 #[cfg(any(
