@@ -126,7 +126,18 @@ fn recall_by(
     let hits = match search {
         Search::Every(query) => index.search_active(query, repo_scope.as_deref(), candidates)?,
         Search::Related(text) => {
-            index.search_active_related(text, repo_scope.as_deref(), candidates)?
+            let lexical = index.search_active_related(text, repo_scope.as_deref(), candidates)?;
+            #[cfg(feature = "recall-experiment")]
+            let lexical = crate::recall_experiment::rank(
+                &index,
+                &vault.lore_dir(),
+                text,
+                repo_scope.as_deref(),
+                candidates,
+                &lexical,
+            )
+            .unwrap_or(lexical);
+            lexical
         }
         Search::Unranked => index.list_active(repo_scope.as_deref(), usize::MAX)?,
     };
@@ -140,7 +151,13 @@ fn recall_by(
     for hit in hits {
         // The file changed after the index read it: gone, or no longer a note.
         match parse_file(vault, &hit.path)? {
-            Some(Ok(note)) => parsed.push((hit, note)),
+            Some(Ok(note))
+                if note.status == crate::note::Status::Active
+                    && !note.contested_in(context.key()) =>
+            {
+                parsed.push((hit, note))
+            }
+            Some(Ok(_)) => (),
             Some(Err(error)) => skipped.push((hit.path, error)),
             None => {}
         }
@@ -204,6 +221,9 @@ pub fn anchored_to(
         let Some(Ok(note)) = parse_file(vault, &hit.path)? else {
             continue;
         };
+        if note.status != crate::note::Status::Active || note.contested_in(context.key()) {
+            continue;
+        }
         // Where each anchor's file is now: its own path while that file
         // exists, else the file it was renamed to.
         let on_path = note.anchors.iter().any(|anchor| {

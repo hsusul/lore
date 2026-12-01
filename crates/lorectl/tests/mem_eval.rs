@@ -280,7 +280,7 @@ fn pending_shadow_has_reasons_and_never_writes_decisions() {
     ];
     let output = ok(&lorectl(home.path(), &args, ""));
     let report: serde_json::Value = serde_json::from_str(&output).unwrap();
-    assert_eq!(report["policy_version"], "own-words/1");
+    assert_eq!(report["policy_version"], lore_memory::own_words::VERSION);
     let rows = report["predictions"].as_array().unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["verdict"], "hold");

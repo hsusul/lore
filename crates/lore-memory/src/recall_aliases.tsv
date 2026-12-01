@@ -1,0 +1,5 @@
+directory	folder
+folder	directory
+rename	move
+latency	delay
+credentials	secrets

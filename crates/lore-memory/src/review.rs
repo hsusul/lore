@@ -26,7 +26,7 @@ use time::OffsetDateTime;
 
 use crate::inbox::{self, append_timeline, InboxError, Proposal, Skipped, TIMELINE_HEADING};
 use crate::index::Index;
-use crate::note::{Note, NoteDate, NoteId, Relation, Status};
+use crate::note::{Note, NoteDate, NoteId, Relation, Scope, Status};
 use crate::vault::{check_id_free, write_atomically, Added, Vault, VaultError};
 
 const DECISIONS_FILE: &str = "decisions.jsonl";
@@ -257,6 +257,121 @@ pub fn reject(vault: &Vault, id: &str, reason: &str) -> Result<bool, ReviewError
             Ok(true)
         }
     }
+}
+
+/// Suspend a note in a scope, or explicitly resolve that suspension. Only
+/// this path removes a contest. Ordinary edits, reindexing and review of a
+/// related proposal preserve the note's frontmatter.
+pub fn set_contest(
+    vault: &Vault,
+    key: &str,
+    scope: &Scope,
+    reason: &str,
+    suspend: bool,
+) -> Result<(String, Added), ReviewError> {
+    change_contest(vault, key, scope, reason, suspend, None)
+}
+
+pub(crate) fn change_contest(
+    vault: &Vault,
+    key: &str,
+    scope: &Scope,
+    reason: &str,
+    suspend: bool,
+    receipt_ms: Option<i64>,
+) -> Result<(String, Added), ReviewError> {
+    inbox::check_line("reason", reason)?;
+    let reason = inbox::redact(reason)?;
+    let rel = vault.find(key)?;
+    let _lock = vault.lock()?;
+    let text = vault.read(&rel)?;
+    let current = Note::parse(&text).map_err(VaultError::from)?;
+    if current.status != Status::Active
+        || (current.scope != Scope::Global && current.scope != *scope)
+    {
+        return Err(InboxError::Field {
+            field: "scope".into(),
+            problem: "the active note must apply in the requested scope".into(),
+        }
+        .into());
+    }
+    if let Some(ms) = receipt_ms {
+        let marker = format!(" resolved contest in {scope} at ");
+        let resolved_after = current
+            .body
+            .lines()
+            .filter(|s| s.starts_with("- "))
+            .filter_map(|line| {
+                let (_, tail) = line.split_once(&marker)?;
+                tail.split_once(':')?.0.parse::<i64>().ok()
+            })
+            .any(|at| at >= ms);
+        if resolved_after {
+            return Ok((rel, Added::Unchanged));
+        }
+    }
+    let verb = if suspend {
+        "contested"
+    } else {
+        "resolved contest"
+    };
+    let apply = |mut note: Note, date: NoteDate, ms: i64| {
+        if suspend {
+            note.contested_scopes.push(scope.clone());
+        } else {
+            note.contested_scopes.retain(|s| s != scope);
+        }
+        note.body = append_timeline(
+            &note.body,
+            &format!("- {date} {verb} in {scope} at {ms}: {reason}"),
+        );
+        note
+    };
+    let note = if vault.is_committed(&rel)? {
+        if current.contested_scopes.contains(scope) == suspend {
+            upsert_index(vault, &rel, &current)?;
+            return Ok((rel, Added::Unchanged));
+        }
+        let ms = i64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000)
+            .unwrap_or(i64::MAX);
+        let next = apply(current, NoteDate::today(), ms);
+        write_atomically(&vault.root().join(&rel), &next.render())?;
+        next
+    } else {
+        // Only finish a write interrupted after the atomic replacement if it
+        // is exactly the requested change to the committed file.
+        let base = committed_text(vault, &rel)?.ok_or_else(|| ReviewError::Dirty(rel.clone()))?;
+        let base = Note::parse(&base).map_err(|_| ReviewError::Dirty(rel.clone()))?;
+        if base.contested_scopes.contains(scope) == suspend
+            || apply(
+                base,
+                last_timeline_date(&text, NoteDate::today()),
+                text.lines()
+                    .last()
+                    .and_then(|l| {
+                        l.split_once(&format!(" {verb} in {scope} at "))?
+                            .1
+                            .split_once(':')?
+                            .0
+                            .parse()
+                            .ok()
+                    })
+                    .unwrap_or(-1),
+            )
+            .render()
+                != text
+        {
+            return Err(ReviewError::Dirty(rel));
+        }
+        current
+    };
+    commit(
+        vault,
+        &rel,
+        &format!("mem: {verb} {} in {scope}", slug_of(&rel)),
+    )?;
+    upsert_index(vault, &rel, &note)?;
+    Ok((rel, Added::Committed))
 }
 
 /// Retire the note named by `key` (id, slug, or path): `status: retired` and a

@@ -12,6 +12,9 @@ authors.workspace = true
 [lints]
 workspace = true
 
+[features]
+recall-experiment = []
+
 [dependencies]
 # The index. Same version and features as lore-core, so one bundled SQLite with
 # FTS5 is built for the whole workspace.

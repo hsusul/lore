@@ -774,18 +774,31 @@ fn read_note(_ctx: &Ctx, arguments: &Value) -> Result<Value, Value> {
 
     let (body, timeline) = index::split_timeline(&note.body);
     let timeline_entries = timeline.lines().filter(|l| l.starts_with("- ")).count();
-    let freshness = match cwd {
-        None => recall::check_note(&note, &RepoContext::NoRepo, None).1,
+    let (freshness, contested) = match cwd {
+        None => (
+            recall::check_note(&note, &RepoContext::NoRepo, None).1,
+            !note.contested_scopes.is_empty(),
+        ),
         Some(cwd) => {
             let (dir, checked) = (cwd.to_path_buf(), note.clone());
             worktree::within(cwd, WORKTREE_LIMIT, move || {
                 let context = RepoContext::discover(&dir);
                 let tree = context.root().map(WorkTree::new);
-                recall::check_note(&checked, &context, tree.as_ref()).1
+                (
+                    recall::check_note(&checked, &context, tree.as_ref()).1,
+                    checked.contested_in(context.key()),
+                )
             })
             .map_err(|_| cwd_unreadable(cwd, CWD_UNREADABLE_FIX))?
         }
     };
+    if contested {
+        return Err(tool_error(
+            "note_contested",
+            "This note is suspended in the requested scope.",
+            "Use recall_memory to find current notes.",
+        ));
+    }
     let body = redact(body.trim_end())?;
     let truncated = body.chars().count() > READ_NOTE_BODY_CHARS;
     Ok(json!({

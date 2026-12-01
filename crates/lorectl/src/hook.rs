@@ -260,16 +260,18 @@ fn denial(json: &serde_json::Value, input: &HookInput) -> Option<String> {
                 .flatten()
         });
     let call = ToolCall::from_tool_over(name, &tool_input, existing.as_deref());
-    let repo_rules = (rules.rules.iter()).any(|rule| !matches!(rule.scope, Scope::Global));
+    let repo_rules = (rules.rules.iter())
+        .any(|rule| !matches!(rule.scope, Scope::Global) || !rule.contested_scopes.is_empty());
     let in_scope = if repo_rules && worktree::discover(&cwd, WORKTREE_LIMIT).is_err() {
         let global = rules.rules.iter();
         global
-            .filter(|rule| matches!(rule.scope, Scope::Global))
+            .filter(|rule| matches!(rule.scope, Scope::Global) && rule.contested_scopes.is_empty())
             .collect()
     } else {
         rules.in_scope(&cwd)
     };
     let (rule, found) = enforce::first_denial(&in_scope, &call)?;
+    Shown::open(&vault, input.session_id.as_deref()).record([rule.id.as_str()]);
     Some(enforce::deny_reason(rule, found))
 }
 
@@ -347,18 +349,8 @@ fn memory_notes(cwd: Option<&Path>, session_id: Option<&str>) -> Option<String> 
     let found = session_start::session_start(&vault, cwd?).ok()??;
     let shown = found.notes.iter().take(found.shown);
     Shown::open(&vault, session_id).record(shown.map(|r| r.note.id.as_str()));
-    let eligible: Vec<_> = found
-        .notes
-        .iter()
-        .take(found.shown)
-        .map(|r| (r.note.id.as_str(), r.note.title.as_str()))
-        .collect();
-    let scope = found
-        .context
-        .key()
-        .map_or_else(|| "global".into(), |key| format!("repo:{}", key.as_str()));
     let mut text = found.text;
-    if let Ok(learned) = lore_memory::policy_log::learned(&vault, &scope, &eligible) {
+    if let Ok(learned) = lore_memory::policy_log::learned(&vault, &found.context) {
         for line in learned {
             text.push_str(&line);
         }

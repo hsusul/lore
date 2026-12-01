@@ -1010,13 +1010,13 @@ fn policy_filing_recovers_after_commit_and_keeps_human_labels_separate() {
         .as_str()
         .is_some_and(|h| h.len() == 40));
     assert_eq!(
-        policy_log::learned(&vault, "global", &[(P1, "Worktrees share refs")])
+        policy_log::learned(&vault, &lore_memory::repo::RepoContext::NoRepo)
             .unwrap()
             .len(),
         1
     );
     assert!(
-        policy_log::learned(&vault, "global", &[(P1, "Worktrees share refs")])
+        policy_log::learned(&vault, &lore_memory::repo::RepoContext::NoRepo)
             .unwrap()
             .is_empty()
     );

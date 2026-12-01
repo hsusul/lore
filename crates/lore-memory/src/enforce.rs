@@ -432,6 +432,7 @@ pub struct Rule {
     pub id: NoteId,
     pub title: String,
     pub scope: Scope,
+    pub contested_scopes: Vec<Scope>,
     /// The note's path in the vault.
     pub rel: String,
     pub enforcement: Enforcement,
@@ -477,7 +478,7 @@ impl Rules {
                     continue;
                 }
             };
-            if note.status != Status::Active {
+            if note.status != Status::Active || note.contested_scopes.contains(&Scope::Global) {
                 continue;
             }
             for error in note.enforce_errors {
@@ -493,6 +494,7 @@ impl Rules {
                     id: note.id.clone(),
                     title: note.title.clone(),
                     scope: note.scope.clone(),
+                    contested_scopes: note.contested_scopes.clone(),
                     rel: stamp.path.clone(),
                     enforcement,
                 });
@@ -509,12 +511,22 @@ impl Rules {
         let mut context: Option<RepoContext> = None;
         self.rules
             .iter()
-            .filter(|rule| match &rule.scope {
-                Scope::Global => true,
-                Scope::Repo(key) => context
+            .filter(|rule| {
+                if rule.scope == Scope::Global && rule.contested_scopes.is_empty() {
+                    return true;
+                }
+                let key = context
                     .get_or_insert_with(|| RepoContext::discover(cwd))
-                    .key()
-                    .is_some_and(|here| here == key),
+                    .key();
+                let applies = match &rule.scope {
+                    Scope::Global => true,
+                    Scope::Repo(target) => Some(target) == key,
+                };
+                applies
+                    && !rule
+                        .contested_scopes
+                        .iter()
+                        .any(|s| matches!(s,Scope::Repo(target) if Some(target)==key))
             })
             .collect()
     }

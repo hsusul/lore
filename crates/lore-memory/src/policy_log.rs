@@ -225,12 +225,17 @@ fn expire_locked(vault: &Vault, now: OffsetDateTime) -> Result<()> {
     Ok(())
 }
 
-/// Show each newly filed note once in each recall scope. The caller supplies
-/// only the active, eligible notes that the current recall actually selected.
-pub fn learned(vault: &Vault, scope: &str, eligible: &[(&str, &str)]) -> Result<Vec<String>> {
-    if eligible.is_empty() || !vault.lore_dir().join(STORE).try_exists().map_err(error)? {
+/// Show newly filed, active notes once per scope, even outside the normal
+/// session-start ranking. Check the current Markdown just before delivery.
+pub fn learned(vault: &Vault, context: &crate::repo::RepoContext) -> Result<Vec<String>> {
+    if !vault.lore_dir().join(STORE).try_exists().map_err(error)? {
         return Ok(Vec::new());
     }
+    let scope = context.key().map_or_else(
+        || "global".to_string(),
+        |key| format!("repo:{}", key.as_str()),
+    );
+    let index = vault.index()?;
     let db = Connection::open(vault.lore_dir().join(STORE)).map_err(error)?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS learned(scope TEXT NOT NULL, decision TEXT NOT NULL, PRIMARY KEY(scope,decision));").map_err(error)?;
     let history = events(vault)?;
@@ -241,12 +246,37 @@ pub fn learned(vault: &Vault, scope: &str, eligible: &[(&str, &str)]) -> Result<
         .rev()
         .filter(|e| e["outcome"] == "filed" && (e["scope"] == scope || e["scope"] == "global"))
     {
-        let Some((id, title)) = eligible.iter().find(|(id, _)| row["note_id"] == *id) else {
+        let Some(id) = row["note_id"].as_str() else {
             continue;
         };
         if history
             .iter()
             .any(|e| e["decision_id"] == row["decision_id"] && e["outcome"] == "undoing")
+        {
+            continue;
+        }
+        let already: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM learned WHERE scope=?1 AND decision=?2)",
+                rusqlite::params![scope, id],
+                |r| r.get(0),
+            )
+            .map_err(error)?;
+        if already {
+            continue;
+        }
+        let matches = index.lookup(id).map_err(VaultError::from)?;
+        let [path] = matches.as_slice() else {
+            continue;
+        };
+        let Ok(note) = crate::note::Note::parse(&vault.read(path)?) else {
+            continue;
+        };
+        if note.id.as_str() != id
+            || note.status != crate::note::Status::Active
+            || (note.scope != crate::note::Scope::Global && note.scope.as_str() != scope)
+            || note.contested_in(context.key())
+            || (context.key().is_none() && !note.contested_scopes.is_empty())
         {
             continue;
         }
@@ -259,8 +289,11 @@ pub fn learned(vault: &Vault, scope: &str, eligible: &[(&str, &str)]) -> Result<
         if inserted != 0 {
             lines.push(format!(
                 "Learned: {} (undo with `lorectl mem undo {id}`)\n",
-                crate::session_start::title(title)
+                crate::session_start::title(&note.title)
             ));
+            if lines.len() == 3 {
+                break;
+            }
         }
     }
     tx.commit().map_err(error)?;

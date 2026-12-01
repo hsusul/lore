@@ -219,3 +219,115 @@ fn shadow_scores_future_decisions_in_their_own_scope_and_version() {
     cases[1].0.proposal.scope = Scope::Global;
     assert_eq!(shadow.score(&cases, true)["global"]["shadow_accepts"], 0);
 }
+
+#[test]
+fn archived_withdrawal_is_scoped_survives_reindex_and_cannot_replay_over_resolution() {
+    use lore_memory::{
+        contest,
+        enforce::Rules,
+        recall, review,
+        vault::{Added, Vault},
+    };
+    use std::process::Command;
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a");
+    let b = dir.path().join("b");
+    for (repo, remote) in [(&a, FIRST), (&b, SECOND)] {
+        std::fs::create_dir(repo).unwrap();
+        std::fs::write(repo.join("format.rs"), "fn format() {}\n").unwrap();
+        for args in [vec!["init", "-q"], vec!["remote", "add", "origin", remote]] {
+            assert!(Command::new("git")
+                .arg("-C")
+                .arg(repo)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        }
+    }
+    let path = dir.path().join("vault");
+    let (vault, _) = Vault::init(&path).unwrap();
+    let (note,_)=vault.add("---\ntype: convention\ntitle: Always run cargo fmt\nanchors:\n  - path: format.rs\n    lines: 1\nenforce:\n  - tool: bash\n    pattern: 'skip-format'\n---\nAlways run cargo fmt\n").unwrap();
+    let instruction = format!(
+        "Stop applying Lore note {} in this repository.",
+        note.id.as_str()
+    );
+    let db = archive::codex_archive(dir.path(), &[&[("user", &instruction)]]);
+    let session = archive::session_id(&db, 1);
+    attach(&db, &session, FIRST);
+    assert_eq!(contest::apply_verified(&vault, &db).unwrap(), 1);
+    assert_eq!(contest::apply_verified(&vault, &db).unwrap(), 0);
+    drop(vault);
+    let vault = Vault::open(&path).unwrap();
+    vault.reindex().unwrap();
+    assert!(recall::recall(&vault, "", &a, 10).unwrap().notes.is_empty());
+    assert!(recall::related(&vault, "cargo fmt", &a, 10)
+        .unwrap()
+        .notes
+        .is_empty());
+    assert_eq!(recall::recall(&vault, "", &b, 10).unwrap().notes.len(), 1);
+    let anchor = lore_memory::note::RelPath::parse("format.rs").unwrap();
+    assert!(recall::anchored_to(&vault, &a, &anchor, 10)
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        recall::anchored_to(&vault, &b, &anchor, 10).unwrap().len(),
+        1
+    );
+    let rules = Rules::load(&vault).unwrap();
+    assert!(rules.in_scope(&a).is_empty());
+    assert_eq!(rules.in_scope(&b).len(), 1);
+    let rule = p(
+        &session,
+        "Always format Rust sources",
+        Scope::Repo(repo_key(FIRST).unwrap()),
+    );
+    let notes: Vec<_> = vault.notes().unwrap().into_iter().map(|(_, n)| n).collect();
+    assert!(predict(None, &rule, i64::MAX, &notes)
+        .reason
+        .contains("unresolved contest"));
+    let (_, outcome) = review::set_contest(
+        &vault,
+        note.id.as_str(),
+        &Scope::Repo(repo_key(FIRST).unwrap()),
+        "owner confirmed",
+        false,
+    )
+    .unwrap();
+    assert_eq!(outcome, Added::Committed);
+    assert_eq!(contest::apply_verified(&vault, &db).unwrap(), 0);
+    assert_eq!(recall::recall(&vault, "", &a, 10).unwrap().notes.len(), 1);
+}
+
+#[test]
+fn inferred_withdrawal_requires_whole_user_turn_and_prior_delivery() {
+    use lore_memory::{contest, shown::Shown, vault::Vault};
+    let dir = tempfile::tempdir().unwrap();
+    let (vault, _) = Vault::init(&dir.path().join("vault")).unwrap();
+    let (note, _) = vault
+        .add("---\ntype: convention\ntitle: Always run cargo fmt\n---\nThis note is active.\n")
+        .unwrap();
+    let instruction = format!("Stop applying this rule: {}", note.title);
+    let db = archive::codex_archive(
+        dir.path(),
+        &[&[("assistant", &instruction), ("user", &instruction)]],
+    );
+    let session = archive::session_id(&db, 1);
+    attach(&db, &session, FIRST);
+    assert_eq!(contest::apply_verified(&vault, &db).unwrap(), 0);
+    let native: String = db
+        .query_row("SELECT native_session_id FROM agent_session", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    Shown::open(&vault, Some(&native)).record([note.id.as_str()]);
+    assert_eq!(contest::apply_verified(&vault, &db).unwrap(), 0);
+    let at = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+    for file in std::fs::read_dir(vault.lore_dir().join("shown")).unwrap() {
+        std::fs::File::open(file.unwrap().path())
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
+    }
+    assert_eq!(contest::apply_verified(&vault, &db).unwrap(), 1);
+}

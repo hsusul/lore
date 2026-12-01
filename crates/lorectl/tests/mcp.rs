@@ -2134,3 +2134,21 @@ fn propose_memory_for_an_archived_session_uses_its_recorded_repo_without_reading
     let filed = std::fs::read_to_string(vault.join("_inbox").join(&inbox[0])).unwrap();
     assert_eq!(filed.matches("repo:81444c90f1ff44ac").count(), 2, "{filed}");
 }
+
+#[test]
+fn contested_note_is_absent_from_recall_and_cannot_be_read_by_id() {
+    let home = memory_home();
+    add_note(home.path(),"---\nid: 01JC9V6Q4M8K2T7X3N5R0B1H6D\ntype: convention\ntitle: Avoid magic numbers\ncontested_scopes:\n  - global\n---\nUse named constants.\n",&[]);
+    let vault = home.path().join("vault");
+    let response = recall(home.path(), &vault, json!({"cwd":home.path()}));
+    assert_eq!(structured(&response)["notes"], json!([]));
+    assert_eq!(structured(&response)["total"], 0);
+    for args in [
+        json!({"cwd":home.path(),"note":"01JC9V6Q4M8K2T7X3N5R0B1H6D"}),
+        json!({"note":"01JC9V6Q4M8K2T7X3N5R0B1H6D"}),
+    ] {
+        let reply = read_note(home.path(), &vault, args);
+        assert!(reply.to_string().contains("note_contested"));
+        assert!(!reply.to_string().contains("Use named constants."));
+    }
+}

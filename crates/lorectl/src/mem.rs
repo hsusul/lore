@@ -50,6 +50,9 @@ Memory (lorectl mem <SUBCOMMAND> [--vault <DIR>]):
     log [--since 7d]  Show policy decisions, scopes, receipt IDs and undo IDs
     undo [ID]         Withdraw one policy filing, preserving later edits
     allow-refiling ID Lift an undo suppression from an owner terminal
+    contest-sync      Apply verified archived withdrawals
+    contest <NOTE>    Suspend the note in --scope global|repo:<key> --reason <TEXT>
+    resolve-contest <NOTE>  Resume it in that scope; both commands need a terminal
     retire <NOTE>     Mark a note retired --reason <TEXT>, one commit; needs
                       a terminal on stdin
     mine              Lessons from corrections and rules you gave agents,
