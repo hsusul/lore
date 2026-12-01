@@ -420,15 +420,28 @@ fn memory_notes(
 /// been shown, or `None` when there are none. See [`PROMPT_NOTE_CAP`].
 fn prompt_notes(input: &HookInput) -> Option<String> {
     let prompt = mine::persons_words(input.prompt.as_deref()?)?;
-    let cwd = input.cwd.clone().or_else(|| std::env::current_dir().ok())?;
     let vault = Vault::open(&vault::resolve_dir(None).ok()?).ok()?;
-    let context = worktree::discover(&cwd, WORKTREE_LIMIT).ok()?;
-    let mut shown = Shown::open(&vault, input.session_id.as_deref());
-    let notes = recall::for_prompt(&vault, &prompt, &context, PROMPT_CANDIDATES, |id| {
-        shown.contains(id)
-    });
+    let notes = if vault
+        .lore_dir()
+        .join(lore_memory::index::INDEX_FILE)
+        .is_file()
+    {
+        cached_prompt_notes(&vault, input, &prompt)
+    } else {
+        None
+    };
     wake_prompt_index(&vault);
-    let notes = notes.ok()?;
+    notes
+}
+
+fn cached_prompt_notes(vault: &Vault, input: &HookInput, prompt: &str) -> Option<String> {
+    let cwd = input.cwd.clone().or_else(|| std::env::current_dir().ok())?;
+    let context = worktree::discover(&cwd, WORKTREE_LIMIT).ok()?;
+    let mut shown = Shown::open(vault, input.session_id.as_deref());
+    let notes = recall::for_prompt(vault, prompt, &context, PROMPT_CANDIDATES, |id| {
+        shown.contains(id)
+    })
+    .ok()?;
     let mut out = String::from("Lore notes for this request:\n");
     let mut ids = Vec::new();
     for (note, freshness) in notes.iter().take(PROMPT_NOTE_CAP) {
