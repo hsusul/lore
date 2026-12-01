@@ -278,7 +278,7 @@ lorectl skills doctor   # problems, each with a command to fix it or a hint
 
 ## Using Lore from an agent
 
-`lorectl mcp` is a Model Context Protocol server on stdin and stdout. An agent runs it. Give the agent the absolute path to the binary. Run `lorectl scan` first, or the session tools report that there is no archive yet.
+`lorectl mcp` is a Model Context Protocol server on stdin and stdout. An agent runs it. Give the agent the absolute path to the binary. The server reads and updates notes in your vault.
 
 Claude Code:
 
@@ -328,26 +328,22 @@ enforce:
 
 A rule that does not parse (a pattern that does not compile, matches empty text, or is too long) is dropped and blocks nothing, but its note stays valid and is still recalled. `lorectl mem add` and `lorectl mem reindex` name the note and the bad rule. `lorectl mem enforce-check` lists each rule and matches among the last 30 days of available native tool observations (one call may appear several times), and names any invalid rule (exit 7).
 
-Each plugin also registers `lorectl mcp` as the `lore` MCP server, so installing a plugin wires both the hooks and the tools. `lorectl` must be on `PATH`. To use another vault or archive, set `LORE_VAULT_DIR` or `LORE_ARCHIVE_DIR` in the environment the agent starts in.
+Each plugin also registers `lorectl mcp` as the `lore` MCP server, so installing a plugin wires both the hooks and the tools. `lorectl` must be on `PATH`. To use another vault, set `LORE_VAULT_DIR` in the environment the agent starts in.
 
 In Claude Code, run `/plugin marketplace add hsusul/lore`, then `/plugin install lore@lore`. For Codex, `plugins/codex` holds `.codex-plugin/plugin.json` and `hooks/hooks.json`.
 
 ### Tools
 
-- `search_sessions` searches the archive with the filters above. It returns up to 20 hits per call, each with a session id and a redacted snippet.
-- `read_session` returns one session in order, paged at 24,000 characters. It leaves out thinking and raw tool payloads.
 - `recall_memory` returns accepted notes for the directory the agent is working in, each with its freshness label.
 - `read_note` returns one note in full, with its freshness when the agent passes its working directory.
 - `remember` saves a repository note using an exact quote from the person in the current Claude Code or Codex session.
 - `forget` undoes a learned change by note ID or event key and suppresses its source receipt.
 
-`search_sessions` and `read_session` mark quotes from past sessions with `archived_text`.
-
 ## Privacy
 
 The archive and the vault stay on your machine. Text from them leaves only through an agent you signed in to, as described below. Lore has no accounts, no telemetry, and no server. CI checks the dependency graphs for the archive, memory, skills, lesson runner, and CLI crates and runs their tests with networking denied (`scripts/egress-check.sh`). The session learner invokes the configured agent as described below.
 
-Before text is indexed, Lore scans it for secrets with fixed rules for known key formats plus an entropy check. Flagged spans are masked. Search, snippets, exports, and MCP results use the masked text. The archive still holds the original text, and so does the original log. Proposals are redacted before they reach the inbox. Redaction is a safeguard, not a promise that nothing secret remains.
+Before text is indexed, Lore scans it for secrets with fixed rules for known key formats plus an entropy check. Flagged spans are masked. Search, snippets, and exports use the masked archive text. Lore also redacts note text before returning it through MCP. The archive still holds the original text, and so does the original log. Proposals are redacted before they reach the inbox. Redaction is a safeguard, not a promise that nothing secret remains.
 
 Connected agents receive context through Lore's MCP tools, hooks, and session learner. Claude Code sends it to Anthropic and Codex sends it to OpenAI, under your own login.
 

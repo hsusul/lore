@@ -47,7 +47,7 @@ pub enum Command {
     Log,
     /// Longer-form summary of archived work.
     Report,
-    /// MCP server over stdio, so agents can search the archive.
+    /// MCP server over stdio, so agents can work with memory notes.
     Mcp,
     /// Inventory and doctor for the skill folders agents load.
     Skills,

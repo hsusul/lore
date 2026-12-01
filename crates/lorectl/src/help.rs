@@ -51,13 +51,10 @@ Skills (lorectl skills <SUBCOMMAND> [--json]):
 
 /// `lorectl help mcp`. The tool names are the ones `tools/list` answers with.
 const MCP_USAGE: &str = "\
-MCP server (lorectl mcp [--archive <DIR>]):
-    A Model Context Protocol server on stdin and stdout, run by an agent, not
-    a person. Run `lorectl scan` first, or the session tools report that
-    there is no archive yet.
+MCP server (lorectl mcp):
+    A Model Context Protocol server for memory notes, run by an agent on stdin
+    and stdout.
     Tools:
-    search_sessions   Full-text search of archived sessions; redacted snippets
-    read_session      One archived session's text in order, paged
     recall_memory     Accepted notes for a repository, each with its freshness
     read_note         One note in full
     remember          File a repository note with an exact quote from the
@@ -65,7 +62,6 @@ MCP server (lorectl mcp [--archive <DIR>]):
     forget            Undo a learned change by ID and suppress its receipt
     Environment:
     LORE_VAULT_DIR    Vault directory (absolute); otherwise ~/Lore
-    LORE_ARCHIVE_DIR  Archive directory (absolute) when --archive is absent
 ";
 
 /// `lorectl help hook`.

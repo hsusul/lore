@@ -105,19 +105,19 @@ fn help_skills_prints_the_skills_page() {
 fn help_mcp_prints_the_mcp_page() {
     assert_topic_page(
         "mcp",
-        "MCP server (lorectl mcp [--archive <DIR>]):",
+        "MCP server (lorectl mcp):",
         &[
-            "    search_sessions ",
-            "    read_session ",
             "    recall_memory ",
             "    read_note ",
             "    remember ",
             "    forget ",
             "LORE_VAULT_DIR",
-            "LORE_ARCHIVE_DIR",
         ],
     );
     let help = help_text(&["help", "mcp"]);
+    assert!(!help.contains("search_sessions"));
+    assert!(!help.contains("read_session"));
+    assert!(!help.contains("LORE_ARCHIVE_DIR"));
     assert!(!help.contains("mine_candidates"));
     assert!(!help.contains("propose_memory"));
 }
