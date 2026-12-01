@@ -7,6 +7,8 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 use time::{format_description::well_known::Rfc3339, Duration, OffsetDateTime};
 
+pub(super) const ADD_INSTRUCTION: &str = "An add may include one enforce object with tool (bash, write or path), pattern (regex) and optional unless (regex) for an explicit durable prohibition.";
+
 struct Candidate {
     rule: Enforcement,
     seen_before: bool,

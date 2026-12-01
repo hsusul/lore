@@ -1,6 +1,7 @@
-use super::{ExistingNote, Operation, VerifiedOp};
+use super::{ExistingNote, Operation, VerifiedOp, MAX_BODY_BYTES};
 use crate::pause::Pauses;
 use lore_memory::note::{Note, NoteDate, NoteId, RepoKey, RepoName, Scope, SourceRef, Status};
+use lore_memory::recall::hybrid_candidates;
 use lore_memory::repo::RepoContext;
 use lore_memory::vault::{Vault, WriteLock};
 use lore_memory::{duplicates, learner_write};
@@ -34,31 +35,51 @@ fn err(e: impl std::fmt::Display) -> String {
 pub(super) fn existing(
     vault: &Vault,
     cwd: &Path,
+    query: &str,
     pauses: &Pauses,
 ) -> Result<Vec<ExistingNote>, String> {
     let (key, _) = repo(cwd)?;
-    let lock = vault.lock().map_err(err)?;
-    pauses.check_current(vault)?;
-    finish_pending(vault, &lock)?;
+    {
+        let lock = vault.lock().map_err(err)?;
+        pauses.check_current(vault)?;
+        finish_pending(vault, &lock)?;
+    }
+    let index = vault.index().map_err(err)?;
     let scope = Scope::Repo(key.clone());
-    let mut notes = Vec::new();
-    for (rel, candidate) in vault.notes().map_err(err)? {
-        if candidate.scope != scope {
+    if index.count_active(Some(&scope.as_str())).map_err(err)? == 0 {
+        return Ok(Vec::new());
+    }
+
+    let candidates = hybrid_candidates(&index, query, Some(&key), 20, |_| false).map_err(err)?;
+    let mut notes = Vec::with_capacity(candidates.len());
+    for hit in candidates {
+        let raw = vault.read(&hit.path).map_err(err)?;
+        let note = Note::parse(&raw).map_err(err)?;
+        if note.id.as_str() != hit.id
+            || (note.scope != scope && note.scope != Scope::Global)
+            || note.status != Status::Active
+            || note.contested_in(Some(&key))
+        {
             continue;
         }
-        let raw = vault.read(&rel).map_err(err)?;
-        let note = Note::parse(&raw).map_err(err)?;
-        if note.scope == scope && note.status == Status::Active && !note.contested_in(Some(&key)) {
-            notes.push(ExistingNote {
-                fingerprint: hash(&raw),
-                id: note.id.as_str().to_owned(),
-                title: note.title,
-                body: note.body,
-            });
+        let statement = note
+            .body
+            .split_once(RECEIPTS)
+            .map_or(note.body.as_str(), |(body, _)| body);
+        let (statement, _) = lore_memory::index::split_timeline(statement);
+        let statement = lore_memory::index::without_receipts(statement);
+        let mut end = statement.len().min(MAX_BODY_BYTES);
+        while !statement.is_char_boundary(end) {
+            end -= 1;
         }
+        notes.push(ExistingNote {
+            fingerprint: hash(&raw),
+            id: hit.id,
+            title: note.title.chars().take(300).collect(),
+            body: statement[..end].into(),
+            scope: note.scope.as_str().into_owned(),
+        });
     }
-    notes.sort_by(|a, b| b.id.cmp(&a.id));
-    notes.truncate(20);
     Ok(notes)
 }
 
@@ -385,6 +406,73 @@ mod tests {
     }
 
     #[test]
+    fn existing_notes_rank_the_older_matching_rule_and_bound_its_prompt_excerpt() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().join("project");
+        fs::create_dir(&cwd).unwrap();
+        git(&cwd, &["init", "-q"]);
+        git(
+            &cwd,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://example.invalid/team/project.git",
+            ],
+        );
+        let (key, _) = repo(&cwd).unwrap();
+        let scope = Scope::Repo(key);
+        let (vault, _) = Vault::init(&dir.path().join("vault")).unwrap();
+        // Every distractor sorts ahead of the target by id.
+        for i in 0..25 {
+            let (scope, title, body) = match i {
+                0 => (
+                    scope.to_string(),
+                    "Database migration rollbacks",
+                    format!(
+                        "Keep rollback migrations. {}{RECEIPTS}old receipt",
+                        "é".repeat(4400)
+                    ),
+                ),
+                1 => (
+                    "global".into(),
+                    "Database migration checklist",
+                    format!("Document rollback procedures.{RECEIPTS}private backlog"),
+                ),
+                2 => (
+                    "repo:2222222222222222".into(),
+                    "Database migration rollback elsewhere",
+                    "Foreign rule.".into(),
+                ),
+                _ => (
+                    scope.to_string(),
+                    "Compost the vegetable peelings",
+                    "Rinse garden tools after planting.".into(),
+                ),
+            };
+            let raw = format!("---\nid: {i:026}\ntype: convention\ntitle: {title}\nscope: {scope}\nstatus: active\ncreated: 2026-01-02\n---\n{body}\n");
+            fs::write(vault.root().join(format!("{i}.md")), raw).unwrap();
+        }
+        let notes = existing(
+            &vault,
+            &cwd,
+            "Include rollback procedures for every database migration.",
+            &Pauses::default(),
+        )
+        .unwrap();
+        assert_eq!(notes.len(), 20);
+        let target = notes
+            .iter()
+            .position(|n| n.id == format!("{:026}", 0))
+            .unwrap();
+        assert!(target < 2);
+        assert!((MAX_BODY_BYTES - 1..=MAX_BODY_BYTES).contains(&notes[target].body.len()));
+        let global = notes.iter().find(|n| n.scope == "global").unwrap();
+        assert_eq!(global.body.trim(), "Document rollback procedures.");
+        assert!(!notes.iter().any(|n| n.id == format!("{:026}", 2)));
+    }
+
+    #[test]
     fn repeated_adds_attach_receipts_without_overwriting_or_crossing_scopes() {
         let dir = tempfile::tempdir().unwrap();
         let cwd = dir.path().join("project");
@@ -529,7 +617,13 @@ mod tests {
         };
         apply(add(), &[]).unwrap();
         apply(add(), &[]).unwrap();
-        let snaps = existing(&v, &cwd, &Pauses::default()).unwrap();
+        let snaps = existing(
+            &v,
+            &cwd,
+            "Fixture labels and handwritten notes",
+            &Pauses::default(),
+        )
+        .unwrap();
         assert_eq!(snaps.len(), 1);
         assert_eq!(log(&v).unwrap().1.len(), 1);
         let id = &snaps[0].id;
@@ -553,7 +647,17 @@ mod tests {
         };
         fs::remove_file(v.lore_dir().join(LOG)).unwrap();
         replace(&v, PENDING, &serde_json::to_string(&[pending]).unwrap()).unwrap();
-        assert_eq!(existing(&v, &cwd, &Pauses::default()).unwrap().len(), 1);
+        assert_eq!(
+            existing(
+                &v,
+                &cwd,
+                "Fixture labels and handwritten notes",
+                &Pauses::default()
+            )
+            .unwrap()
+            .len(),
+            1
+        );
         assert_eq!(head, git(v.root(), &["rev-parse", "HEAD"]));
         assert_eq!(log(&v).unwrap().1.len(), 1);
 
@@ -574,7 +678,13 @@ mod tests {
         .is_err());
         git(v.root(), &["add", "--", path]);
         git(v.root(), &["commit", "-qm", "owner edit", "--", path]);
-        let changed = existing(&v, &cwd, &Pauses::default()).unwrap();
+        let changed = existing(
+            &v,
+            &cwd,
+            "Fixture labels and handwritten notes",
+            &Pauses::default(),
+        )
+        .unwrap();
         assert!(apply(
             Operation::Update {
                 id: id.clone(),
@@ -594,7 +704,14 @@ mod tests {
             &changed,
         )
         .unwrap();
-        assert!(existing(&v, &cwd, &Pauses::default()).unwrap().is_empty());
+        assert!(existing(
+            &v,
+            &cwd,
+            "Fixture labels and handwritten notes",
+            &Pauses::default()
+        )
+        .unwrap()
+        .is_empty());
         assert!(v.read(path).unwrap().contains("Owner annotation"));
         assert_eq!(git(v.root(), &["show", ":unrelated"]), "staged");
         assert_eq!(
@@ -612,7 +729,13 @@ mod tests {
         );
         let (repo_key, _) = repo(&cwd).unwrap();
         let (handwritten, _) = v.add(&format!("---\ntype: convention\ntitle: Handwritten\nscope: repo:{}\n---\nMy original text.\n", repo_key.as_str())).unwrap();
-        let snapshot = existing(&v, &cwd, &Pauses::default()).unwrap();
+        let snapshot = existing(
+            &v,
+            &cwd,
+            "Fixture labels and handwritten notes",
+            &Pauses::default(),
+        )
+        .unwrap();
         let replace_owner_note = Operation::Update {
             id: handwritten.id.as_str().into(),
             title: "Replacement".into(),
