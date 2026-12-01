@@ -35,8 +35,6 @@ pub enum Command {
     Pause,
     Resume,
     Undo,
-    /// Summarize archived agent work against the current repository.
-    Status,
     /// Show one archived session in detail.
     Inspect,
     /// Full-text search across archived sessions.
@@ -72,7 +70,6 @@ pub const COMMANDS: &[Command] = &[
     Command::Pause,
     Command::Resume,
     Command::Undo,
-    Command::Status,
     Command::Inspect,
     Command::Search,
     Command::Hook,
@@ -114,7 +111,6 @@ impl Command {
             Command::Pause => "pause",
             Command::Resume => "resume",
             Command::Undo => "undo",
-            Command::Status => "status",
             Command::Inspect => "inspect",
             Command::Search => "search",
             Command::Hook => "hook",
@@ -145,7 +141,6 @@ impl Command {
             Command::Pause => "Pause learning for this vault while continuing recall",
             Command::Resume => "Resume learning and skip turns recorded during the pause",
             Command::Undo => "Reverse a learned change and suppress its source receipt",
-            Command::Status => "Summarize archived work against the current repository",
             Command::Inspect => "Show one archived session in detail",
             Command::Search => "Full-text search across archived sessions",
             Command::Hook => "Agent hook entry point; run by an agent, not a person",
@@ -179,7 +174,6 @@ impl Command {
             | Command::Undo
             | Command::Search
             | Command::Inspect
-            | Command::Status
             | Command::Hook
             | Command::Mcp
             | Command::Skills
@@ -214,7 +208,6 @@ impl Command {
             | Command::Resume
             | Command::Undo
             | Command::MigrateV1
-            | Command::Status
             | Command::Report
             | Command::Log
             | Command::Mcp
@@ -604,7 +597,6 @@ mod tests {
                 "pause",
                 "resume",
                 "undo",
-                "status",
                 "inspect",
                 "search",
                 "hook",
@@ -759,7 +751,7 @@ mod tests {
         assert_eq!(between_mem.rest, ["query"]);
         assert_eq!(between_mem.action, Action::Run(Command::Mem));
 
-        let err = parse(["--vault", "/tmp/v", "status"]).unwrap_err();
+        let err = parse(["--vault", "/tmp/v", "scan"]).unwrap_err();
         assert_eq!(exit::exit_code(&err), USAGE);
         assert_eq!(
             err.to_string(),
@@ -771,7 +763,7 @@ mod tests {
     fn an_absolute_archive_is_stored_exactly_as_given() {
         // Not joined with the database filename here: `paths` owns that, so the
         // CLI and the desktop shell cannot drift onto different files.
-        let invocation = parsed(&["--archive", "/tmp/lore-archive", "status"]);
+        let invocation = parsed(&["--archive", "/tmp/lore-archive", "scan"]);
         assert_eq!(
             invocation.archive.as_deref(),
             Some(Path::new("/tmp/lore-archive"))
@@ -790,7 +782,7 @@ mod tests {
 
     #[test]
     fn a_relative_archive_is_a_usage_error_not_a_working_directory_guess() {
-        let invocation = parsed(&["--archive", "relative/archive", "status"]);
+        let invocation = parsed(&["--archive", "relative/archive", "scan"]);
         // It parses — the flag was well-formed — and fails on resolution.
         let error = invocation.archive_dir().unwrap_err();
         assert!(matches!(error, CliError::Path(PathError::RelativeOverride)));

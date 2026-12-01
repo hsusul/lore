@@ -37,6 +37,25 @@ fn help_text(args: &[&str]) -> String {
 }
 
 #[test]
+fn the_archive_status_command_and_help_topic_are_retired() {
+    let help = help_text(&["--help"]);
+    assert!(!help
+        .lines()
+        .any(|line| line.split_whitespace().next() == Some("status")));
+
+    for args in [&["status"][..], &["help", "status"], &["status", "--help"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_lorectl"))
+            .args(args)
+            .output()
+            .expect("spawn lorectl");
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("unknown command `status`"), "{stderr}");
+    }
+}
+
+#[test]
 fn migration_help_requires_writers_to_stop_for_cutover_and_rollback() {
     assert_topic_page(
         "migrate-v1",

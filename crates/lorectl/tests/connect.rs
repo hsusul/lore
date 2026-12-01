@@ -177,7 +177,7 @@ fn both_agents_present_with_nothing_connected() {
     // A hook and a server that are not Lore's must not count.
     fs::write(
         tmp.path().join("claude/settings.json"),
-        r#"{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "lorectl status"}]}]}}"#,
+        r#"{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "lorectl doctor"}]}]}}"#,
     )
     .unwrap();
     fs::write(

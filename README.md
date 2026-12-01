@@ -110,7 +110,6 @@ A newer build upgrades an older archive on its first scan, and commands that onl
 lorectl scan
 lorectl search "retry agent:codex"
 lorectl inspect <SESSION_ID> --patch
-lorectl status
 lorectl report
 ```
 
