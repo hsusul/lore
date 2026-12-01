@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use std::io;
 use time::{format_description::well_known::Rfc3339, Duration, OffsetDateTime};
 
+mod committed_undo;
 mod filing;
 pub use filing::{file, recover, reinstate, suppression, undo};
 

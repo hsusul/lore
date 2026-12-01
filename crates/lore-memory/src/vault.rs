@@ -606,6 +606,27 @@ impl Vault {
     }
 
     pub(crate) fn git(&self, args: &[&str]) -> Result<String, VaultError> {
+        self.git_output(args, false)
+    }
+
+    pub(crate) fn grep_tree(&self, revision: &str, text: &str) -> Result<String, VaultError> {
+        self.git_output(
+            &[
+                "grep",
+                "--no-recurse-submodules",
+                "--no-textconv",
+                "-l",
+                "-z",
+                "-F",
+                "-e",
+                text,
+                revision,
+            ],
+            true,
+        )
+    }
+
+    fn git_output(&self, args: &[&str], allow_no_match: bool) -> Result<String, VaultError> {
         let mut command = Command::new("git");
         // `lorectl` can run inside a git hook, where GIT_DIR and GIT_INDEX_FILE
         // name the repo being committed to and would win over `-C`.
@@ -630,7 +651,7 @@ impl Vault {
             .stdin(Stdio::null())
             .output()
             .map_err(io_error("run git"))?;
-        if output.status.success() {
+        if output.status.success() || (allow_no_match && output.status.code() == Some(1)) {
             Ok(String::from_utf8_lossy(&output.stdout).into_owned())
         } else {
             Err(VaultError::Git(

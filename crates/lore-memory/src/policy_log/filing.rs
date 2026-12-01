@@ -340,7 +340,14 @@ pub fn undo(
     if !owner_terminal && (now < filed || now >= filed + Duration::days(14)) {
         return Err(error("this filing requires the owner at a terminal"));
     }
+    if let Some(pending) = history
+        .iter()
+        .find(|e| e["outcome"] == "undoing" && e["decision_id"] == decision)
+    {
+        return undo_locked(vault, pending, now);
+    }
     let mut withdrawing = row.clone();
+    withdrawing["undo_base"] = vault.git(&["rev-parse", "HEAD"])?.trim().into();
     withdrawing["outcome"] = "undoing".into();
     withdrawing["at"] = stamp(now)?.into();
     withdrawing["reason"] = "withdrew policy filing".into();
@@ -386,6 +393,10 @@ fn undo_locked(vault: &Vault, entry: &Value, now: OffsetDateTime) -> Result<Valu
     let id = entry["note_id"]
         .as_str()
         .ok_or_else(|| error("invalid policy note"))?;
+    if let Some(mut committed) = super::committed_undo::recovered(vault, entry, id)? {
+        committed["recorded_at"] = stamp(now)?.into();
+        return finish_undo(vault, id, committed);
+    }
     let mut matches = vault
         .notes()?
         .into_iter()
@@ -434,19 +445,22 @@ fn undo_locked(vault: &Vault, entry: &Value, now: OffsetDateTime) -> Result<Valu
             write_atomically(&vault.root().join(&rel), &current.render())?;
         }
         if old.is_some() || !vault.is_committed(&rel)? {
-            review::commit_renamed(
-                vault,
-                &rel,
-                old.as_deref(),
-                &format!("mem: withdraw policy filing {id}\n\nLore-Policy-Undo: {id}"),
-            )?;
+            let mut message = format!("mem: withdraw policy filing {id}\n\nLore-Policy-Undo: {id}");
+            if let Some(overlap) = row["overlap"].as_bool() {
+                message.push_str(&format!("\nLore-Policy-Overlap: {overlap}"));
+            }
+            review::commit_renamed(vault, &rel, old.as_deref(), &message)?;
+            row["undo_commit"] = vault.git(&["rev-parse", "HEAD"])?.trim().into();
         }
         row["current_path"] = rel.into();
-        row["undo_commit"] = commit_for(vault, "Lore-Policy-Undo", id)?.into();
     } else {
         row["reason"] = "policy note already absent".into();
     }
     row["at"] = stamp(now)?.into();
+    finish_undo(vault, id, row)
+}
+
+fn finish_undo(vault: &Vault, id: &str, mut row: Value) -> Result<Value> {
     row["outcome"] = "undone".into();
     append(vault, Some(&format!("undone:{id}")), &row)?;
     vault.refresh_locked()?;
