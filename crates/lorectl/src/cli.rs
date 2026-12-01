@@ -52,6 +52,8 @@ pub enum Command {
     /// Whether Claude Code and Codex are connected to Lore, and how to.
     Connect,
     Install,
+    /// Synchronize committed notes with an explicitly configured Git remote.
+    Sync,
     Lessons,
 }
 
@@ -73,6 +75,7 @@ pub const COMMANDS: &[Command] = &[
     Command::Mem,
     Command::Connect,
     Command::Install,
+    Command::Sync,
     Command::Lessons,
     Command::Report,
 ];
@@ -98,6 +101,7 @@ impl Command {
             Command::Skills => "skills",
             Command::Mem => "mem",
             Command::Lessons => "lessons",
+            Command::Sync => "sync",
             Command::Connect => "connect",
             Command::Install => "install",
         }
@@ -126,6 +130,7 @@ impl Command {
                 "Configure automatic lessons, check what is due, and read the run log"
             }
             Command::Install => "Connect installed agents to Lore hooks and MCP",
+            Command::Sync => "Sync vault notes with a Git remote (configure with --remote URL)",
             Command::Connect => "Show whether Claude Code and Codex use Lore, and how to connect",
         }
     }
@@ -151,6 +156,7 @@ impl Command {
             | Command::Mem
             | Command::Lessons
             | Command::Install
+            | Command::Sync
             | Command::Connect
             | Command::Report => true,
         }
@@ -179,6 +185,7 @@ impl Command {
             | Command::Report
             | Command::Mcp
             | Command::Install
+            | Command::Sync
             | Command::Connect => None,
         }
     }
@@ -308,6 +315,15 @@ where
                     );
                 }
             }
+            Long("remote") if command == Some(Command::Sync) && rest.is_empty() => {
+                rest.push(
+                    parser
+                        .value()
+                        .map_err(usage)?
+                        .into_string()
+                        .map_err(|_| CliError::Usage("remote must be UTF-8".into()))?,
+                );
+            }
             Long("json") => json = true,
             Long("patch") => patch = true,
             Long("no-compact") => no_compact = true,
@@ -412,6 +428,7 @@ where
                         command,
                         Command::Init
                             | Command::Mem
+                            | Command::Sync
                             | Command::Learn
                             | Command::Pause
                             | Command::Resume
@@ -551,7 +568,7 @@ mod tests {
             implemented,
             [
                 "archive", "init", "scan", "ingest", "learn", "pause", "resume", "status",
-                "inspect", "search", "hook", "mcp", "skills", "mem", "connect", "install",
+                "inspect", "search", "hook", "mcp", "skills", "mem", "connect", "install", "sync",
                 "lessons", "report"
             ]
         );
