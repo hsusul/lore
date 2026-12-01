@@ -255,15 +255,18 @@ pub fn apply(vault: &Vault, preview: &Value) -> Result<()> {
         };
         let event = json!({"op":"migration","id":p.id.as_str(),"title":p.title,
             "key":format!("migration-proposal-{}",p.id.as_str()),"outcome":outcome,"reason":reason});
-        if !journal.is_empty() && !journal.ends_with('\n') {
+        let encoded = event.to_string();
+        if !journal.lines().any(|line| line == encoded) {
+            if !journal.is_empty() && !journal.ends_with('\n') {
+                journal.push('\n');
+            }
+            journal.push_str(&encoded);
             journal.push('\n');
+            let mut temp = tempfile::NamedTempFile::new_in(vault.lore_dir())?;
+            temp.write_all(journal.as_bytes())?;
+            temp.as_file().sync_all()?;
+            temp.persist(&path)?;
         }
-        journal.push_str(&event.to_string());
-        journal.push('\n');
-        let mut temp = tempfile::NamedTempFile::new_in(vault.lore_dir())?;
-        temp.write_all(journal.as_bytes())?;
-        temp.as_file().sync_all()?;
-        temp.persist(&path)?;
         review::record_locked(vault, &lock, &p.id, &decision)?;
         decisions.insert(p.id, decision);
     }
