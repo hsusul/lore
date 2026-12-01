@@ -606,11 +606,22 @@ impl Vault {
     }
 
     pub(crate) fn git(&self, args: &[&str]) -> Result<String, VaultError> {
+        self.git_with_index(None, args)
+    }
+
+    pub(crate) fn git_with_index(
+        &self,
+        index: Option<&Path>,
+        args: &[&str],
+    ) -> Result<String, VaultError> {
         let mut command = Command::new("git");
         // `lorectl` can run inside a git hook, where GIT_DIR and GIT_INDEX_FILE
         // name the repo being committed to and would win over `-C`.
         for name in crate::repo::REDIRECTING_ENV {
             command.env_remove(name);
+        }
+        if let Some(index) = index {
+            command.env("GIT_INDEX_FILE", index);
         }
         command.arg("-C").arg(&self.root).args(GIT_SAFE);
         let (has_name, has_email) = self.identity();
