@@ -80,7 +80,7 @@ pub fn recall(vault: &Vault, query: &str, cwd: &Path, limit: usize) -> Result<Re
     } else {
         Search::Unranked
     };
-    recall_by(vault, search, cwd, limit)
+    recall_by(vault, search, cwd, limit, Vault::index)
 }
 
 /// Notes sharing at least two content words with `text`, or its only one,
@@ -88,14 +88,17 @@ pub fn recall(vault: &Vault, query: &str, cwd: &Path, limit: usize) -> Result<Re
 /// [`recall`]. When `text` has no content words, no notes: unlike
 /// [`recall`], it never falls back to every note in scope.
 pub fn related(vault: &Vault, text: &str, cwd: &Path, limit: usize) -> Result<Recall, VaultError> {
-    if related_words(text).is_empty() {
-        return Ok(Recall {
-            context: RepoContext::discover(cwd),
-            notes: Vec::new(),
-            skipped: Vec::new(),
-        });
-    }
-    recall_by(vault, Search::Related(text), cwd, limit)
+    recall_by(vault, Search::Related(text), cwd, limit, Vault::index)
+}
+
+/// Prompt-hook recall that returns immediately on index or vault lock contention.
+pub fn try_related(
+    vault: &Vault,
+    text: &str,
+    cwd: &Path,
+    limit: usize,
+) -> Result<Recall, VaultError> {
+    recall_by(vault, Search::Related(text), cwd, limit, Vault::try_index)
 }
 
 /// How recall finds its candidates in the index.
@@ -113,10 +116,18 @@ fn recall_by(
     search: Search<'_>,
     cwd: &Path,
     limit: usize,
+    open_index: fn(&Vault) -> Result<Index, VaultError>,
 ) -> Result<Recall, VaultError> {
     let context = RepoContext::discover(cwd);
+    if matches!(search, Search::Related(text) if related_words(text).is_empty()) {
+        return Ok(Recall {
+            context,
+            notes: Vec::new(),
+            skipped: Vec::new(),
+        });
+    }
     let repo_scope = context.key().map(|key| format!("repo:{}", key.as_str()));
-    let index = vault.index()?;
+    let index = open_index(vault)?;
     let candidates = limit
         .saturating_mul(CANDIDATES_PER_NOTE)
         .min(MAX_CANDIDATES)

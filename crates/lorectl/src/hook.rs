@@ -415,7 +415,7 @@ fn prompt_notes(input: &HookInput) -> Option<String> {
     let cwd = input.cwd.clone().or_else(|| std::env::current_dir().ok())?;
     let vault = Vault::open(&vault::resolve_dir(None).ok()?).ok()?;
     worktree::discover(&cwd, WORKTREE_LIMIT).ok()?;
-    let found = recall::related(&vault, &prompt, &cwd, PROMPT_CANDIDATES).ok()?;
+    let found = recall::try_related(&vault, &prompt, &cwd, PROMPT_CANDIDATES).ok()?;
     if found.notes.is_empty() {
         return None;
     }
