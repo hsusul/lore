@@ -823,6 +823,32 @@ fn vault_with(rel: &str, text: &str) -> (tempfile::TempDir, std::path::PathBuf) 
 }
 
 #[test]
+fn requested_notes_record_use_only_when_returned() {
+    let (home, vault) = vault_with("global/retry-the-migration.md", TIMELINE_NOTE);
+    let cwd = home.path();
+    let receipt = vault.join(".lore/matched").join(TIMELINE_NOTE_ID);
+    let empty = recall(cwd, &vault, json!({ "cwd": cwd, "query": "giraffe" }));
+    assert_eq!(structured(&empty)["notes"], json!([]));
+    assert!(!receipt.exists());
+
+    let found = recall(cwd, &vault, json!({ "cwd": cwd, "query": "migration" }));
+    assert_eq!(structured(&found)["notes"][0]["id"], TIMELINE_NOTE_ID);
+    assert!(receipt.is_file());
+    std::fs::remove_file(&receipt).unwrap();
+
+    let note = read_note(cwd, &vault, json!({ "note": TIMELINE_NOTE_ID }));
+    assert_eq!(structured(&note)["id"], TIMELINE_NOTE_ID);
+    assert!(receipt.is_file());
+    std::fs::remove_file(&receipt).unwrap();
+
+    mem(
+        cwd,
+        &["recall", "migration", "--cwd", cwd.to_str().unwrap()],
+    );
+    assert!(receipt.is_file());
+}
+
+#[test]
 fn read_note_by_id_drops_the_timeline_and_counts_its_entries() {
     let (home, vault) = vault_with("global/retry-the-migration.md", TIMELINE_NOTE);
     let reply = read_note(home.path(), &vault, json!({ "note": TIMELINE_NOTE_ID }));

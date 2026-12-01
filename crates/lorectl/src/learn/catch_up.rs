@@ -39,6 +39,7 @@ fn root(variable: &str, fallback: &str) -> Result<PathBuf, String> {
 
 pub(crate) fn run(path: &Path) -> Result<(), String> {
     let vault = Vault::open(path).map_err(|e| e.to_string())?;
+    let _ = lore_memory::usage::collect(&vault, std::time::SystemTime::now());
     let mut wrote = false;
     let result = scan(&vault, &mut wrote);
     if wrote {
