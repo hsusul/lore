@@ -138,3 +138,67 @@ fn a_reindex_between_the_query_and_worker_preserves_the_coverage_gap() {
         }
     }
 }
+
+#[test]
+fn one_cold_prompt_during_age_collection_wakes_a_refresh() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::time::SystemTime;
+
+    // Pause the real collector's repository check after it has taken its lease.
+    const VAULT: &str = "LORE_TEST_AGE_COLLECTOR_VAULT";
+    if let Some(path) = std::env::var_os(VAULT) {
+        let vault = Vault::open(Path::new(&path)).unwrap();
+        lore_memory::usage::Observation::collect(&vault, SystemTime::now()).unwrap();
+        return;
+    }
+
+    let home = tempfile::tempdir().unwrap();
+    let (vault, _) = Vault::init(&home.path().join("vault")).unwrap();
+    vault
+        .add("---\ntype: fact\ntitle: Retry migrations\n---\nRetry migrations once.\n")
+        .unwrap();
+    let index = vault.lore_dir().join(INDEX_FILE);
+    fs::remove_file(&index).unwrap();
+    let git = home.path().join("git");
+    fs::write(
+        &git,
+        r#"#!/bin/sh
+touch "$HOME/entered"
+i=0
+while [ ! -f "$HOME/release" ] && [ "$i" -lt 1500 ]; do
+    sleep 0.02
+    i=$((i + 1))
+done
+exec /usr/bin/git "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut collector = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "one_cold_prompt_during_age_collection_wakes_a_refresh",
+        ])
+        .env(VAULT, vault.root())
+        .env("HOME", home.path())
+        .env(
+            "PATH",
+            std::env::join_paths([home.path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap(),
+        )
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !home.path().join("entered").is_file() {
+        assert!(
+            Instant::now() < deadline,
+            "age collector did not enter the fold"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let output = prompt(&vault, home.path(), "cold", "retry migrations");
+    let still_cold = !index.exists();
+    fs::write(home.path().join("release"), "").unwrap();
+    assert!(collector.wait().unwrap().success());
+    assert!(output.is_empty() && still_cold);
+    await_cached(&vault, "retry migrations");
+}

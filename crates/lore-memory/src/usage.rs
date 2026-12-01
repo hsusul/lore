@@ -33,10 +33,14 @@ fn refresh_file(vault: &Vault, name: &str) -> io::Result<fs::File> {
     }
 }
 
+pub fn prompt_refresh_lock(vault: &Vault) -> io::Result<fs::File> {
+    refresh_file(vault, PROMPT_REFRESH_LOCK)
+}
+
 /// Register before lookup. Carry an exclusive lease into the detached verifier.
 /// A caller that cannot register marks the gap before it queries the cache.
 pub fn begin_prompt(vault: &Vault) -> Option<(fs::File, bool)> {
-    let lease = refresh_file(vault, PROMPT_REFRESH_LOCK).ok().map(|file| {
+    let lease = prompt_refresh_lock(vault).ok().map(|file| {
         let owned = file.try_lock().is_ok();
         (file, owned)
     });
@@ -46,12 +50,12 @@ pub fn begin_prompt(vault: &Vault) -> Option<(fs::File, bool)> {
     lease
 }
 
-pub fn request_another_refresh(vault: &Vault) -> io::Result<()> {
-    refresh_file(vault, PENDING_REFRESH).map(drop)
+pub fn request_another_refresh(vault: &Vault) -> io::Result<fs::File> {
+    refresh_file(vault, PENDING_REFRESH)
 }
 
 fn age_snapshot_lease(vault: &Vault) -> Option<fs::File> {
-    let lease = refresh_file(vault, PROMPT_REFRESH_LOCK).ok()?;
+    let lease = prompt_refresh_lock(vault).ok()?;
     lease.try_lock_shared().ok()?;
     matches!(fs::symlink_metadata(vault.lore_dir().join(PENDING_REFRESH)), Err(e) if e.kind() == io::ErrorKind::NotFound)
         .then_some(lease)

@@ -124,6 +124,7 @@ const PRE_TOOL: &str = "pre-tool";
 const PROMPT: &str = "prompt";
 const REFRESH_PROMPT_INDEX: &str = "refresh-prompt-index";
 const PROMPT_REFRESH_WORKER: &str = "LORE_PROMPT_REFRESH_WORKER";
+const WAIT_FOR_COLLECTOR: &str = "LORE_PROMPT_REFRESH_COLLECTOR";
 use lore_memory::usage::PENDING_REFRESH;
 
 /// At most this many notes before an edit, in at most this many bytes.
@@ -530,20 +531,29 @@ fn wake_prompt_index(
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
 
-    if !owned {
-        // The foreground already recorded uncertainty before this lookup.
-        usage::request_another_refresh(vault).ok()?;
+    let (lease, wait) = if owned {
+        (lock, false)
+    } else {
+        let pending = usage::request_another_refresh(vault).ok()?;
         match lock.try_lock() {
-            Ok(()) => {}
-            Err(std::fs::TryLockError::WouldBlock) => return Some(()),
+            Ok(()) => (lock, false),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                // An exclusive owner already wakes a worker. A shared age
+                // collector does not, so elect one waiter on the pending file.
+                if lock.try_lock_shared().is_err() || pending.try_lock().is_err() {
+                    return Some(());
+                }
+                (pending, true)
+            }
             Err(std::fs::TryLockError::Error(_)) => return None,
         }
-    }
+    };
     Command::new(std::env::current_exe().ok()?)
         .args(["hook", REFRESH_PROMPT_INDEX])
         .env(vault::VAULT_ENV, vault.root())
         .env(PROMPT_REFRESH_WORKER, fingerprint.unwrap_or_default())
-        .stdin(Stdio::from(lock))
+        .env(WAIT_FOR_COLLECTOR, if wait { "1" } else { "0" })
+        .stdin(Stdio::from(lease))
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0)
@@ -556,8 +566,19 @@ fn run_prompt_refresh() -> Option<()> {
     use std::os::fd::AsFd;
 
     let vault = Vault::open(&vault::resolve_dir(None).ok()?).ok()?;
-    let lock = std::fs::File::from(std::io::stdin().as_fd().try_clone_to_owned().ok()?);
+    let lease = std::fs::File::from(std::io::stdin().as_fd().try_clone_to_owned().ok()?);
     let pending = vault.lore_dir().join(PENDING_REFRESH);
+    let lock = if std::env::var(WAIT_FOR_COLLECTOR).as_deref() == Ok("1") {
+        let lock = usage::prompt_refresh_lock(&vault).ok()?;
+        lock.lock().ok()?;
+        drop(lease);
+        if !pending.exists() {
+            return Some(());
+        }
+        lock
+    } else {
+        lease
+    };
     let observed = std::env::var(PROMPT_REFRESH_WORKER).ok()?;
     loop {
         let _ = std::fs::remove_file(&pending);
@@ -569,7 +590,13 @@ fn run_prompt_refresh() -> Option<()> {
             usage::record_gap(&vault);
         }
         lock.unlock().ok()?;
-        if !pending.exists() || lock.try_lock().is_err() {
+        if !pending.exists() {
+            return Some(());
+        }
+        // Only this detached worker waits, and a competing worker may
+        // already have consumed the request by the time it acquires the lock.
+        lock.lock().ok()?;
+        if !pending.exists() {
             return Some(());
         }
     }
