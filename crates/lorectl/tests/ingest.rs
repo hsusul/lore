@@ -164,6 +164,45 @@ fn an_ended_session_is_searchable_soon_after_its_hook_returns() {
 }
 
 #[test]
+fn hooks_reconcile_same_size_rewrites_with_the_original_mtime() {
+    let (_tmp, archive, homes) = setup();
+    let session = "aaaaaaaa-0000-4000-8000-000000000012";
+    let original = "rotationfirst";
+    let path = write_claude(&homes, session, original, 1);
+    let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let size = std::fs::metadata(&path).unwrap().len();
+    let payload = serde_json::json!({"transcript_path": path, "cwd": homes});
+    let expect = |token| {
+        assert!(wait_until(Duration::from_secs(10), || search(
+            &archive, &homes, token
+        ) == 1));
+        assert_eq!(counts(&archive), (1, 1));
+    };
+    hook(&archive, &homes, "session-end", &payload);
+    expect(original);
+
+    let staging = path.with_extension("tmp");
+    for (target, event, old, new) in [
+        (&staging, "session-start", original, "rotationother"),
+        (&path, "session-end", "rotationother", "rotationthird"),
+    ] {
+        std::fs::write(target, claude_lines(session, new, 1)).unwrap();
+        std::fs::File::open(target)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        if target != &path {
+            std::fs::rename(target, &path).unwrap();
+        }
+        let meta = std::fs::metadata(&path).unwrap();
+        assert_eq!((meta.len(), meta.modified().unwrap()), (size, modified));
+        hook(&archive, &homes, event, &payload);
+        expect(new);
+        assert_eq!(search(&archive, &homes, old), 0);
+    }
+}
+
+#[test]
 fn without_an_archive_a_hook_writes_nothing_anywhere() {
     let tmp = tempfile::tempdir().unwrap();
     let homes = tmp.path().join("homes");
@@ -411,4 +450,57 @@ fn hook_and_reconciliation_only_accept_transcripts_inside_source_roots() {
         .status
         .success());
     assert_eq!(counts(&archive), (0, 0));
+}
+
+#[test]
+fn catch_up_keeps_complete_records_when_the_final_utf8_character_is_interrupted() {
+    let (_tmp, archive, homes) = setup();
+    let session = "aaaaaaaa-0000-4000-8000-000000000011";
+    let path = homes.join(format!("claude/projects/-repo/{session}.jsonl"));
+    let first = claude_lines(session, "completefixture", 1);
+    let next = claude_lines(session, "laterfixture café", 1)
+        .replace(&format!("{session}-0000"), &format!("{session}-0001"));
+    let cut = next.find('é').unwrap() + 1;
+    let mut bytes = first.into_bytes();
+    bytes.extend_from_slice(&next.as_bytes()[..cut]);
+    std::fs::write(&path, &bytes).unwrap();
+
+    let catch_up = || {
+        let out = run(&archive, &homes, &["ingest", "--catch-up", "--json"]);
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let inspect = || {
+        let out = run(&archive, &homes, &["inspect", session, "--json"]);
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    assert_eq!(catch_up()["failed"], 0);
+    assert_eq!(inspect()["parse_status"], "partial");
+    assert_eq!(search(&archive, &homes, "completefixture"), 1);
+    assert_eq!(search(&archive, &homes, "laterfixture"), 0);
+    let conn = lore_core::storage::open_read_only(&archive.join("lore.db")).unwrap();
+    let stored: (usize, usize, bool) = conn
+        .query_row(
+            "SELECT a.size, i.last_offset, i.resume_json IS NULL
+         FROM source_artifact a JOIN ingest_state i ON a.id=i.source_artifact_id",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(stored, (bytes.len(), bytes.len() - cut, true));
+    drop(conn);
+    assert_eq!(catch_up()["ingested"], 0);
+
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(&next.as_bytes()[cut..])
+        .unwrap();
+    assert_eq!(catch_up()["ingested"], 1);
+    assert_eq!(inspect()["parse_status"], "ok");
+    assert_eq!(counts(&archive), (1, 2));
+    assert_eq!(search(&archive, &homes, "laterfixture"), 1);
+    assert_eq!(catch_up()["ingested"], 0);
 }

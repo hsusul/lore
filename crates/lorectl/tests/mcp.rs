@@ -301,6 +301,33 @@ fn read_session_pages_until_the_cursor_runs_out() {
 }
 
 #[test]
+fn read_session_returns_no_cursor_at_the_last_full_page() {
+    let (archive, _homes) = scanned_archive(99);
+    let first = converse(
+        archive.path(),
+        &[call(
+            1,
+            "read_session",
+            json!({ "session_id": SESSION_UUID }),
+        )],
+    );
+    let page = structured(&first[0]);
+    let cursor = page["next_cursor"].as_str().unwrap();
+    let last = converse(
+        archive.path(),
+        &[call(
+            2,
+            "read_session",
+            json!({ "session_id": SESSION_UUID, "cursor": cursor }),
+        )],
+    );
+    let page = structured(&last[0]);
+    assert_eq!(page["entries"].as_array().unwrap().len(), 50);
+    assert_eq!(page["entries"][49]["text"], "step 98");
+    assert_eq!(page["next_cursor"], Value::Null);
+}
+
+#[test]
 fn read_session_resolves_native_session_id() {
     let (archive, _homes) = scanned_archive(1);
     let replies = converse(
@@ -1954,12 +1981,15 @@ fn search_lists_a_session_once_with_its_match_count() {
 }
 
 #[test]
-fn read_session_returns_all_of_a_document_longer_than_a_page() {
+fn read_session_resumes_at_a_unicode_scalar_boundary_and_returns_the_entire_document() {
     let archive = tempfile::tempdir().unwrap();
     let homes = common::empty_homes();
     let project = homes.path().join("claude/projects/p");
     std::fs::create_dir_all(&project).unwrap();
-    let long: String = (0..5_000).map(|i| format!("word{i:05} ")).collect();
+    // "summarise" uses nine of the first page's 24,000 characters.
+    let first_part = format!("{}e", "測🙂".repeat(11_995));
+    let second_part = format!("\u{301}{}", "界".repeat(23_999));
+    let long = format!("{first_part}{second_part}");
     std::fs::write(
         project.join(format!("{SESSION_UUID}.jsonl")),
         format!(
@@ -1974,30 +2004,30 @@ fn read_session_returns_all_of_a_document_longer_than_a_page() {
     assert_eq!(out.status.code(), Some(0), "seeding scan failed");
     let session_id = only_session_id(archive.path());
 
-    let mut assistant = String::new();
-    let mut cursor: Option<String> = None;
-    for _ in 0..10 {
-        let mut args = json!({ "session_id": session_id });
-        if let Some(cursor) = &cursor {
-            args["cursor"] = json!(cursor);
-        }
-        let replies = converse(archive.path(), &[call(1, "read_session", args)]);
-        let page = structured(&replies[0]);
-        for entry in page["entries"].as_array().unwrap() {
-            if entry["label"] == "assistant" {
-                assistant.push_str(entry["text"].as_str().unwrap());
-            }
-        }
-        cursor = page["next_cursor"].as_str().map(str::to_owned);
-        if cursor.is_none() {
-            break;
-        }
-    }
-    assert_eq!(
-        (assistant.chars().count(), assistant.trim_end()),
-        (long.chars().count(), long.trim_end()),
-        "read_session lost part of a long reply"
+    let replies = converse(
+        archive.path(),
+        &[call(1, "read_session", json!({ "session_id": session_id }))],
     );
+    let first = structured(&replies[0]);
+    assert_eq!(first["entries"].as_array().unwrap().len(), 2);
+    assert_eq!(first["entries"][1]["text"], first_part);
+    assert_eq!(first["entries"][1]["truncated"], true);
+    let cursor = first["next_cursor"].as_str().unwrap();
+    assert_eq!(cursor.split_once(':').unwrap().1, "23991");
+
+    let replies = converse(
+        archive.path(),
+        &[call(
+            2,
+            "read_session",
+            json!({ "session_id": session_id, "cursor": cursor }),
+        )],
+    );
+    let second = structured(&replies[0]);
+    assert_eq!(second["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(second["entries"][0]["text"], second_part);
+    assert!(second["entries"][0].get("truncated").is_none());
+    assert!(second["next_cursor"].is_null());
 }
 
 /// A folder that looks like a repository but whose `.git/HEAD` is a FIFO, so

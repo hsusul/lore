@@ -7,13 +7,14 @@ mod common;
 mod policy_evidence;
 
 use lore_core::{paths::ARCHIVE_DB_FILENAME, settings, storage};
-use lore_memory::{considered, inbox, vault::Vault};
+use lore_memory::{considered, inbox, note::NoteId, policy_log, vault::Vault};
 use serde_json::{json, Value};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
+use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 const PROVIDER: &str = r#"#!/usr/bin/env python3
 import json, os, pathlib, re, subprocess, sys, time
@@ -24,6 +25,10 @@ def save_error(kind, value, frames):
 sys.excepthook = save_error
 claude = pathlib.Path(sys.argv[0]).name == "claude"
 if sys.argv[1:3] == ["auth","status"]:
+    if (root/"slow-login").exists():
+        with (root/"probes").open("a") as f:
+            print("claude",file=f)
+        time.sleep(8)
     print(json.dumps({"loggedIn": not (root/"use-codex").exists()}))
     sys.exit(0)
 if sys.argv[1:3] == ["login","status"]:
@@ -40,10 +45,34 @@ else:
     env={k:json.loads(v) for k,v in re.findall(r'(\w+)=("(?:\\.|[^"\\])*")',props["mcp_servers.lore.env"])}
     cfg={"command":json.loads(props["mcp_servers.lore.command"]), "args":json.loads(props["mcp_servers.lore.args"]), "env":env}
 assert json.loads(pathlib.Path(cfg["env"]["LORE_CANDIDATES_FILE"]).read_text().splitlines()[0])["id"].startswith("cr-")
-def call(name,args,expected_error=None):
+def call(name,args,expected_error=None,limit_write=True):
+    limit_file=root/"stage-file-limit"
+    size=None
+    if name=="propose_memory" and limit_write and limit_file.is_file():
+        staged=pathlib.Path(cfg["env"]["LORE_CANDIDATES_FILE"]).parent/"staged"
+        requested=limit_file.read_text()
+        size=next(staged.glob("*.jsonl")).stat().st_size if requested=="existing" else int(requested)
+    def short_write():
+        import resource, signal
+        signal.signal(signal.SIGXFSZ,signal.SIG_IGN)
+        resource.setrlimit(resource.RLIMIT_FSIZE,(size,size))
     rpc = {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}}
-    o=subprocess.run([cfg["command"],*cfg["args"]],input=json.dumps(rpc)+"\n",text=True,capture_output=True,env={**os.environ,**cfg["env"]},check=True)
+    o=subprocess.run([cfg["command"],*cfg["args"]],input=json.dumps(rpc)+"\n",text=True,capture_output=True,env={**os.environ,**cfg["env"]},preexec_fn=short_write if size is not None else None,check=True)
     result=json.loads(o.stdout)["result"]
+    if size is not None:
+        import errno
+        files={p.name:p.stat().st_size for p in staged.iterdir()}
+        err=result.get("structuredContent",{})
+        evidence={"error":err,"files":files,"limit":size}
+        assert result.get("isError") and err.get("code")=="internal",evidence
+        entries=[f for f in files if f.endswith(".jsonl")]
+        assert len(entries)==1 and files[entries[0]]==size,evidence
+        assert err["message"].startswith("append to _inbox/"+entries[0]+": "),evidence
+        assert err["message"].endswith(f"(os error {errno.EFBIG})"),evidence
+        markers=[f for f in files if re.fullmatch(r"\.[0-7][0-9A-HJKMNP-TV-Z]{25}\.pending",f)]
+        assert len(markers)==1 and files[markers[0]]==0,evidence
+        (root/"observed-short-write").write_text(json.dumps(evidence))
+        return
     if expected_error:
         assert result.get("isError") and result["structuredContent"]["code"] == expected_error, result
         return
@@ -61,8 +90,13 @@ if (root/"verbatim").exists():
     if (root/"also-held").exists():
         call("propose_memory",{**args,"title":"Document provenance for release artifacts","body":"The assistant should document why the build tool was chosen."})
 elif claude:
+    session="test-session"
+    if (root/"valid-sibling").exists():
+        session="unarchived-fixture-session"
+        call("propose_memory",{"title":"Verify binary signatures before release","body":"Verify binary signatures before release.",
+            "scope":"global","type":"convention","session_id":session},limit_write=False)
     call("propose_memory",{"title":"Use pnpm to install workspace dependencies","body":"Use pnpm to install JS dependencies.",
-        "scope":"global","type":"convention","session_id":"test-session"})
+        "scope":"global","type":"convention","session_id":session})
 if not claude:
     pathlib.Path(sys.argv[sys.argv.index("-o")+1]).write_text("finished")
     sys.exit(0)
@@ -161,6 +195,25 @@ impl Fixture {
             "--json",
         ]);
     }
+    fn hold(&self, title: &str, at: OffsetDateTime) -> NoteId {
+        let p = inbox::Proposal::from_line(
+            &json!({
+                "id": NoteId::generate().as_str(), "agent":"codex", "session":"review",
+                "scope":"global", "type":"convention", "title":title, "body":"Pending review.",
+                "proposed_at":at.format(&Rfc3339).unwrap()
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let p = inbox::propose(&self.vault, p).unwrap();
+        let proof = policy_log::FilingEvidence {
+            version: lore_memory::own_words::VERSION.into(),
+            receipts: vec![],
+            reason: "unverified".into(),
+        };
+        policy_log::hold(&self.vault, &p, &proof, at).unwrap();
+        p.id
+    }
     fn wait_for_stage(&self) {
         let t = Instant::now();
         while !self.root().join("staged").exists() {
@@ -233,27 +286,17 @@ fn catch_up_recovers_a_withdrawal_committed_before_its_callback() {
     };
     // This wake also owes a policy maintenance pass, even with lessons
     // disabled. A dirty note blocks reconciliation and keeps that work pending.
-    use lore_memory::{policy_log, policy_store};
-    policy_store::relocate(&f.vault, &f.archive).unwrap();
+    lore_memory::policy_store::relocate(&f.vault, &f.archive).unwrap();
     f.ok(&["lessons", "settings", "--disable", "--json"]);
-    let old = time::OffsetDateTime::now_utc() - time::Duration::days(31);
-    let held = inbox::Proposal::from_line(&json!({
-        "id": lore_memory::note::NoteId::generate().as_str(), "agent":"codex", "session":"earlier",
-        "scope":"global", "type":"convention", "title":"An old proposal", "body":"Pending review.",
-        "proposed_at":old.format(&time::format_description::well_known::Rfc3339).unwrap()
-    }).to_string()).unwrap();
-    let held = inbox::propose(&f.vault, held).unwrap();
-    let proof = policy_log::FilingEvidence {
-        version: lore_memory::own_words::VERSION.into(),
-        receipts: vec![],
-        reason: "unverified".into(),
-    };
-    policy_log::hold(&f.vault, &held, &proof, old).unwrap();
+    let held = f.hold(
+        "An old proposal",
+        OffsetDateTime::now_utc() - time::Duration::days(31),
+    );
     let expirations = || {
         policy_log::events(&f.vault)
             .unwrap()
             .iter()
-            .filter(|row| row["outcome"] == "expired" && row["proposal_id"] == held.id.as_str())
+            .filter(|row| row["outcome"] == "expired" && row["proposal_id"] == held.as_str())
             .count()
     };
     let note_path = f.vault.root().join(f.vault.find(note.id.as_str()).unwrap());
@@ -271,6 +314,119 @@ fn catch_up_recovers_a_withdrawal_committed_before_its_callback() {
     assert_eq!(in_scope(), 0);
     assert_eq!(expirations(), 1);
     assert_eq!(f.calls(), 0);
+}
+
+#[test]
+fn reconnect_expires_only_unreviewed_holds_after_an_interrupted_owner_acceptance() {
+    let f = Fixture::new();
+    f.ok(&["mem", "policy-store", f.archive.to_str().unwrap(), "--json"]);
+    f.ok(&["lessons", "settings", "--disable", "--json"]);
+    let now = OffsetDateTime::now_utc();
+    let old = now - time::Duration::days(31);
+    let recent = f.hold("Still pending", now);
+    let unreviewed = f.hold("An older pending rule", old);
+    let rejected = f.hold("Declined rule", old);
+    let accepted = f.hold("Owner approved rule", old);
+    let reject = f
+        .cmd(&["mem", "reject", rejected.as_str(), "--reason", "one-off"])
+        .output()
+        .unwrap();
+    assert!(reject.status.success(), "{reject:?}");
+    let mut accept = f.cmd(&["mem", "accept", accepted.as_str()]);
+    let accepted_at = (old + time::Duration::days(1)).format(&Rfc3339).unwrap();
+    accept
+        .env("GIT_COMMITTER_DATE", &accepted_at)
+        .env("GIT_AUTHOR_DATE", &accepted_at);
+    let result = common::on_a_terminal(&mut accept, "");
+    assert!(result.status.success(), "{result:?}");
+
+    // Crash after Git accepted the proposal but before its cache line finished.
+    let decisions = f.vault.root().join(".lore/decisions.jsonl");
+    let cache = fs::read(&decisions).unwrap();
+    let torn = &cache[..cache.len() - 5];
+    fs::write(&decisions, torn).unwrap();
+    let note = f.vault.root().join(
+        std::str::from_utf8(&result.stdout)
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap(),
+    );
+    let edited = format!(
+        "{}\nOwner's later edit.\n",
+        fs::read_to_string(&note).unwrap()
+    );
+    fs::write(&note, &edited).unwrap();
+
+    for volume in [f.archive.as_path(), f.vault.root()] {
+        let offline = volume.with_extension("offline");
+        fs::rename(volume, &offline).unwrap();
+        assert!(!f
+            .cmd(&["lessons", "run", "--json"])
+            .output()
+            .unwrap()
+            .status
+            .success());
+        assert!(!volume.exists());
+        fs::rename(offline, volume).unwrap();
+    }
+    for _ in 0..2 {
+        f.ok(&["ingest", "--catch-up", "--json"]);
+    }
+    let log = f.cmd(&["mem", "log", "--json"]).output().unwrap();
+    assert!(log.status.success(), "{log:?}");
+    let rows: Vec<Value> = std::str::from_utf8(&log.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let outcomes = |id: &NoteId| {
+        rows.iter()
+            .filter(|r| r["proposal_id"] == id.as_str())
+            .map(|r| r["outcome"].as_str().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(outcomes(&unreviewed), ["held", "expired"]);
+    assert_eq!(outcomes(&rejected), ["held", "rejected"]);
+    assert_eq!(outcomes(&recent), ["held"]);
+    assert_eq!(outcomes(&accepted), ["held", "accepted"]);
+    let recovered = rows.iter().find(|r| r["outcome"] == "accepted").unwrap();
+    let at = OffsetDateTime::parse(recovered["at"].as_str().unwrap(), &Rfc3339).unwrap();
+    assert_eq!(
+        at.unix_timestamp(),
+        (old + time::Duration::days(1)).unix_timestamp()
+    );
+    assert_eq!(recovered["actor"], "owner");
+    let eval = f.ok(&["mem", "eval", "--policy", "own-words", "--json"]);
+    assert_eq!(eval["accepts"], 0);
+    assert_eq!(eval["rejects"], 1);
+    let pending = f.ok(&["mem", "inbox", "--json"]);
+    assert_eq!(pending.as_array().unwrap().len(), 1);
+    assert_eq!(pending[0]["id"], recent.as_str());
+    assert_eq!(fs::read(&decisions).unwrap(), torn);
+    assert_eq!(fs::read_to_string(note).unwrap(), edited);
+    assert_eq!(f.calls(), 0);
+}
+
+#[test]
+fn an_unresponsive_preferred_login_probe_falls_back_once() {
+    let f = Fixture::new();
+    f.ingest();
+    fs::write(f.root().join("slow-login"), "").unwrap();
+    f.ok(&["lessons", "settings", "--agent", "claude-code", "--json"]);
+    assert_eq!(f.run()["status"], "finished");
+    assert_eq!(
+        fs::read_to_string(f.root().join("calls")).unwrap(),
+        "codex\n"
+    );
+    assert_eq!(
+        fs::read_to_string(f.root().join("probes")).unwrap(),
+        "claude\n"
+    );
+    assert_eq!(f.log()[0]["agent"], "codex");
+    assert_eq!(considered::considered(&f.vault).unwrap().len(), 1);
+    assert_eq!(f.run()["status"], "not_due");
+    assert_eq!(f.calls(), 1);
 }
 
 #[test]
@@ -416,6 +572,144 @@ fn recovery_replays_a_completed_batch_and_ledger_once_without_another_provider()
                 .count(),
             1
         );
+    }
+}
+
+#[test]
+fn recovering_a_legacy_ready_batch_validates_the_proposals_before_advancing() {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    for point in ["ready", "copied", "published", "considered"] {
+        for bound in [false, true] {
+            let f = Fixture::new();
+            f.transcript();
+            if bound {
+                lore_memory::policy_store::relocate(&f.vault, &f.archive).unwrap();
+            }
+            let crashed = f
+                .cmd(&["ingest", "--catch-up", "--json"])
+                .env("LORE_TEST_LESSON_FAULT", point)
+                .output()
+                .unwrap();
+            assert_eq!(crashed.status.code(), Some(86));
+            let log = f.log();
+            let id = log[0]["id"].as_str().unwrap();
+            let staged = f.archive.join("lesson-runs").join(id).join("staged");
+            let entry = fs::read_dir(&staged).unwrap().next().unwrap().unwrap();
+            let original = fs::read(entry.path()).unwrap();
+            let damaged: &[u8] = if bound { b" \n " } else { b"{\"id\":" };
+            fs::write(entry.path(), damaged).unwrap();
+            let inbox = f.vault.root().join(inbox::INBOX_DIR);
+            let published = inbox.join(format!("lessons-{id}"));
+            let copied = inbox.join(format!(".lessons-{id}"));
+            let visible = published.join(entry.file_name());
+            if visible.exists() {
+                fs::write(&visible, damaged).unwrap();
+            }
+            let recovery = f.cmd(&["ingest", "--catch-up", "--json"]).output().unwrap();
+            assert!(recovery.status.success());
+            if visible.exists() {
+                let diagnostic = String::from_utf8(recovery.stderr).unwrap();
+                assert!(diagnostic.contains(published.to_str().unwrap()));
+                assert!(diagnostic.contains("rerun ingest --catch-up"));
+            }
+            f.ok(&["ingest", "--catch-up", "--json"]);
+            assert_eq!(f.calls(), 1);
+            assert_eq!(
+                considered::considered(&f.vault).unwrap().len(),
+                usize::from(point == "considered"),
+                "{point} bound={bound}"
+            );
+            if matches!(point, "ready" | "copied") {
+                assert_eq!(f.log()[0]["status"], "failed");
+                assert!(!copied.exists() && !published.exists());
+                let db = rusqlite::Connection::open(f.archive.join("lesson-runs.db")).unwrap();
+                db.execute(
+                    "UPDATE run SET started=started-3600001, ended=ended-3600001",
+                    [],
+                )
+                .unwrap();
+                drop(db);
+                f.ok(&["ingest", "--catch-up", "--json"]);
+                assert_eq!(f.calls(), 2);
+            } else {
+                assert_eq!(f.log()[0]["status"], "ready");
+                assert_eq!(fs::read(&visible).unwrap(), damaged);
+                fs::write(visible, original).unwrap();
+                f.ok(&["ingest", "--catch-up", "--json"]);
+                assert_eq!(f.calls(), 1);
+            }
+            assert_eq!(f.log()[0]["status"], "finished");
+            assert_eq!(considered::considered(&f.vault).unwrap().len(), 1);
+            let (proposals, skipped) = inbox::proposals(&f.vault).unwrap();
+            assert_eq!((proposals.len(), skipped.len()), (1, 0));
+        }
+    }
+}
+
+#[test]
+fn a_short_mcp_write_cannot_consume_the_correction_or_publish_a_partial_batch() {
+    for limit in ["128", "0", "existing"] {
+        let f = Fixture::new();
+        f.transcript();
+        if limit == "0" {
+            lore_memory::policy_store::relocate(&f.vault, &f.archive).unwrap();
+        }
+        if limit == "existing" {
+            fs::write(f.root().join("valid-sibling"), "").unwrap();
+        }
+        fs::write(f.root().join("stage-file-limit"), limit).unwrap();
+        f.ok(&["ingest", "--catch-up", "--json"]);
+        assert!(
+            f.root().join("observed-short-write").exists(),
+            "{:?}",
+            fs::read_to_string(f.root().join("provider-error"))
+        );
+        let log = f.log();
+        let (proposals, skipped) = inbox::proposals(&f.vault).unwrap();
+        let seen = considered::considered(&f.vault).unwrap();
+        assert_eq!(
+            (
+                log[0]["status"].as_str(),
+                proposals.len(),
+                skipped.len(),
+                seen.len()
+            ),
+            (Some("failed"), 0, 0, 0),
+            "file size limit {limit}: {}",
+            fs::read_to_string(f.root().join("observed-short-write")).unwrap()
+        );
+        assert_eq!(f.calls(), 1);
+        f.ok(&["ingest", "--catch-up", "--json"]);
+        assert_eq!(f.calls(), 1);
+        fs::remove_file(f.root().join("stage-file-limit")).unwrap();
+        let journal = rusqlite::Connection::open(f.archive.join("lesson-runs.db")).unwrap();
+        journal
+            .execute(
+                "UPDATE run SET started=started-3600001,ended=ended-3600001",
+                [],
+            )
+            .unwrap();
+        drop(journal);
+        if cfg!(debug_assertions) {
+            let published = f
+                .cmd(&["ingest", "--catch-up", "--json"])
+                .env("LORE_TEST_LESSON_FAULT", "published")
+                .output()
+                .unwrap();
+            assert_eq!(published.status.code(), Some(86));
+            assert_eq!(f.log()[0]["status"], "ready");
+            assert!(considered::considered(&f.vault).unwrap().is_empty());
+        }
+        f.ok(&["ingest", "--catch-up", "--json"]);
+        f.ok(&["ingest", "--catch-up", "--json"]);
+        assert_eq!(f.calls(), 2);
+        let (proposals, skipped) = inbox::proposals(&f.vault).unwrap();
+        let expected = if limit == "existing" { 2 } else { 1 };
+        assert_eq!((proposals.len(), skipped.len()), (expected, 0));
+        assert_eq!(considered::considered(&f.vault).unwrap().len(), 1);
+        assert_eq!(f.log()[0]["status"], "finished");
     }
 }
 
@@ -797,4 +1091,112 @@ fn desktop_and_hook_wakes_consume_one_daily_and_retry_budget() {
             failing
         );
     }
+}
+
+fn published_repair_fixture(f: &Fixture) -> (PathBuf, Vec<u8>, considered::CorrectionId) {
+    f.ingest();
+    let pinned = lore_lessons::pending(&f.archive, Some(&f.vault), lore_core::now_ms()).unwrap();
+    assert_eq!(pinned.len(), 1);
+    let stopped = f
+        .cmd(&["lessons", "run"])
+        .env("LORE_TEST_LESSON_FAULT", "published")
+        .output()
+        .unwrap();
+    assert_eq!(stopped.status.code(), Some(86));
+    let log = f.log();
+    let id = log[0]["id"].as_str().unwrap();
+    let batch = f
+        .vault
+        .root()
+        .join(inbox::INBOX_DIR)
+        .join(format!("lessons-{id}"));
+    let file = fs::read_dir(batch).unwrap().next().unwrap().unwrap().path();
+    let valid = fs::read(&file).unwrap();
+    fs::write(&file, b"{\"id\":").unwrap();
+    (file, valid, pinned.into_iter().next().unwrap())
+}
+
+#[test]
+fn unrelated_lessons_run_and_recover_while_a_published_batch_awaits_repair() {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let f = Fixture::new();
+    let (visible, valid, held) = published_repair_fixture(&f);
+    let transcript = f.root().join("claude/projects/-repo/test-session.jsonl");
+    let other = transcript.with_file_name("colors.jsonl");
+    let text = fs::read_to_string(transcript)
+        .unwrap()
+        .replace("test-session", "colors")
+        .replace("msg-", "color-")
+        .replace("pnpm instead of npm", "violet instead of crimson");
+    fs::write(&other, text).unwrap();
+    f.ok(&["ingest", "--file", other.to_str().unwrap(), "--json"]);
+
+    let pending = lore_lessons::pending(&f.archive, Some(&f.vault), lore_core::now_ms()).unwrap();
+    assert!(
+        !pending.contains(&held),
+        "manual Find lessons must leave this correction pinned"
+    );
+    assert_eq!(pending.len(), 1);
+    let stopped = f
+        .cmd(&["ingest", "--catch-up", "--json"])
+        .env("LORE_TEST_LESSON_FAULT", "ready")
+        .output()
+        .unwrap();
+    assert_eq!(stopped.status.code(), Some(86), "{stopped:?}");
+    assert!(String::from_utf8_lossy(&stopped.stderr)
+        .contains(visible.parent().unwrap().to_str().unwrap()));
+    assert_eq!(f.calls(), 2);
+
+    for _ in 0..2 {
+        f.ok(&["ingest", "--catch-up", "--json"]);
+    }
+    assert_eq!(f.calls(), 2);
+    assert_eq!(considered::considered(&f.vault).unwrap(), pending);
+    assert_eq!(fs::read(&visible).unwrap(), b"{\"id\":");
+    let log = f.log();
+    assert_eq!(log[0]["status"], "finished");
+    assert_eq!(log[1]["status"], "ready");
+
+    fs::write(&visible, valid).unwrap();
+    for _ in 0..2 {
+        f.ok(&["ingest", "--catch-up", "--json"]);
+    }
+    assert_eq!(f.calls(), 2);
+    assert_eq!(f.log()[1]["status"], "finished");
+    let ledger = fs::read_to_string(f.vault.lore_dir().join(considered::CONSIDERED_FILE)).unwrap();
+    assert_eq!(ledger.lines().count(), 2);
+    assert_eq!(
+        ledger
+            .lines()
+            .filter(|line| line.contains(held.as_str()))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_pending_repair_reserves_its_corrections_only_in_its_original_vault() {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let f = Fixture::new();
+    let (visible, valid, held) = published_repair_fixture(&f);
+    let (other, _) = Vault::init(&f.root().join("other-vault")).unwrap();
+    let picked = lore_lessons::pending(&f.archive, Some(&other), lore_core::now_ms()).unwrap();
+    assert!(picked.contains(&held));
+    let result = f
+        .cmd(&["lessons", "run", "--json"])
+        .env("LORE_VAULT_DIR", other.root())
+        .output()
+        .unwrap();
+    assert_eq!(parse(&result)["status"], "finished");
+    assert_eq!(considered::considered(&other).unwrap(), picked);
+    assert!(considered::considered(&f.vault).unwrap().is_empty());
+    assert_eq!(fs::read(&visible).unwrap(), b"{\"id\":");
+    fs::write(visible, valid).unwrap();
+    assert_eq!(f.run()["status"], "not_due");
+    assert_eq!(considered::considered(&f.vault).unwrap(), picked);
+    assert_eq!(f.calls(), 2);
 }

@@ -348,6 +348,39 @@ pub fn undo(
     undo_locked(vault, &withdrawing, now)
 }
 
+/// A filesystem rename does not remove the old path from HEAD. Include
+/// only deleted Markdown whose committed note has this same stable ID.
+fn pending_source(vault: &Vault, id: &str, destination: &str) -> Result<Option<String>> {
+    let changes = vault.git(&[
+        "diff",
+        "--no-renames",
+        "--name-only",
+        "-z",
+        "--diff-filter=DMT",
+        "HEAD",
+        "--",
+    ])?;
+    let mut source = None;
+    for path in changes
+        .split('\0')
+        .filter(|p| p.ends_with(".md") && *p != destination)
+    {
+        let text = vault.git(&["show", &format!("HEAD:{path}")])?;
+        if !Note::parse(&text).is_ok_and(|n| n.id.as_str() == id) {
+            continue;
+        }
+        match std::fs::symlink_metadata(vault.root().join(path)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Ok(_) => return Err(review::ReviewError::Dirty(path.to_owned())),
+            Err(e) => return Err(VaultError::Io(format!("inspect {path}"), e).into()),
+        }
+        if source.replace(path.to_owned()).is_some() {
+            return Err(error("duplicate committed note ID in vault"));
+        }
+    }
+    Ok(source)
+}
+
 fn undo_locked(vault: &Vault, entry: &Value, now: OffsetDateTime) -> Result<Value> {
     let mut row = entry.clone();
     let id = entry["note_id"]
@@ -362,6 +395,7 @@ fn undo_locked(vault: &Vault, entry: &Value, now: OffsetDateTime) -> Result<Valu
             return Err(error("duplicate note ID in vault"));
         }
         review::check_inside(vault, &rel)?;
+        let old = pending_source(vault, id, &rel)?;
         let filed = note_at(
             vault,
             entry["filed_revision"]
@@ -399,10 +433,11 @@ fn undo_locked(vault: &Vault, entry: &Value, now: OffsetDateTime) -> Result<Valu
             row["overlap"] = overlap.into();
             write_atomically(&vault.root().join(&rel), &current.render())?;
         }
-        if !vault.is_committed(&rel)? {
-            review::commit(
+        if old.is_some() || !vault.is_committed(&rel)? {
+            review::commit_renamed(
                 vault,
                 &rel,
+                old.as_deref(),
                 &format!("mem: withdraw policy filing {id}\n\nLore-Policy-Undo: {id}"),
             )?;
         }

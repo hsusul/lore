@@ -74,8 +74,51 @@ pub struct SessionRef {
     pub agent: AgentId,
     pub path: PathBuf,
     pub mtime: Option<SystemTime>,
+    /// Change identity captured by the same stat as the size and mtime.
+    pub revision: Option<FileRevision>,
     pub size: u64,
     pub native_id: Option<String>,
+}
+
+/// A filesystem change stamp independent of the user-settable modification time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileRevision {
+    device: u64,
+    inode: u64,
+    ctime: i64,
+    ctime_ns: i64,
+}
+
+impl FileRevision {
+    /// Capture the filesystem change identity, when the platform provides one.
+    #[must_use]
+    pub fn from_metadata(meta: &std::fs::Metadata) -> Option<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Some(Self {
+                device: meta.dev(),
+                inode: meta.ino(),
+                ctime: meta.ctime(),
+                ctime_ns: meta.ctime_nsec(),
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = meta;
+            None
+        }
+    }
+}
+
+impl std::fmt::Display for FileRevision {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}:{}:{}:{}",
+            self.device, self.inode, self.ctime, self.ctime_ns
+        )
+    }
 }
 
 /// Content-free adapter error (never embeds file content).

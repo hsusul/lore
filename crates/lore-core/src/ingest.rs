@@ -1267,20 +1267,34 @@ pub fn ingest_file(
     let path_str = path.to_string_lossy();
     let by_path = find_source_by_path(conn, agent_id, &path_str)?;
 
-    let (content, snapshot, oversized_note) = if is_oversized {
+    let (content, snapshot, partial_note) = if is_oversized {
         // Parse a bounded prefix (cut at a complete line) so a multi-hundred-MiB
         // rollout still yields its earliest messages rather than nothing; the
         // session is marked partial and the note says how much was left out (F6).
         let content = read_bounded_content(path, MAX_SOURCE_BYTES).map_err(|_| StorageError::Io)?;
-        let prefix_slice = &content.as_bytes()[..content.len().min(PREFIX_BYTES)];
-        let snap = oversized_source_snapshot(path, &meta, prefix_slice);
+        let snap = oversized_source_snapshot(path, &meta, content.as_bytes());
         let note = oversized_note(&meta, content.len());
         (content, snap, Some(note))
     } else {
-        let content = std::fs::read_to_string(path).map_err(|_| StorageError::Io)?;
+        let bytes = std::fs::read(path).map_err(|_| StorageError::Io)?;
         let previous_size = by_path.as_ref().and_then(|r| usize::try_from(r.size).ok());
-        let snap = source_snapshot(path, &meta, &content, previous_size);
-        (content, snap, None)
+        let snap = source_snapshot(path, &meta, &bytes, previous_size);
+        match String::from_utf8(bytes) {
+            Ok(content) => (content, snap, None),
+            Err(error) if error.utf8_error().error_len().is_none() && snap.last_offset > 0 => {
+                // A writer may stop between the bytes of a character. Keep complete
+                // records visible and fingerprint every byte for the next wake.
+                let mut bytes = error.into_bytes();
+                bytes.truncate(usize::try_from(snap.last_offset).map_err(|_| StorageError::Io)?);
+                let records = String::from_utf8(bytes).map_err(|_| StorageError::Io)?;
+                (
+                    records,
+                    snap,
+                    Some("incomplete UTF-8 in final record".into()),
+                )
+            }
+            Err(_) => return Err(StorageError::Io),
+        }
     };
 
     let prev = match by_path {
@@ -1346,7 +1360,7 @@ pub fn ingest_file(
 
     let fallback = adapter.session_key(path);
 
-    if let (Some(row), ChangeClass::Appended, None) = (&prev, change, &oversized_note) {
+    if let (Some(row), ChangeClass::Appended, None) = (&prev, change, &partial_note) {
         let source = AppendSource {
             row,
             content: &content,
@@ -1359,7 +1373,7 @@ pub fn ingest_file(
     }
 
     let (mut parsed, checkpoint) = adapter.parse_checkpointed(&content, &fallback);
-    if let Some(note) = oversized_note {
+    if let Some(note) = partial_note {
         parsed.note_partial(note);
     }
     let resume = checkpoint.filter(|_| ends_on_line(&snapshot));
@@ -1921,15 +1935,20 @@ fn oversized_note(meta: &std::fs::Metadata, indexed_bytes: usize) -> String {
 fn oversized_source_snapshot(
     path: &Path,
     meta: &std::fs::Metadata,
-    prefix_bytes: &[u8],
+    indexed_bytes: &[u8],
 ) -> SourceSnapshot {
-    let prefix_hash = fnv1a_hex(prefix_bytes);
+    let (prefix, rest) = indexed_bytes.split_at(indexed_bytes.len().min(PREFIX_BYTES));
+    let mut hash = crate::hash::Fnv1a64::new();
+    hash.update(prefix);
+    let prefix_hash = hash.finish_hex();
+    // The first 4 KiB alone cannot prove the indexed records are unchanged.
+    hash.update(rest);
     let full_hash = fnv1a_hex(
         format!(
             "{}:{}:{}",
             meta.len(),
             mtime_ms(meta).unwrap_or(0),
-            prefix_hash
+            hash.finish_hex()
         )
         .as_bytes(),
     );
@@ -1949,10 +1968,9 @@ fn oversized_source_snapshot(
 fn source_snapshot(
     path: &Path,
     meta: &std::fs::Metadata,
-    content: &str,
+    bytes: &[u8],
     previous_size: Option<usize>,
 ) -> SourceSnapshot {
-    let bytes = content.as_bytes();
     let (full_hash, prefix_hash, last_offset, last_line, hash_through_previous_size) =
         fingerprint_and_checkpoint(bytes, previous_size);
     SourceSnapshot {
@@ -2072,9 +2090,9 @@ mod tests {
         std::fs::write(&path, "{\"a\":1}\n").unwrap();
         let meta = std::fs::metadata(&path).unwrap();
         std::fs::write(&path, "{\"a\":1}\n{\"b\":2}\n").unwrap();
-        let content = std::fs::read_to_string(&path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
 
-        let snapshot = source_snapshot(&path, &meta, &content, None);
+        let snapshot = source_snapshot(&path, &meta, &bytes, None);
         assert_eq!((snapshot.size, snapshot.last_offset), (16, 16));
         assert!(ends_on_line(&snapshot));
     }

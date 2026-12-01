@@ -1,9 +1,9 @@
 //! A directly usable archive snapshot. Callers hold the archive writer lock.
 use std::fs;
-use std::io;
+use std::io::{self, BufRead};
 use std::path::Path;
 
-use rusqlite::{Connection, DatabaseName, OpenFlags};
+use rusqlite::{Connection, OpenFlags};
 
 use crate::backup::{BackupError, Result};
 use crate::paths::{ARCHIVE_DB_FILENAME, BLOBS_DIRNAME};
@@ -19,6 +19,13 @@ pub fn create(conn: &Connection, archive: &Path, destination: &Path) -> Result<(
     if !destination.is_absolute() || parent.starts_with(archive.canonicalize()?) {
         return Err(BackupError::Io);
     }
+    // Keep the no-replace rename below: another process can claim the
+    // destination after this inexpensive check.
+    match fs::symlink_metadata(destination) {
+        Ok(_) => return Err(BackupError::DestinationExists),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
     let stage = tempfile::Builder::new()
         .prefix(".lore-snapshot-")
         .tempdir_in(&parent)?;
@@ -31,7 +38,7 @@ pub fn create(conn: &Connection, archive: &Path, destination: &Path) -> Result<(
         options.open(path)
     };
     private(&database)?;
-    conn.backup(DatabaseName::Main, &database, None)?;
+    crate::backup::copy_online(conn, &database)?;
     let copy = Connection::open_with_flags(&database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let valid: String = copy.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
     if valid != "ok" {
@@ -66,18 +73,45 @@ pub fn create(conn: &Connection, archive: &Path, destination: &Path) -> Result<(
                 return Err(BackupError::Broken);
             }
             writer.sync_all()?;
-            let digest = blake3::Hasher::new()
-                .update_reader(fs::File::open(&dst)?)?
-                .finalize();
-            if algo == "blake3" && hash != format!("{size:016x}{digest}") {
+            if copied_address(fs::File::open(&dst)?, &algo, size)? != hash {
                 return Err(BackupError::Broken);
             }
         }
     }
     drop(copy);
     fs::File::open(&database)?.sync_all()?;
-    publish(stage.path(), destination)?;
-    Ok(())
+    publish(stage.path(), destination).map_err(|e| {
+        if e.kind() == io::ErrorKind::AlreadyExists {
+            BackupError::DestinationExists
+        } else {
+            e.into()
+        }
+    })
+}
+
+fn copied_address(file: fs::File, algorithm: &str, size: u64) -> Result<String> {
+    let digest = match algorithm {
+        "blake3" => blake3::Hasher::new()
+            .update_reader(file)?
+            .finalize()
+            .to_string(),
+        "fnv1a" => {
+            let mut hasher = crate::hash::Fnv1a64::new();
+            let mut reader = io::BufReader::new(file);
+            loop {
+                let chunk = reader.fill_buf()?;
+                if chunk.is_empty() {
+                    break;
+                }
+                hasher.update(chunk);
+                let len = chunk.len();
+                reader.consume(len);
+            }
+            hasher.finish_hex()
+        }
+        _ => return Err(BackupError::Broken),
+    };
+    Ok(format!("{size:016x}{digest}"))
 }
 
 #[cfg(any(

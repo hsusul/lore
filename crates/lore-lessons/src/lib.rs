@@ -54,6 +54,10 @@ const CODEX_OFF: [&str; 4] = [
 
 /// A run reads every candidate and may take a while; past this it is stopped.
 const LIMIT: Duration = Duration::from_secs(20 * 60);
+/// A blocked keychain or login helper must not hold the archive's runner lock.
+const LOGIN_PROBE_LIMIT: Duration = Duration::from_secs(5);
+/// A login response is a short status message. A longer reply is invalid.
+const LOGIN_REPLY_BYTES: usize = 32 * 1024;
 /// How long a run's processes have to exit on SIGTERM before SIGKILL.
 const GRACE: Duration = Duration::from_secs(3);
 
@@ -314,7 +318,7 @@ pub fn open_vault() -> Option<Vault> {
 /// The corrections a run at `now_ms` would read: those in the default
 /// `mine_candidates` listing, and the person's ordinary replies of the last
 /// [`mine::REPLY_WINDOW_MS`], that no finished run has read, per `vault`'s
-/// ledger.
+/// ledger. Ready batches for this same vault keep their claimed corrections.
 pub fn pending(
     archive: &Path,
     vault: Option<&Vault>,
@@ -322,10 +326,14 @@ pub fn pending(
 ) -> Result<BTreeSet<CorrectionId>, String> {
     let conn = lore_core::storage::open_read_only(&archive.join(ARCHIVE_DB_FILENAME))
         .map_err(|e| e.to_string())?;
-    pending_in(&conn, vault, now_ms)
+    Ok(available_sources(archive, &conn, vault, now_ms)
+        .map_err(|e| e.to_string())?
+        .into_keys()
+        .collect())
 }
 
-/// [`pending`] over an open archive.
+/// Unconsidered corrections over an open archive. [`pending`] also checks
+/// the run journal when selecting work for a provider.
 pub fn pending_in(
     conn: &rusqlite::Connection,
     vault: Option<&Vault>,
@@ -347,6 +355,56 @@ pub fn pending_sources(
         .unwrap_or_default();
     let since = now_ms.saturating_sub(mine::REPLY_WINDOW_MS);
     Ok(considered::unconsidered_sources(&turns, &seen, since))
+}
+
+/// Sources a new provider may claim under the archive's lesson-run lock.
+/// A ready batch still owns its pins even when its published proposals need
+/// repair. Other vaults sharing the archive have independent ledgers.
+pub fn available_sources(
+    archive: &Path,
+    conn: &rusqlite::Connection,
+    vault: Option<&Vault>,
+    now_ms: i64,
+) -> Result<BTreeMap<CorrectionId, String>, Box<dyn std::error::Error>> {
+    let mut sources = pending_sources(conn, vault, now_ms)?;
+    let Some(vault) = vault else {
+        return Ok(sources);
+    };
+    let journal = archive.join("lesson-runs.db");
+    if sources.is_empty() || !journal.try_exists()? {
+        return Ok(sources);
+    }
+    let db = rusqlite::Connection::open_with_flags(
+        &journal,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let original = vault.root().canonicalize()?;
+    let original = original.to_str().ok_or("vault path must be valid UTF-8")?;
+    let mut stmt = db.prepare("SELECT id,candidates FROM run WHERE status='ready' AND vault=?1")?;
+    let runs = stmt.query_map([original], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, usize>(1)?))
+    })?;
+    for run in runs {
+        let (id, count) = run?;
+        for pin in batch_pins(archive, &id, count)? {
+            sources.remove(&pin);
+        }
+    }
+    Ok(sources)
+}
+
+/// Read the exact set of corrections a durable batch claimed.
+pub fn batch_pins(
+    archive: &Path,
+    id: &str,
+    count: usize,
+) -> Result<BTreeSet<CorrectionId>, Box<dyn std::error::Error>> {
+    lore_memory::note::NoteId::parse(id)?;
+    let pins = considered::read_ids(&archive.join("lesson-runs").join(id).join(PINNED_FILE))?;
+    if pins.len() != count || pins.is_empty() {
+        return Err("the run's pinned corrections are incomplete".into());
+    }
+    Ok(pins)
 }
 
 /// Run `start` on the `pending` corrections: list them in `pinned` for the
@@ -456,15 +514,47 @@ fn found() -> Result<Found, String> {
 /// says it is signed in.
 fn status(agent: Agent, dirs: &[PathBuf], path: &std::ffi::OsStr) -> (Option<PathBuf>, bool) {
     let binary = find(agent.binary(), dirs);
-    let signed_in = binary.as_ref().is_some_and(|bin| {
-        Command::new(bin)
-            .args(agent.status_args())
-            .env("PATH", path)
-            .stdin(Stdio::null())
-            .output()
-            .is_ok_and(|o| agent.signed_in(o.status.success(), &String::from_utf8_lossy(&o.stdout)))
-    });
+    let signed_in = binary
+        .as_ref()
+        .is_some_and(|bin| login_probe(agent, bin, path));
     (binary, signed_in)
+}
+
+fn login_probe(agent: Agent, binary: &Path, path: &std::ffi::OsStr) -> bool {
+    let mut command = Command::new(binary);
+    command
+        .args(agent.status_args())
+        .env("PATH", path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let Ok(mut child) = command.spawn() else {
+        return false;
+    };
+    let reply = drain(
+        child
+            .stdout
+            .take()
+            .map(|pipe| pipe.take(LOGIN_REPLY_BYTES as u64 + 1)),
+    );
+    let deadline = Instant::now() + LOGIN_PROBE_LIMIT;
+    let finished = loop {
+        match child.try_wait() {
+            Ok(Some(status)) if !status.success() || reply.is_finished() => break Some(status),
+            Err(_) => break None,
+            _ if Instant::now() >= deadline => break None,
+            _ => std::thread::sleep(Duration::from_millis(50)),
+        }
+    };
+    stop_group(&mut child);
+    finished.is_some_and(|status| {
+        status.success()
+            && reply
+                .join()
+                .is_ok_and(|text| text.len() <= LOGIN_REPLY_BYTES && agent.signed_in(true, &text))
+    })
 }
 
 /// Whether `agent` is installed and signed in, so it can write lessons now.
@@ -479,7 +569,7 @@ pub fn ready(agent: Agent) -> bool {
 /// with, else Claude Code, else Codex; each only when `ready`.
 pub fn pick(last: Option<Agent>, ready: impl Fn(Agent) -> bool) -> Option<Agent> {
     last.into_iter()
-        .chain(Agent::ALL)
+        .chain(Agent::ALL.into_iter().filter(|agent| Some(*agent) != last))
         .find(|&agent| ready(agent))
 }
 
@@ -1019,17 +1109,9 @@ mod tests {
         );
     }
 
-    /// A fake `claude` that prints `stdout` and exits with `code`.
-    fn fake_claude(dir: &Path, stdout: &str, code: i32) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-        let bin = dir.join("claude");
-        std::fs::write(
-            &bin,
-            format!("#!/bin/sh\ncat >/dev/null\nprintf '%s' '{stdout}'\nexit {code}\n"),
-        )
-        .unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        bin
+    fn fake_claude(stdout: &str, code: i32) -> [String; 5] {
+        let script = r#"cat >/dev/null; printf '%s' "$1"; exit "$2""#;
+        ["-c", script, "claude", stdout, &code.to_string()].map(str::to_owned)
     }
 
     fn ids(texts: &[&str]) -> BTreeSet<CorrectionId> {
@@ -1058,19 +1140,15 @@ mod tests {
         let (vault, _) = Vault::init(&dir.path().join("vault")).unwrap();
         let pinned = dir.path().join(PINNED_FILE);
         let pending = ids(&["cr-0123456789abcdef", "cr-aaaaaaaaaaaaaaaa"]);
-        let bin = fake_claude(
-            dir.path(),
-            r#"{"result":"Filed: 1 rule","is_error":false}"#,
-            0,
-        );
+        let args = fake_claude(r#"{"result":"Filed: 1 rule","is_error":false}"#, 0);
         let last = dir.path().join("last.txt");
         let result = run_pinned(&pending, &pinned, Some(&vault), "run-7", || {
             // The agent's MCP server reads exactly these while it runs.
             assert_eq!(considered::read_ids(&pinned).unwrap(), pending);
             run(
                 Agent::Claude,
-                &bin,
-                &[],
+                Path::new("/bin/sh"),
+                &args,
                 "skill",
                 dir.path(),
                 std::ffi::OsStr::new("/usr/bin:/bin"),
@@ -1101,12 +1179,12 @@ mod tests {
             (r#"{"result":"Not logged in","is_error":true}"#, 1),
             ("", 1),
         ] {
-            let bin = fake_claude(dir.path(), stdout, code);
+            let args = fake_claude(stdout, code);
             let result = run_pinned(&pending, &pinned, Some(&vault), "r", || {
                 run(
                     Agent::Claude,
-                    &bin,
-                    &[],
+                    Path::new("/bin/sh"),
+                    &args,
                     "skill",
                     dir.path(),
                     std::ffi::OsStr::new("/usr/bin:/bin"),
@@ -1118,24 +1196,17 @@ mod tests {
         assert!(considered::considered(&vault).unwrap().is_empty());
     }
 
-    /// A fake `claude` that starts a long-lived child holding its stdout,
-    /// writes its own pid and the child's to `dir`, prints `stdout`, then
-    /// either exits or sleeps for ten minutes.
-    fn fake_claude_with_child(dir: &Path, stdout: &str, hang: bool) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-        let bin = dir.join("claude");
-        let d = dir.display();
-        let tail = if hang { "sleep 600\n" } else { "exit 0\n" };
-        std::fs::write(
-            &bin,
-            format!(
-                "#!/bin/sh\ncat >/dev/null\nsleep 600 &\necho $! >'{d}/child.pid'\n\
-                 echo $$ >'{d}/self.pid'\nprintf '%s' '{stdout}'\n{tail}"
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        bin
+    /// The runner starts the shell in the fixture directory. Its child keeps
+    /// stdout open until the process group is stopped.
+    fn fake_claude_with_child(stdout: &str, hang: bool) -> [String; 5] {
+        let script = r#"cat >/dev/null
+sleep 600 &
+echo $! >child.pid
+echo $$ >self.pid
+printf '%s' "$1"
+if [ "$2" = hang ]; then sleep 600; fi"#;
+        let mode = if hang { "hang" } else { "exit" };
+        ["-c", script, "claude", stdout, mode].map(str::to_owned)
     }
 
     /// Whether the process `dir/<file>` names is still alive, after giving
@@ -1163,13 +1234,13 @@ mod tests {
         let (vault, _) = Vault::init(&dir.path().join("vault")).unwrap();
         let pinned = dir.path().join(PINNED_FILE);
         let pending = ids(&["cr-0123456789abcdef"]);
-        let bin = fake_claude_with_child(dir.path(), "", true);
+        let args = fake_claude_with_child("", true);
         let last = dir.path().join("last.txt");
         let result = run_pinned(&pending, &pinned, Some(&vault), "r", || {
             run_for(
                 Agent::Claude,
-                &bin,
-                &[],
+                Path::new("/bin/sh"),
+                &args,
                 "skill",
                 dir.path(),
                 std::ffi::OsStr::new("/usr/bin:/bin"),
@@ -1189,15 +1260,11 @@ mod tests {
     #[test]
     fn a_finished_run_leaves_no_process_behind() {
         let dir = tempfile::tempdir().unwrap();
-        let bin = fake_claude_with_child(
-            dir.path(),
-            r#"{"result":"Filed: 1 rule","is_error":false}"#,
-            false,
-        );
+        let args = fake_claude_with_child(r#"{"result":"Filed: 1 rule","is_error":false}"#, false);
         let result = run_for(
             Agent::Claude,
-            &bin,
-            &[],
+            Path::new("/bin/sh"),
+            &args,
             "skill",
             dir.path(),
             std::ffi::OsStr::new("/usr/bin:/bin"),

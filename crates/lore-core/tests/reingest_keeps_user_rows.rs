@@ -188,6 +188,152 @@ fn a_forgotten_session_stays_gone_after_a_parser_bump() {
     assert_eq!(archive.session_id(), None);
 }
 
+#[test]
+fn forget_clears_the_parser_checkpoint_and_maintenance_repairs_older_forgets() {
+    let archive = Archive::new();
+    let checkpoint = || {
+        archive
+            .conn
+            .query_row("SELECT resume_json FROM ingest_state", [], |r| {
+                r.get::<_, Option<String>>(0)
+            })
+            .unwrap()
+    };
+    let original = checkpoint().unwrap();
+    assert!(original.contains("question"));
+    let session = archive.session_id().unwrap();
+    lore_core::forget::forget_session(&archive.conn, &archive.blobs, &session).unwrap();
+    assert_eq!(checkpoint(), None);
+    assert_eq!(archive.source_state(), "forgotten");
+
+    // Simulate a checkpoint retained by a previous executable.
+    archive
+        .conn
+        .execute("UPDATE ingest_state SET resume_json = ?1", [&original])
+        .unwrap();
+    let maintain = || {
+        lore_core::compact::compact(&archive.conn, &std::sync::atomic::AtomicBool::new(false))
+            .unwrap();
+    };
+    maintain();
+    assert_eq!(checkpoint(), None);
+    assert_eq!(archive.source_state(), "forgotten");
+
+    // Lack of a session link alone does not authorize this repair.
+    archive
+        .conn
+        .execute(
+            "UPDATE ingest_state SET state='ok', resume_json=?1",
+            [&original],
+        )
+        .unwrap();
+    maintain();
+    assert_eq!(checkpoint(), Some(original));
+}
+
+#[test]
+fn scheduled_backup_omits_previously_forgotten_checkpoint_text() {
+    use lore_core::backup::{
+        restore_backup, run_scheduled_backup, write_schedule, BackupInterval, BackupSchedule,
+    };
+    let archive = Archive::new();
+    let session = archive.session_id().unwrap();
+    lore_core::forget::forget_session(&archive.conn, &archive.blobs, &session).unwrap();
+    archive
+        .conn
+        .execute(
+            "UPDATE ingest_state SET resume_json = ?1",
+            [r#"{"derived_title":"old forgotten title"}"#],
+        )
+        .unwrap();
+    write_schedule(
+        &archive.conn,
+        BackupSchedule {
+            interval: BackupInterval::Daily,
+            keep: 1,
+        },
+    )
+    .unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let backup = run_scheduled_backup(&archive.conn, dir.path(), lore_core::now_ms())
+        .unwrap()
+        .unwrap();
+    let target = dir.path().join("restored.db");
+    restore_backup(&backup.path, &target).unwrap();
+    let db = lore_core::storage::open_read_only(&target).unwrap();
+    let state: (String, Option<String>) = db
+        .query_row("SELECT state, resume_json FROM ingest_state", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(state, ("forgotten".into(), None));
+}
+
+#[test]
+fn explicit_copies_scrub_legacy_tombstones_without_editing_the_source() {
+    use lore_core::backup::{create_backup, restore_backup};
+    let archive = Archive::new();
+    let session = archive.session_id().unwrap();
+    lore_core::forget::forget_session(&archive.conn, &archive.blobs, &session).unwrap();
+    let title = "legacy-only-forgotten-title";
+    archive
+        .conn
+        .execute("UPDATE ingest_state SET resume_json = ?1", [title])
+        .unwrap();
+    archive
+        .conn
+        .pragma_update(None, "query_only", true)
+        .unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let backup = create_backup(&archive.conn, dir.path(), 7).unwrap();
+    let restored = dir.path().join("restored.db");
+    restore_backup(&backup.path, &restored).unwrap();
+    let snapshot = dir.path().join("snapshot");
+    lore_core::snapshot::create(&archive.conn, archive._dir.path(), &snapshot).unwrap();
+
+    for path in [
+        restored,
+        snapshot.join(lore_core::paths::ARCHIVE_DB_FILENAME),
+    ] {
+        let conn = lore_core::storage::open_read_only(&path).unwrap();
+        let state: (String, Option<String>) = conn
+            .query_row("SELECT state, resume_json FROM ingest_state", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(state, ("forgotten".into(), None));
+        assert!(!std::fs::read(path)
+            .unwrap()
+            .windows(title.len())
+            .any(|b| b == title.as_bytes()));
+    }
+    let source: String = archive
+        .conn
+        .query_row("SELECT resume_json FROM ingest_state", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(source, title);
+}
+
+#[test]
+fn pre_checkpoint_archives_can_still_be_backed_up() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE ingest_state (state TEXT); INSERT INTO ingest_state VALUES ('forgotten');",
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let backup = lore_core::backup::create_backup(&conn, dir.path(), 1).unwrap();
+    let copy = dir.path().join("old.db");
+    lore_core::backup::restore_backup(&backup.path, &copy).unwrap();
+    let state: String = Connection::open(copy)
+        .unwrap()
+        .query_row("SELECT state FROM ingest_state", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(state, "forgotten");
+}
+
 /// An archive written before forget marked sources: the source is still `ok`
 /// but supports no session.
 #[test]

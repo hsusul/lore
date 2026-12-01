@@ -165,12 +165,74 @@ fn portable_snapshot_recovers_wal_sessions_and_all_external_blobs_in_a_new_archi
     for rel in &refs {
         assert_eq!(files.read(rel).unwrap(), blobs.read(rel).unwrap());
     }
-    assert!(lore_core::snapshot::create(&conn, &source, &dest).is_err());
+    assert!(matches!(
+        lore_core::snapshot::create(&conn, &source, &dest),
+        Err(lore_core::backup::BackupError::DestinationExists)
+    ));
     assert!(lore_core::snapshot::create(&conn, &source, &source.join("nested")).is_err());
     let bad = dir.path().join("incomplete");
     blobs.remove(&refs[0]).unwrap();
     assert!(lore_core::snapshot::create(&conn, &source, &bad).is_err());
     assert!(!bad.exists());
+    // Refuse a claimed destination without trying to copy the now-missing blob.
+    assert!(matches!(
+        lore_core::snapshot::create(&conn, &source, &dest),
+        Err(lore_core::backup::BackupError::DestinationExists)
+    ));
+    #[cfg(unix)]
+    {
+        let link = dir.path().join("reserved");
+        std::os::unix::fs::symlink(&bad, &link).unwrap();
+        assert!(matches!(
+            lore_core::snapshot::create(&conn, &source, &link),
+            Err(lore_core::backup::BackupError::DestinationExists)
+        ));
+        assert_eq!(std::fs::read_link(link).unwrap(), bad);
+    }
+}
+
+#[test]
+fn snapshot_checks_legacy_blob_contents_before_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    let (conn, blobs) = archive(&source);
+    // Historical address for "hello world": byte length followed by FNV-1a.
+    let hash = "000000000000000b779a65e7023cd2e7";
+    let rel = format!("00/{hash}");
+    std::fs::create_dir_all(blobs.root().join("00")).unwrap();
+    let file = blobs.root().join(&rel);
+    std::fs::write(&file, b"hello world").unwrap();
+    conn.execute(
+        "INSERT INTO blob (id,content_hash,media_type,byte_len,storage_relpath,scan_state,created_at)
+         VALUES ('old',?1,'text/plain',11,?2,'clean',0)",
+        rusqlite::params![hash, rel],
+    ).unwrap();
+
+    let valid = dir.path().join("valid");
+    lore_core::snapshot::create(&conn, &source, &valid).unwrap();
+    assert_eq!(
+        std::fs::read(valid.join("blobs").join(&rel)).unwrap(),
+        b"hello world"
+    );
+
+    std::fs::write(&file, b"hello World").unwrap();
+    let damaged = dir.path().join("damaged");
+    assert!(matches!(
+        lore_core::snapshot::create(&conn, &source, &damaged),
+        Err(lore_core::backup::BackupError::Broken)
+    ));
+    assert!(!damaged.exists());
+
+    std::fs::write(&file, b"hello world").unwrap();
+    conn.execute("UPDATE blob SET hash_algo='unknown' WHERE id='old'", [])
+        .unwrap();
+    let unsupported = dir.path().join("unsupported");
+    assert!(matches!(
+        lore_core::snapshot::create(&conn, &source, &unsupported),
+        Err(lore_core::backup::BackupError::Broken)
+    ));
+    assert!(!unsupported.exists());
 }
 
 #[test]
@@ -237,10 +299,16 @@ fn restore_backup_rejects_a_non_database_file() {
     let bad = dir.path().join("bad.db");
     std::fs::write(&bad, "not a sqlite database").unwrap();
     let dst = dir.path().join("out.db");
+    let db = rusqlite::Connection::open(&dst).unwrap();
+    db.execute_batch("CREATE TABLE marker (id INTEGER); INSERT INTO marker VALUES (42)")
+        .unwrap();
+    drop(db);
+    let original = std::fs::read(&dst).unwrap();
     assert!(
         lore_core::backup::restore_backup(&bad, &dst).is_err(),
         "restoring from a non-database file must fail"
     );
+    assert_eq!(std::fs::read(dst).unwrap(), original);
 }
 
 #[test]
@@ -355,6 +423,37 @@ fn retention_keeps_the_newest_across_plain_and_compressed_backups() {
         vec![old[2].clone(), a.path, b.path, c.path],
         "the oldest plain backups aged out first"
     );
+}
+
+#[test]
+fn retention_leaves_manually_named_copies_and_keeps_the_new_backup() {
+    let temp = tempfile::tempdir().unwrap();
+    let (conn, _) = archive(temp.path());
+    let backups = temp.path().join("backups");
+    std::fs::create_dir_all(&backups).unwrap();
+    let before = backups.join("lore-000-before-upgrade.db");
+    let after = backups.join("lore-saved.db");
+    for path in [&before, &after] {
+        conn.execute("VACUUM INTO ?1", [path.to_str().unwrap()])
+            .unwrap();
+    }
+    let expected = std::fs::read(&before).unwrap();
+
+    let older = create_backup(&conn, &backups, 1).unwrap();
+    assert!(older.path.is_file(), "backup returned a missing archive");
+    let latest = create_backup(&conn, &backups, 1).unwrap();
+    assert!(!older.path.exists());
+    assert_eq!(
+        std::fs::metadata(&latest.path).unwrap().len(),
+        latest.size_bytes
+    );
+    assert!(latest.size_bytes > 0);
+    for path in [&before, &after] {
+        assert_eq!(std::fs::read(path).unwrap(), expected);
+        assert!(lore_core::backup::list_backups(&backups)
+            .unwrap()
+            .contains(path));
+    }
 }
 
 #[test]

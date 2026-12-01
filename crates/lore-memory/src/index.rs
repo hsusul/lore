@@ -284,9 +284,9 @@ impl Index {
     }
 
     /// The words of `words` that are not generic. A word is generic when
-    /// more than half of the active notes hold it, in any scope, and more
-    /// than [`SPECIFIC_NOTES`] do: a word most lessons share says nothing
-    /// about which one a text is about.
+    /// more than half of the active lessons hold it, in any scope, and more
+    /// than [`SPECIFIC_NOTES`] do. Count the title and statement used by
+    /// the specific-word match, excluding quoted receipts and timelines.
     fn specific<'w>(&self, words: &'w [String]) -> Result<Vec<&'w str>, IndexError> {
         let total = self.conn.query_row(
             "SELECT count(*) FROM notes WHERE status = 'active'",
@@ -298,7 +298,8 @@ impl Index {
         )?;
         let mut out = Vec::new();
         for word in words {
-            let notes: i64 = held.query_row(params![format!("\"{word}\"")], |r| r.get(0))?;
+            let notes: i64 =
+                held.query_row(params![format!("lesson : \"{word}\"")], |r| r.get(0))?;
             if notes <= SPECIFIC_NOTES || notes * 2 <= total {
                 out.push(word.as_str());
             }

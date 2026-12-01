@@ -58,13 +58,14 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
     // or opening a connection that could create or migrate a database.
     drop(storage::open_read_only(&db)?);
     let _writer = ScanLock::acquire(&dir)?;
-    if let ("snapshot", [dest]) = (command, args.as_slice()) {
-        let conn = storage::open_read_only(&db)?;
-        lore_core::snapshot::create(&conn, &dir, std::path::Path::new(dest))?;
-        return Ok(exit::OK);
-    }
-    let conn = storage::open(&db)?;
+    let conn = match command {
+        "snapshot" | "backup" => storage::open_read_only(&db)?,
+        _ => storage::open(&db)?,
+    };
     match (command, args.as_slice()) {
+        ("snapshot", [dest]) => {
+            lore_core::snapshot::create(&conn, &dir, Path::new(dest))?;
+        }
         ("add-root", [agent, path]) => {
             let path = source_roots::add_custom_root(&conn, &registry, agent, path)?;
             println!("{}", path.display());

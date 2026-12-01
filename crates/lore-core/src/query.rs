@@ -454,7 +454,8 @@ pub fn list_session_messages_page(
     })
 }
 
-fn session_summary(
+/// Read just the session header and its optional parse note.
+pub fn session_summary(
     conn: &Connection,
     session_id: &str,
 ) -> Result<Option<(SessionSummary, Option<String>)>> {
