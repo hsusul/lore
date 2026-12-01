@@ -67,3 +67,44 @@ fn refusal_paths_never_initialize_an_archive() {
     assert_eq!(run(&archive, &["forget", "session"]).status.code(), Some(1));
     assert!(!archive.exists());
 }
+
+#[test]
+fn headless_schedule_preserves_retention_and_drives_maintenance() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let conn = storage::open(&dir.join("lore.db")).unwrap();
+    let schedule = |args: &[&str]| {
+        let mut cmd = vec!["backup-schedule"];
+        cmd.extend(args);
+        run(dir, &cmd)
+    };
+    assert_eq!(schedule(&[]).stdout, b"off (keep 7)\n");
+    assert!(schedule(&["weekly", "12"]).status.success());
+    let json = schedule(&["--json"]);
+    assert!(json.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&json.stdout).unwrap(),
+        serde_json::json!({"interval": "weekly", "keep": 12})
+    );
+    let guard = ScanLock::acquire(dir).unwrap();
+    assert_eq!(schedule(&[]).stdout, b"weekly (keep 12)\n");
+    assert_eq!(schedule(&["daily"]).status.code(), Some(5));
+    drop(guard);
+    for bad in [
+        vec!["hourly"],
+        vec!["daily", "0"],
+        vec!["off", "101"],
+        vec!["weekly", "x"],
+    ] {
+        assert_eq!(schedule(&bad).status.code(), Some(1));
+    }
+    assert_eq!(
+        backup::read_schedule(&conn).unwrap().interval,
+        backup::BackupInterval::Weekly
+    );
+    assert_eq!(schedule(&["daily"]).stdout, b"daily (keep 12)\n");
+    assert!(run(dir, &["maintain"]).status.success());
+    assert!(run(dir, &["maintain"]).status.success());
+    assert_eq!(backup::list_backups(&dir.join("backups")).unwrap().len(), 1);
+    assert_eq!(schedule(&["off"]).stdout, b"off (keep 12)\n");
+}

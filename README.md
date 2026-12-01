@@ -318,6 +318,8 @@ The vault is `~/Lore` by default. For another vault, set `LORE_VAULT_DIR` to an 
 
 ### Archive maintenance
 
+Run `lorectl archive backup-schedule` to see the saved interval and retention. Set them with `lorectl archive backup-schedule weekly 7`. Use `daily` for daily backups or `off` to disable them. Omitting the count keeps the existing retention.
+
 Run `lorectl help archive` for database backups, scheduled maintenance, custom transcript roots, and single-session removal. For example, `lorectl archive roots codex` lists custom Codex roots. `lorectl archive backup` prints the verified database snapshot path. Preserve the separate `blobs/` directory with the snapshot to recover external attachment bodies. `lorectl archive maintain` runs a due scheduled database backup and compaction. Archive writes require the writer lock. Quit the desktop app if it holds that lock.
 
 For a directly usable recovery copy, run `lorectl archive snapshot /absolute/path/to/new-archive`. The new directory receives the database with committed WAL changes and every referenced blob. Open it with `lorectl status --archive /absolute/path/to/new-archive`. Store your vault and its Git history separately.
