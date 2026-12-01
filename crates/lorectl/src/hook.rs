@@ -418,16 +418,20 @@ fn memory_notes(
 fn prompt_notes(input: &HookInput) -> Option<String> {
     let prompt = mine::persons_words(input.prompt.as_deref()?)?;
     let vault = Vault::open(&vault::resolve_dir(None).ok()?).ok()?;
+    prompt_notes_in(&vault, input, &prompt)
+}
+
+fn prompt_notes_in(vault: &Vault, input: &HookInput, prompt: &str) -> Option<String> {
     let notes = if vault
         .lore_dir()
         .join(lore_memory::index::INDEX_FILE)
         .is_file()
     {
-        cached_prompt_notes(&vault, input, &prompt)
+        cached_prompt_notes(vault, input, prompt)
     } else {
         None
     };
-    wake_prompt_index(&vault);
+    wake_prompt_index(vault);
     notes
 }
 
@@ -653,6 +657,37 @@ fn count_at_risk(conn: &rusqlite::Connection, repository_id: &str) -> Result<usi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unavailable_repository_still_requests_index_refresh() {
+        let home = tempfile::tempdir().unwrap();
+        let repo = home.path().join("repo");
+        let (vault, _) = Vault::init(&home.path().join("vault")).unwrap();
+        let dir = vault.lore_dir();
+        // Hold the worker lease so each refresh request leaves a pending marker.
+        let lease = std::fs::File::create(dir.join("prompt-refresh.lock")).unwrap();
+        lease.lock().unwrap();
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let (started, entered) = std::sync::mpsc::channel();
+        assert!(worktree::within(&repo, Duration::ZERO, move || {
+            started.send(()).unwrap();
+            let _ = wait.recv();
+        })
+        .is_err());
+        entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        let input = HookInput {
+            cwd: Some(repo),
+            ..HookInput::default()
+        };
+        vault.reindex().unwrap();
+        let pending = dir.join(PENDING_REFRESH);
+        assert!(prompt_notes_in(&vault, &input, "retry migrations").is_none());
+        std::fs::remove_file(&pending).unwrap();
+        std::fs::remove_file(dir.join(lore_memory::index::INDEX_FILE)).unwrap();
+        assert!(prompt_notes_in(&vault, &input, "retry migrations").is_none());
+        assert!(pending.is_file());
+        release.send(()).unwrap();
+    }
 
     #[test]
     fn an_unknown_event_is_silently_accepted() {
