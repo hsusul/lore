@@ -37,6 +37,8 @@ pub enum Command {
     Search,
     /// Agent hook entry points.
     Hook,
+    /// Read changes recorded by the learner.
+    Log,
     /// Longer-form summary of archived work.
     Report,
     /// MCP server over stdio, so agents can search the archive.
@@ -66,6 +68,15 @@ pub const COMMANDS: &[Command] = &[
     Command::Connect,
     Command::Lessons,
     Command::Report,
+    Command::Log,
+];
+
+const VAULT_COMMANDS: &[Command] = &[
+    Command::Init,
+    Command::Mem,
+    Command::Lessons,
+    Command::Report,
+    Command::Log,
 ];
 
 impl Command {
@@ -82,6 +93,7 @@ impl Command {
             Command::Search => "search",
             Command::Hook => "hook",
             Command::Report => "report",
+            Command::Log => "log",
             Command::Mcp => "mcp",
             Command::Skills => "skills",
             Command::Mem => "mem",
@@ -102,6 +114,7 @@ impl Command {
             Command::Inspect => "Show one archived session in detail",
             Command::Search => "Full-text search across archived sessions",
             Command::Hook => "Agent hook entry point; run by an agent, not a person",
+            Command::Log => "Show learned note changes, their IDs, and why they changed",
             Command::Report => "Corrections, lessons, delivery, and repeats over a window",
             Command::Mcp => "MCP server on stdin/stdout; run by an agent, not a person",
             Command::Skills => "`ls` every agent skill folder, or `doctor` to report problems",
@@ -131,7 +144,8 @@ impl Command {
             | Command::Mem
             | Command::Lessons
             | Command::Connect
-            | Command::Report => true,
+            | Command::Report
+            | Command::Log => true,
         }
     }
 
@@ -153,6 +167,7 @@ impl Command {
             | Command::Ingest
             | Command::Status
             | Command::Report
+            | Command::Log
             | Command::Mcp
             | Command::Connect => None,
         }
@@ -382,17 +397,15 @@ where
                         "--no-compact works only with `lorectl scan`".into(),
                     ));
                 }
-                if vault.is_some()
-                    && !matches!(
-                        command,
-                        Command::Init | Command::Mem | Command::Lessons | Command::Report
-                    )
-                {
-                    return Err(CliError::Usage(
-                        "--vault works only with `lorectl init`, `lorectl mem`, `lorectl lessons`, and \
-                         `lorectl report`"
-                            .into(),
-                    ));
+                if vault.is_some() && !VAULT_COMMANDS.contains(&command) {
+                    let names: Vec<_> = VAULT_COMMANDS
+                        .iter()
+                        .map(|c| format!("`lorectl {}`", c.name()))
+                        .collect();
+                    return Err(CliError::Usage(format!(
+                        "--vault works only with {}",
+                        names.join(", ")
+                    )));
                 }
                 if (file.is_some() || catch_up) && command != Command::Ingest {
                     return Err(CliError::Usage(
@@ -511,7 +524,7 @@ mod tests {
             implemented,
             [
                 "archive", "init", "scan", "ingest", "status", "inspect", "search", "hook", "mcp",
-                "skills", "mem", "connect", "lessons", "report"
+                "skills", "mem", "connect", "lessons", "report", "log"
             ]
         );
     }
@@ -654,7 +667,7 @@ mod tests {
         assert_eq!(exit::exit_code(&err), USAGE);
         assert_eq!(
             err.to_string(),
-            "--vault works only with `lorectl init`, `lorectl mem`, `lorectl lessons`, and `lorectl report`"
+            "--vault works only with `lorectl init`, `lorectl mem`, `lorectl lessons`, `lorectl report`, `lorectl log`"
         );
     }
 

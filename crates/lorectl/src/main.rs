@@ -25,6 +25,7 @@ mod hook;
 mod ingest;
 mod init;
 mod lessons;
+mod log;
 mod mcp;
 mod mem;
 mod mine;
@@ -92,6 +93,7 @@ fn run() -> Result<u8, CliError> {
         Action::Run(cli::Command::Inspect) => query::inspect(&invocation),
         Action::Run(cli::Command::Skills) => skills::run(&invocation),
         Action::Run(cli::Command::Connect) => connect::run(&invocation),
+        Action::Run(cli::Command::Log) => log::run(&invocation),
         Action::Run(cli::Command::Report) => report::run(&invocation),
     }
 }
