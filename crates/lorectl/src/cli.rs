@@ -31,6 +31,8 @@ pub enum Command {
     Ingest,
     /// Learn from a completed native transcript in the current repository.
     Learn,
+    Pause,
+    Resume,
     /// Summarize archived agent work against the current repository.
     Status,
     /// Show one archived session in detail.
@@ -62,6 +64,8 @@ pub const COMMANDS: &[Command] = &[
     Command::Scan,
     Command::Ingest,
     Command::Learn,
+    Command::Pause,
+    Command::Resume,
     Command::Status,
     Command::Inspect,
     Command::Search,
@@ -83,6 +87,8 @@ const VAULT_COMMANDS: &[Command] = &[
     Command::Lessons,
     Command::Report,
     Command::Log,
+    Command::Pause,
+    Command::Resume,
 ];
 
 impl Command {
@@ -95,6 +101,8 @@ impl Command {
             Command::Scan => "scan",
             Command::Ingest => "ingest",
             Command::Learn => "learn",
+            Command::Pause => "pause",
+            Command::Resume => "resume",
             Command::Status => "status",
             Command::Inspect => "inspect",
             Command::Search => "search",
@@ -119,6 +127,8 @@ impl Command {
             Command::Scan => "Ingest new agent sessions into the archive",
             Command::Ingest => "Ingest one transcript (--file) or catch up (--catch-up)",
             Command::Learn => "Learn repository notes from one completed agent transcript",
+            Command::Pause => "Pause learning for this vault while continuing recall",
+            Command::Resume => "Resume learning and skip turns recorded during the pause",
             Command::Status => "Summarize archived work against the current repository",
             Command::Inspect => "Show one archived session in detail",
             Command::Search => "Full-text search across archived sessions",
@@ -146,6 +156,8 @@ impl Command {
             | Command::Scan
             | Command::Ingest
             | Command::Learn
+            | Command::Pause
+            | Command::Resume
             | Command::Search
             | Command::Inspect
             | Command::Status
@@ -178,6 +190,8 @@ impl Command {
             Command::Init
             | Command::Scan
             | Command::Ingest
+            | Command::Pause
+            | Command::Resume
             | Command::Status
             | Command::Report
             | Command::Log
@@ -387,13 +401,13 @@ where
                         return Err(CliError::Usage(format!(
                             "`lorectl {}` needs a {name}",
                             command.name()
-                        )))
+                        )));
                     }
                     (None, true) => {
                         return Err(CliError::Usage(format!(
                             "`lorectl {}` takes no argument",
                             command.name()
-                        )))
+                        )));
                     }
                     _ => {}
                 }
@@ -490,7 +504,7 @@ pub fn parse_env() -> Result<Invocation, CliError> {
 mod tests {
     use super::*;
     use crate::exit::{self, USAGE};
-    use lore_core::paths::{PathError, ARCHIVE_DB_FILENAME};
+    use lore_core::paths::{ARCHIVE_DB_FILENAME, PathError};
     use std::path::Path;
 
     fn parsed(args: &[&str]) -> Invocation {
@@ -546,8 +560,9 @@ mod tests {
         assert_eq!(
             implemented,
             [
-                "archive", "init", "scan", "ingest", "learn", "status", "inspect", "search",
-                "hook", "mcp", "skills", "mem", "connect", "install", "lessons", "report", "log"
+                "archive", "init", "scan", "ingest", "learn", "pause", "resume", "status",
+                "inspect", "search", "hook", "mcp", "skills", "mem", "connect", "install",
+                "lessons", "report", "log"
             ]
         );
     }

@@ -291,7 +291,9 @@ fn done(accepted: usize, kept: usize) -> String {
         (a, 0) => format!("Accepted {a} proposal{}", s(a)),
         (a, k) => format!("Accepted {a} proposal{} and kept {k} lesson{}", s(a), s(k)),
     };
-    format!("{what}. Your next Claude Code or Codex session will see them once Lore is connected (lorectl connect).\n")
+    format!(
+        "{what}. Your next Claude Code or Codex session will see them once Lore is connected (lorectl connect).\n"
+    )
 }
 
 fn git(vault: &Path, args: &[&str]) -> String {
@@ -872,7 +874,7 @@ fn vault_flag_is_refused_for_commands_that_do_not_take_it() {
     assert_eq!(o.status.code(), Some(1));
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(
-        err.contains("--vault works only with `lorectl init`, `lorectl mem`, `lorectl learn`, `lorectl lessons`, `lorectl report`, `lorectl log`"),
+        err.contains("--vault works only with `lorectl init`, `lorectl mem`, `lorectl learn`, `lorectl lessons`, `lorectl report`, `lorectl log`, `lorectl pause`, `lorectl resume`"),
         "{err}"
     );
 }

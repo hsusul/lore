@@ -95,8 +95,7 @@ fn io_error(what: impl Into<String>) -> impl FnOnce(io::Error) -> InboxError {
 
 /// `text` with every span the secret scanner flags replaced by a mask.
 pub fn redact(text: &str) -> Result<String, InboxError> {
-    let findings = secrets::scan(text).map_err(|_| InboxError::ScanFailed)?;
-    Ok(secrets::redact(text, &findings))
+    crate::redact::redact(text).map_err(|_| InboxError::ScanFailed)
 }
 
 /// A single line of text a person or agent typed: a title or a reason.
