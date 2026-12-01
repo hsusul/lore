@@ -33,6 +33,7 @@ pub enum Command {
     Learn,
     Pause,
     Resume,
+    Undo,
     /// Summarize archived agent work against the current repository.
     Status,
     /// Show one archived session in detail.
@@ -68,6 +69,7 @@ pub const COMMANDS: &[Command] = &[
     Command::Learn,
     Command::Pause,
     Command::Resume,
+    Command::Undo,
     Command::Status,
     Command::Inspect,
     Command::Search,
@@ -91,6 +93,7 @@ const VAULT_COMMANDS: &[Command] = &[
     Command::Log,
     Command::Pause,
     Command::Resume,
+    Command::Undo,
     Command::Sync,
 ];
 
@@ -106,6 +109,7 @@ impl Command {
             Command::Learn => "learn",
             Command::Pause => "pause",
             Command::Resume => "resume",
+            Command::Undo => "undo",
             Command::Status => "status",
             Command::Inspect => "inspect",
             Command::Search => "search",
@@ -133,6 +137,7 @@ impl Command {
             Command::Learn => "Learn repository notes from one completed agent transcript",
             Command::Pause => "Pause learning for this vault while continuing recall",
             Command::Resume => "Resume learning and skip turns recorded during the pause",
+            Command::Undo => "Reverse a learned change and suppress its source receipt",
             Command::Status => "Summarize archived work against the current repository",
             Command::Inspect => "Show one archived session in detail",
             Command::Search => "Full-text search across archived sessions",
@@ -163,6 +168,7 @@ impl Command {
             | Command::Learn
             | Command::Pause
             | Command::Resume
+            | Command::Undo
             | Command::Search
             | Command::Inspect
             | Command::Status
@@ -198,6 +204,7 @@ impl Command {
             | Command::Ingest
             | Command::Pause
             | Command::Resume
+            | Command::Undo
             | Command::Status
             | Command::Report
             | Command::Log
@@ -411,7 +418,7 @@ where
                             command.name()
                         )));
                     }
-                    (None, true) => {
+                    (None, true) if command != Command::Undo => {
                         return Err(CliError::Usage(format!(
                             "`lorectl {}` takes no argument",
                             command.name()
@@ -571,7 +578,7 @@ mod tests {
         assert_eq!(
             implemented,
             [
-                "archive", "init", "scan", "ingest", "learn", "pause", "resume", "status",
+                "archive", "init", "scan", "ingest", "learn", "pause", "resume", "undo", "status",
                 "inspect", "search", "hook", "mcp", "skills", "mem", "connect", "install",
                 "doctor", "sync", "report", "log"
             ]
@@ -610,7 +617,8 @@ mod tests {
         // Ignoring it would let `lorectl scan something` look like it worked.
         // `init` and `report` parse their own flags, and refuse a stray
         // operand there (tests/init.rs, tests/report.rs).
-        let own_flags = |c: &&Command| matches!(**c, Command::Init | Command::Report);
+        let own_flags =
+            |c: &&Command| matches!(**c, Command::Init | Command::Report | Command::Undo);
         for command in COMMANDS
             .iter()
             .filter(|c| c.operand().is_none() && !own_flags(c))
@@ -716,7 +724,7 @@ mod tests {
         assert_eq!(exit::exit_code(&err), USAGE);
         assert_eq!(
             err.to_string(),
-            "--vault works only with `lorectl init`, `lorectl mem`, `lorectl learn`, `lorectl report`, `lorectl log`, `lorectl pause`, `lorectl resume`, `lorectl sync`"
+            "--vault works only with `lorectl init`, `lorectl mem`, `lorectl learn`, `lorectl report`, `lorectl log`, `lorectl pause`, `lorectl resume`, `lorectl undo`, `lorectl sync`"
         );
     }
 

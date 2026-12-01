@@ -128,21 +128,6 @@ const PROMPT: &str = "prompt";
 const EDIT_NOTE_CAP: usize = 5;
 const EDIT_CHAR_CAP: usize = 1_000;
 /// At most this many notes for a prompt, in at most this many bytes.
-///
-/// The relevance cut is the match itself, not a score: a note is a candidate
-/// only when it holds at least two of the prompt's content words, or, when
-/// the prompt has a single content word, its title holds that word
-/// (`recall::related`).
-/// Content words are `index::related_words`: contractions such as "don't",
-/// single letters, and stopwords never count, so two texts do not match on
-/// the pieces of a contraction.
-/// At least one of the shared words must be in the note's lesson (its title,
-/// or its body above the Receipts list) and must not be one most notes hold
-/// (`index::Index::search_active_related`).
-/// BM25 scores are not comparable from one vault or prompt to the next, so a
-/// score threshold would be arbitrary, while a two-word overlap rules out
-/// notes that share one common word with a long prompt. The candidates are
-/// shown best first by BM25, with changed and gone notes last.
 const PROMPT_NOTE_CAP: usize = 3;
 const PROMPT_CHAR_CAP: usize = 800;
 /// Recall this many for a prompt, so notes already shown can be skipped.
@@ -427,26 +412,22 @@ fn prompt_notes(input: &HookInput) -> Option<String> {
     let prompt = mine::persons_words(input.prompt.as_deref()?)?;
     let cwd = input.cwd.clone().or_else(|| std::env::current_dir().ok())?;
     let vault = Vault::open(&vault::resolve_dir(None).ok()?).ok()?;
-    worktree::discover(&cwd, WORKTREE_LIMIT).ok()?;
-    let found = recall::try_related(&vault, &prompt, &cwd, PROMPT_CANDIDATES).ok()?;
-    if found.notes.is_empty() {
-        return None;
-    }
+    let context = worktree::discover(&cwd, WORKTREE_LIMIT).ok()?;
     let mut shown = Shown::open(&vault, input.session_id.as_deref());
-    let fresh = found
-        .notes
-        .iter()
-        .filter(|r| !shown.contains(r.note.id.as_str()));
+    let notes = recall::for_prompt(&vault, &prompt, &context, PROMPT_CANDIDATES, |id| {
+        shown.contains(id)
+    })
+    .ok()?;
     let mut out = String::from("Lore notes for this request:\n");
     let mut ids = Vec::new();
-    for recalled in fresh.take(PROMPT_NOTE_CAP) {
-        let line = line(recalled);
+    for (note, freshness) in notes.iter().take(PROMPT_NOTE_CAP) {
+        let line = session_start::note_line(note, *freshness);
         if out.len() + line.len() + 1 > PROMPT_CHAR_CAP {
             break;
         }
         out.push_str(&line);
         out.push('\n');
-        ids.push(recalled.note.id.as_str());
+        ids.push(note.id.as_str());
     }
     if ids.is_empty() {
         return None;
