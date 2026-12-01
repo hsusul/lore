@@ -999,3 +999,367 @@ fn eval_cases_recovers_accepted_proposals_when_decisions_log_is_lost() {
     assert_eq!(cases[0].proposal.id, NoteId::parse(P1).unwrap());
     assert_eq!(cases[0].label, eval::Label::Accept);
 }
+
+fn policy_evidence(receipt: &str) -> lore_memory::policy_log::FilingEvidence {
+    lore_memory::policy_log::FilingEvidence {
+        version: "fixture-policy-v1".into(),
+        receipts: vec![receipt.into()],
+        reason: "Verified fixture instruction".into(),
+    }
+}
+
+#[test]
+fn policy_filing_recovers_after_commit_and_keeps_human_labels_separate() {
+    use lore_memory::policy_log;
+    let (dir, vault) = new_vault();
+    let p = proposal(P1, AgentKind::Codex, "one", BODY);
+    let now = p.proposed_at;
+    inbox::propose(&vault, p).unwrap();
+    let first = policy_log::file(&vault, P1, now, |_| Ok(policy_evidence("receipt-a"))).unwrap();
+    assert_eq!(first.id.as_str(), P1);
+    assert!(review::decisions(&vault).unwrap().is_empty());
+    assert!(review::inbox(&vault).unwrap().proposals.is_empty());
+    let before = subjects(dir.path());
+    let db = rusqlite::Connection::open(vault.lore_dir().join("policy-history.db")).unwrap();
+    db.execute(
+        "DELETE FROM event WHERE unique_key=?1",
+        [format!("filed:{P1}")],
+    )
+    .unwrap();
+    drop(db);
+    let recovered_at = now + time::Duration::days(30);
+    policy_log::recover(&vault, recovered_at).unwrap();
+    assert!(policy_log::undo(&vault, Some(P1), "global", false, recovered_at).is_err());
+    let retried = policy_log::file(&vault, P1, now, |_| {
+        panic!("committed filing must not be scored again")
+    })
+    .unwrap();
+    assert_eq!(retried.outcome, Added::Unchanged);
+    assert_eq!(subjects(dir.path()), before);
+    let history = policy_log::events(&vault).unwrap();
+    assert_eq!(
+        history.iter().filter(|r| r["outcome"] == "filed").count(),
+        1
+    );
+    assert!(history[1]["filed_revision"]
+        .as_str()
+        .is_some_and(|h| h.len() == 40));
+    assert_eq!(
+        policy_log::learned(&vault, &lore_memory::repo::RepoContext::NoRepo)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        policy_log::learned(&vault, &lore_memory::repo::RepoContext::NoRepo)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn policy_undo_preserves_a_renamed_note_and_its_owner_edits() {
+    use lore_memory::policy_log;
+    for overlap in [false, true] {
+        let (dir, vault) = new_vault();
+        let p = proposal(P1, AgentKind::Codex, "one", BODY);
+        let now = p.proposed_at;
+        inbox::propose(&vault, p.clone()).unwrap();
+        let accepted =
+            policy_log::file(&vault, P1, now, |_| Ok(policy_evidence("receipt-a"))).unwrap();
+        let new = "global/owner-renamed.md";
+        git(dir.path(), &["mv", &accepted.rel, new]);
+        let old = fs::read_to_string(dir.path().join(new)).unwrap();
+        let edited = if overlap {
+            old.replace(BODY, "Owner rewrote the instruction completely.\n")
+        } else {
+            old.replace(
+                BODY,
+                &format!("{BODY}\nOwner added an independent paragraph.\n"),
+            )
+        };
+        fs::write(dir.path().join(new), edited).unwrap();
+        git(dir.path(), &["add", new]);
+        git(
+            dir.path(),
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "-qm",
+                "owner rename and edit",
+            ],
+        );
+        let row = policy_log::undo(
+            &vault,
+            None,
+            "global",
+            false,
+            now + time::Duration::days(13),
+        )
+        .unwrap();
+        assert_eq!(row["current_path"], new);
+        assert_eq!(row["overlap"], overlap);
+        let text = fs::read_to_string(dir.path().join(new)).unwrap();
+        assert!(text.contains("status: retired") && text.contains("Owner "));
+        assert!(!text.contains(BODY));
+        let before = subjects(dir.path());
+        policy_log::undo(&vault, Some(P1), "global", false, now).unwrap();
+        assert_eq!(subjects(dir.path()), before);
+        let mut equivalent = p;
+        equivalent.id = NoteId::parse(P2).unwrap();
+        equivalent.title = "One branch fetch updates every checkout".into();
+        assert!(
+            policy_log::suppression(&vault, &equivalent, &policy_evidence("new-receipt"))
+                .unwrap()
+                .is_some()
+        );
+        assert!(policy_log::reinstate(&vault, P1, false, now).is_err());
+        policy_log::reinstate(&vault, P1, true, now).unwrap();
+        assert!(
+            policy_log::suppression(&vault, &equivalent, &policy_evidence("new-receipt"))
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn undo_window_and_hold_expiry_use_exact_deadlines() {
+    use lore_memory::policy_log;
+    let (_dir, vault) = new_vault();
+    let p = proposal(P1, AgentKind::Codex, "same", BODY);
+    let sibling = proposal(P2, AgentKind::Codex, "same", "independent note");
+    let now = p.proposed_at;
+    inbox::propose(&vault, p.clone()).unwrap();
+    inbox::propose(&vault, sibling.clone()).unwrap();
+    policy_log::hold(&vault, &p, &policy_evidence("receipt-a"), now).unwrap();
+    policy_log::hold(
+        &vault,
+        &p,
+        &policy_evidence("receipt-a"),
+        now + time::Duration::days(29),
+    )
+    .unwrap();
+    policy_log::expire(
+        &vault,
+        now + time::Duration::days(30) - time::Duration::nanoseconds(1),
+    )
+    .unwrap();
+    assert_eq!(review::inbox(&vault).unwrap().proposals.len(), 2);
+    policy_log::expire(&vault, now + time::Duration::days(30)).unwrap();
+    policy_log::expire(&vault, now + time::Duration::days(31)).unwrap();
+    assert_eq!(review::inbox(&vault).unwrap().proposals, vec![sibling]);
+    assert_eq!(
+        policy_log::events(&vault)
+            .unwrap()
+            .iter()
+            .filter(|e| e["outcome"] == "expired")
+            .count(),
+        1
+    );
+    assert!(
+        policy_log::file(&vault, P1, now + time::Duration::days(31), |_| Ok(
+            policy_evidence("x")
+        ))
+        .is_err()
+    );
+    policy_log::file(&vault, P2, now, |_| Ok(policy_evidence("receipt-b"))).unwrap();
+    assert!(policy_log::undo(
+        &vault,
+        Some(P2),
+        "global",
+        false,
+        now + time::Duration::days(14)
+    )
+    .is_err());
+    policy_log::undo(
+        &vault,
+        Some(P2),
+        "global",
+        true,
+        now + time::Duration::days(14),
+    )
+    .unwrap();
+}
+
+#[test]
+fn policy_filing_defers_when_audit_cannot_be_written() {
+    use lore_memory::policy_log;
+    let (dir, vault) = new_vault();
+    let p = proposal(P1, AgentKind::Codex, "one", BODY);
+    let now = p.proposed_at;
+    inbox::propose(&vault, p).unwrap();
+    fs::create_dir(vault.lore_dir().join("policy-history.db")).unwrap();
+    let before = subjects(dir.path());
+    assert!(policy_log::file(&vault, P1, now, |_| Ok(policy_evidence("x"))).is_err());
+    assert_eq!(before, subjects(dir.path()));
+    assert!(vault.notes().unwrap().is_empty());
+}
+
+#[test]
+fn learned_lines_read_current_contests_and_the_log_traces_human_decisions() {
+    use lore_memory::policy_log;
+    let (_dir, vault) = new_vault();
+    let p = proposal(P1, AgentKind::Codex, "one", BODY);
+    let now = p.proposed_at;
+    inbox::propose(&vault, p).unwrap();
+    policy_log::file(&vault, P1, now, |_| Ok(policy_evidence("receipt-one"))).unwrap();
+    review::set_contest(&vault, P1, &Scope::Global, "fixture correction", true).unwrap();
+    assert!(
+        policy_log::learned(&vault, &lore_memory::repo::RepoContext::NoRepo)
+            .unwrap()
+            .is_empty()
+    );
+    review::set_contest(&vault, P1, &Scope::Global, "owner resolved", false).unwrap();
+    assert_eq!(
+        policy_log::learned(&vault, &lore_memory::repo::RepoContext::NoRepo)
+            .unwrap()
+            .len(),
+        1
+    );
+    inbox::propose(&vault, proposal(P2, AgentKind::ClaudeCode, "second", BODY)).unwrap();
+    review::reject(&vault, P2, "declined fixture rule").unwrap();
+    let history = policy_log::history(&vault).unwrap();
+    assert!(history.iter().any(|e| e["outcome"] == "contested"
+        && e["note_id"] == P1
+        && e["reason"] == "fixture correction"));
+    assert!(history
+        .iter()
+        .any(|e| e["outcome"] == "resolved contest" && e["note_id"] == P1));
+    assert!(history
+        .iter()
+        .any(|e| e["outcome"] == "rejected" && e["actor"] == "owner" && e["decision_id"] == P2));
+    assert_eq!(review::decisions(&vault).unwrap().len(), 1);
+}
+
+#[test]
+fn renamed_proposals_and_scope_changes_cannot_restart_an_expired_receipt_set() {
+    use lore_memory::policy_log;
+    let (_dir, vault) = new_vault();
+    let mut old = proposal(P1, AgentKind::Codex, "one", BODY);
+    old.scope = Scope::parse("repo:0123456789abcdef").unwrap();
+    let now = old.proposed_at;
+    inbox::propose(&vault, old.clone()).unwrap();
+    policy_log::hold(&vault, &old, &policy_evidence("same-receipt"), now).unwrap();
+    policy_log::expire(&vault, now + time::Duration::days(30)).unwrap();
+    let mut alias = proposal(P2, AgentKind::Codex, "second", BODY);
+    alias.title = "A new title for an old receipt".into();
+    inbox::propose(&vault, alias).unwrap();
+    assert!(
+        policy_log::file(&vault, P2, now + time::Duration::days(31), |_| Ok(
+            policy_evidence("same-receipt")
+        ))
+        .is_err()
+    );
+}
+
+#[test]
+fn a_repository_undo_also_suppresses_a_broader_global_paraphrase() {
+    use lore_memory::policy_log;
+    let (_dir, vault) = new_vault();
+    let mut p = proposal(P1, AgentKind::Codex, "one", BODY);
+    p.scope = Scope::parse("repo:0123456789abcdef").unwrap();
+    let now = p.proposed_at;
+    inbox::propose(&vault, p.clone()).unwrap();
+    policy_log::file(&vault, P1, now, |_| Ok(policy_evidence("receipt-one"))).unwrap();
+    policy_log::undo(&vault, Some(P1), &p.scope.as_str(), false, now).unwrap();
+    p.id = NoteId::parse(P2).unwrap();
+    p.scope = Scope::Global;
+    p.title = "One fetch updates every checkout".into();
+    assert!(
+        policy_log::suppression(&vault, &p, &policy_evidence("different-receipt"))
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn external_policy_store_preserves_history_shadow_and_read_only_recall_offline() {
+    use lore_memory::{policy_log, policy_store, recall, repo::RepoContext, shadow::Shadow};
+    let (_dir, vault) = new_vault();
+    let device = tempfile::tempdir().unwrap();
+    let mount = device.path().join("mounted");
+    fs::create_dir(&mount).unwrap();
+    let offline = device.path().join("offline");
+    let p = proposal(P1, AgentKind::Codex, "one", BODY);
+    let now = p.proposed_at;
+    inbox::propose(&vault, p).unwrap();
+    policy_log::file(&vault, P1, now, |_| Ok(policy_evidence("message-1"))).unwrap();
+    policy_log::learned(&vault, &RepoContext::NoRepo).unwrap();
+    let mut next = proposal(P2, AgentKind::Codex, "two", "A second note.\n");
+    next.title = "Another note".into();
+    inbox::propose(&vault, next).unwrap();
+    let old_db = vault.lore_dir().join("policy-history.db");
+    let old_bytes = fs::read(&old_db).unwrap();
+    let history = policy_log::events(&vault).unwrap();
+    let sample = br#"{"a":{"proposal_id":"p"}}"#;
+    let shadow = "own-words-shadow-v1.json";
+    fs::write(vault.lore_dir().join(shadow), sample).unwrap();
+    assert!(!policy_store::configured(&vault).unwrap());
+    let target = policy_store::relocate(&vault, &mount).unwrap();
+    assert!(policy_store::configured(&vault).unwrap());
+    assert_eq!(policy_store::relocate(&vault, &mount).unwrap(), target);
+    assert_eq!(fs::read(target.join(shadow)).unwrap(), sample);
+    assert_eq!(fs::read(vault.lore_dir().join(shadow)).unwrap(), sample);
+    assert_eq!(policy_log::events(&vault).unwrap(), history);
+    assert!(policy_log::learned(&vault, &RepoContext::NoRepo)
+        .unwrap()
+        .is_empty());
+
+    let (_dir2, other) = new_vault();
+    let second = policy_store::relocate(&other, &mount).unwrap();
+    assert_ne!(target, second);
+    assert!(policy_log::events(&other).unwrap().is_empty());
+    assert!(!other.lore_dir().join("policy-history.db").exists());
+    fs::rename(&mount, &offline).unwrap();
+    assert!(policy_store::configured(&vault).is_err());
+    assert!(policy_store::dir(&vault).is_err());
+    assert!(Shadow::read(&vault).is_err());
+    assert!(policy_log::events(&vault).is_err());
+    assert!(policy_log::file(&vault, P2, now, |_| panic!(
+        "unavailable state cannot authorize filing"
+    ))
+    .is_err());
+    assert!(policy_log::record(
+        &other,
+        "shadow",
+        "global",
+        None,
+        &policy_evidence("receipt-b"),
+        now
+    )
+    .is_err());
+    assert!(policy_store::relocate(&vault, &mount).is_err());
+    assert!(!mount.exists());
+    assert!(!other.lore_dir().join("policy-history.db").exists());
+    assert_eq!(fs::read(&old_db).unwrap(), old_bytes);
+    assert_eq!(
+        recall::recall(&vault, "", device.path(), 10).unwrap().notes[0]
+            .note
+            .id
+            .as_str(),
+        P1
+    );
+
+    fs::rename(&offline, &mount).unwrap();
+    assert_eq!(policy_log::events(&vault).unwrap(), history);
+    policy_log::file(&vault, P2, now, |_| Ok(policy_evidence("message-2"))).unwrap();
+    policy_log::undo(&vault, Some(P2), "global", false, now).unwrap();
+    assert_eq!(fs::read(&old_db).unwrap(), old_bytes);
+    let third = device.path().join("new-base");
+    fs::create_dir(&third).unwrap();
+    let moved_history = policy_log::events(&vault).unwrap();
+    let moved = policy_store::relocate(&vault, &third).unwrap();
+    assert_eq!(policy_log::events(&vault).unwrap(), moved_history);
+    assert_eq!(
+        fs::read(moved.join("vault-id")).unwrap(),
+        fs::read(target.join("vault-id")).unwrap()
+    );
+    assert_eq!(fs::read(moved.join(shadow)).unwrap(), sample);
+    fs::write(moved.join("vault-id"), "wrong-device").unwrap();
+    assert!(policy_log::events(&vault).is_err());
+    assert!(policy_log::events(&other).unwrap().is_empty());
+}

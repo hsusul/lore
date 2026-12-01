@@ -150,11 +150,17 @@ Lore links each session to the git repository it worked in. It records which bra
 
 ## Memory
 
-Memory lives in a vault. The vault is a git repository of markdown notes that Obsidian can open. It is at `~/Lore` unless `LORE_VAULT_DIR` or `--vault <DIR>` says otherwise. Every write is one git commit.
+Memory lives in a vault. The vault is a git repository of markdown notes that Obsidian can open. It is at `~/Lore` unless `LORE_VAULT_DIR` or `--vault <DIR>` says otherwise. Changes to memory notes are recorded in git.
 
 ```bash
 lorectl mem init
 ```
+
+### Keep policy history on a removable drive
+
+With the drive mounted, run `lorectl mem policy-store "/absolute/path/on/SSD"` with an existing directory. Lore creates a private directory for this vault and copies its decision journal and shadow observations under the vault write lock. Running the command again with the same directory keeps the same history. Running `lorectl mem policy-store` prints the current location.
+
+Back up both the vault and that directory. The pointer in `.lore/policy-store.json` identifies the authoritative copy. The original files stay in place as migration snapshots. While the volume is absent, policy filing, undo, and shadow recording wait for it. Accepted Markdown notes remain available to recall. Remounting the drive at the original path restores the same decision IDs, receipts, and undo history.
 
 ### Add a note
 
