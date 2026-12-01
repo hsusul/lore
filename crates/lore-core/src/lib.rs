@@ -45,7 +45,6 @@ pub mod snapshot;
 pub mod source_roots;
 pub mod storage;
 pub mod synthetic;
-pub mod watcher;
 pub mod worker;
 
 use std::time::{SystemTime, UNIX_EPOCH};

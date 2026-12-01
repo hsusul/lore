@@ -1,43 +1,22 @@
-//! Desktop end-to-end acceptance (pre-release tier — `#[ignore]`d).
-//!
-//! Drives the **real product flow** headlessly: the same background worker the
-//! Tauri app spawns at startup, with a real recursive [`SessionWatcher`], over a
-//! deterministic synthetic profile — then exercises every `lore_core` entry
-//! point the `#[tauri::command]` layer wraps (agents, repositories, sessions,
-//! session detail, git snapshot, secret count, search, export, forget). It also
-//! validates live ingestion under **real FSEvents**: a session that appears
-//! after startup is ingested with no manual rescan.
-//!
-//! This is `#[ignore]`d because it depends on real OS filesystem-watch delivery
-//! (timing, not deterministic) and belongs to the pre-release E2E tier in
-//! `docs/development/TESTING.md`, not the every-commit gate. Run it with:
-//!
-//! ```text
-//! cargo test -p lore-core --test e2e -- --ignored --nocapture
-//! ```
-//!
-//! No real `~/.claude` / `~/.codex` history is touched — the profile is fully
-//! synthetic (`lore_core::synthetic`).
+//! Synchronous archive scanning, browsing, search, export, and forget on a
+//! synthetic Claude and Codex profile.
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::cell::RefCell;
 
 use lore_core::adapters::AdapterRegistry;
-use lore_core::discovery::watch_roots;
-use lore_core::pipeline::{ProgressEvent, ProgressSink};
+use lore_core::pipeline::{NullSink, ProgressEvent, ProgressSink};
 use lore_core::storage::blob::BlobStore;
 use lore_core::synthetic::{generate, ProfileSpec};
-use lore_core::watcher::SessionWatcher;
-use lore_core::worker::{open_worker, spawn, WorkerConfig};
+use lore_core::worker::{open_worker, WorkerConfig};
 use rusqlite::Connection;
 
-/// `Send` sink that forwards content-free progress over a channel, mirroring how
-/// the app relays `scan_progress` to the webview.
-struct ChannelSink(mpsc::Sender<ProgressEvent>);
-impl ProgressSink for ChannelSink {
+#[derive(Default)]
+struct RecordingSink(RefCell<Vec<ProgressEvent>>);
+
+impl ProgressSink for RecordingSink {
     fn emit(&self, event: ProgressEvent) {
-        let _ = self.0.send(event);
+        self.0.borrow_mut().push(event);
     }
 }
 
@@ -45,26 +24,8 @@ fn count(conn: &Connection, sql: &str) -> i64 {
     conn.query_row(sql, [], |r| r.get(0)).unwrap()
 }
 
-/// Poll `predicate` up to `timeout`, returning whether it became true. Used only
-/// to await real, asynchronous FSEvents delivery — an E2E waiting on the OS, not
-/// a sleep papering over a logic race.
-fn wait_until(timeout: Duration, mut predicate: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if predicate() {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    }
-    predicate()
-}
-
-const WAIT: Duration = Duration::from_secs(20);
-
 #[test]
-#[ignore = "pre-release E2E: depends on real FSEvents delivery; run with --ignored"]
-fn desktop_flow_launch_scan_live_update_browse_search_export_forget() {
-    // --- Arrange: a synthetic agent home + the app's real storage topology. ---
+fn archive_scan_browse_search_export_forget() {
     let home = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
     let blob_dir = tempfile::tempdir().unwrap();
@@ -80,68 +41,39 @@ fn desktop_flow_launch_scan_live_update_browse_search_export_forget() {
     let total = (profile.claude_files + profile.codex_files) as i64;
     let config = profile.discovery_config();
 
-    // The UI half: a read connection to the same DB file (as `AppState.db`).
+    // Query through a separate connection to the same archive.
     let ui = lore_core::storage::open(&db_path).unwrap();
     let ui_blobs = BlobStore::open(blob_dir.path()).unwrap();
 
-    // The worker half: its own connection + a real recursive watcher, spawned
-    // exactly as the Tauri `setup` hook does.
-    let cfg = WorkerConfig {
-        // Poll the watcher promptly so live updates land within the E2E window.
-        idle_poll: Duration::from_millis(50),
-        ..WorkerConfig::default()
-    };
     let worker = open_worker(
         &db_path,
         AdapterRegistry::v0(),
         BlobStore::open(blob_dir.path()).unwrap(),
         config.clone(),
-        cfg,
+        WorkerConfig::default(),
     )
     .unwrap();
-    let watcher = SessionWatcher::new(
-        &watch_roots(&AdapterRegistry::v0(), &config),
-        Duration::from_millis(50),
-    )
-    .unwrap();
-    let (tx, progress) = mpsc::channel();
-    let handle = spawn(worker, Some(watcher), ChannelSink(tx));
+    let sink = RecordingSink::default();
+    worker.scan(&sink).unwrap();
+    assert_eq!(count(&ui, "SELECT count(*) FROM agent_session"), total);
+    assert!(sink
+        .0
+        .borrow()
+        .iter()
+        .any(|event| matches!(event, ProgressEvent::Ingested { .. })));
 
-    // --- Act 1: startup runs the initial incremental scan automatically. ---
-    assert!(
-        wait_until(WAIT, || count(&ui, "SELECT count(*) FROM agent_session")
-            == total),
-        "initial scan did not ingest all {total} sessions"
-    );
-    // Content-free progress reached the "webview".
-    let events: Vec<ProgressEvent> = progress.try_iter().collect();
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, ProgressEvent::Ingested { .. })),
-        "no content-free Ingested progress events were emitted"
-    );
-
-    // --- Act 2: a NEW session appears after startup → ingested live, no rescan.
-    // Written into a day directory that already exists (and is already watched),
-    // mirroring Codex appending a new rollout to today's folder.
     let new_file = profile
         .codex_root
         .join("2026/08/03/rollout-e2e0000000000.jsonl");
     std::fs::create_dir_all(new_file.parent().unwrap()).unwrap();
-    std::fs::write(&new_file, live_codex_session()).unwrap();
-    assert!(
-        wait_until(WAIT, || {
-            count(&ui, "SELECT count(*) FROM agent_session") == total + 1
-        }),
-        "a session created after startup was not ingested by the live watcher"
+    std::fs::write(&new_file, new_codex_session()).unwrap();
+    assert_eq!(worker.scan(&NullSink).unwrap().ingested, 1);
+    let sessions_now = total + 1;
+    assert_eq!(
+        count(&ui, "SELECT count(*) FROM agent_session"),
+        sessions_now
     );
 
-    // Quiesce and stop the worker cleanly before user-driven read/write actions.
-    handle.shutdown();
-    let sessions_now = total + 1;
-
-    // --- Act 3: the read surface every Tauri command wraps. ---
     // list_detected_agents
     let agents =
         lore_core::source_roots::detected_agents(&ui, &AdapterRegistry::v0(), &config).unwrap();
@@ -190,7 +122,7 @@ fn desktop_flow_launch_scan_live_update_browse_search_export_forget() {
         "export has a heading"
     );
 
-    // --- Act 4: forget one session removes it; peers are untouched. ---
+    // Forgetting one session leaves its peers available.
     let report = lore_core::forget::forget_session(&ui, &ui_blobs, &target.id).unwrap();
     let _ = report.blobs_removed;
     assert!(
@@ -209,14 +141,13 @@ fn desktop_flow_launch_scan_live_update_browse_search_export_forget() {
     assert!(!lore_core::version().is_empty());
 }
 
-/// A minimal, distinct Codex rollout for the live-update step (unique id so it
-/// ingests as a new session).
-fn live_codex_session() -> String {
+/// A minimal Codex rollout with a distinct session ID.
+fn new_codex_session() -> String {
     [
         r#"{"type":"session_meta","timestamp":"2026-08-15T09:00:00.000Z","payload":{"id":"019eE2E0-0000-7000-8000-00000000e2e0","cwd":"/proj","cli_version":"0.133.0","source":"cli","model_provider":"openai","git":{"branch":"main","commit_hash":"e2e123","repository_url":"github.com/x/proj"}}}"#,
         r#"{"type":"turn_context","timestamp":"2026-08-15T09:00:00.500Z","payload":{"cwd":"/proj","model":"gpt-x","effort":"medium","turn_id":"t1"}}"#,
-        r#"{"type":"response_item","timestamp":"2026-08-15T09:00:01.000Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"live update session"}]}}"#,
-        r#"{"type":"response_item","timestamp":"2026-08-15T09:00:02.000Z","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ingested live via the watcher"}]}}"#,
+        r#"{"type":"response_item","timestamp":"2026-08-15T09:00:01.000Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"new archive session"}]}}"#,
+        r#"{"type":"response_item","timestamp":"2026-08-15T09:00:02.000Z","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ingested during the next scan"}]}}"#,
         r#"{"type":"event_msg","timestamp":"2026-08-15T09:00:03.000Z","payload":{"type":"task_complete","last_agent_message":"done","duration_ms":3000,"turn_id":"t1"}}"#,
     ]
     .join("\n")

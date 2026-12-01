@@ -1,14 +1,6 @@
-//! Ingest pipeline: turn discovery results and watcher events into durable
-//! per-source jobs, then drain them through bounded, transactionally-isolated
-//! ingest with content-free progress.
-//!
-//! This is the M3 seam between the filesystem-facing layers (discovery, watcher)
-//! and persistence (ingest). It owns no threads: `drain` is a deterministic,
-//! bounded claim→ingest→finish loop so tests can inject events without sleeps,
-//! and a real app can call it from one or more worker threads (each on its own
-//! connection) without changing the durable contract. Progress events are
-//! content-free — an adapter id, an outcome, and counts — so they can be relayed
-//! straight to Tauri IPC without leaking session content or paths.
+//! Schedule discovered or explicitly selected transcript paths as durable
+//! per-source jobs. Drain jobs in bounded batches and report only adapter IDs,
+//! outcomes, and counts in progress events.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -184,8 +176,7 @@ impl<'a> Pipeline<'a> {
         jobs::any_active_at_or_above(self.conn, JOB_KIND, since_ms)
     }
 
-    /// Schedule an ingest job for a single observed path (e.g. from the
-    /// watcher), resolving its owning adapter. Returns `None` when no adapter
+    /// Schedule an ingest job for a source path. Returns `None` when no adapter
     /// owns the path.
     pub fn enqueue_path(&self, path: &Path) -> jobs::Result<Option<SourceSchedule>> {
         self.enqueue_path_conn(self.conn, path)

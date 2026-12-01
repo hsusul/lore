@@ -79,19 +79,6 @@ pub fn discover(registry: &AdapterRegistry, config: &DiscoveryConfig) -> Discove
     DiscoveryReport { agents, sessions }
 }
 
-/// The union of every registered adapter's effective roots — the set a
-/// filesystem watcher should observe. Deduplicated and sorted for determinism.
-#[must_use]
-pub fn watch_roots(registry: &AdapterRegistry, config: &DiscoveryConfig) -> Vec<PathBuf> {
-    let mut roots: Vec<PathBuf> = registry
-        .iter()
-        .flat_map(|adapter| adapter.roots(&config.roots_for(adapter.id().0)))
-        .collect();
-    roots.sort();
-    roots.dedup();
-    roots
-}
-
 /// The union of every registered adapter's protected paths and effective roots.
 /// Used to prevent external export writes into agent log or home directories.
 #[must_use]
@@ -109,23 +96,15 @@ pub fn protected_roots(registry: &AdapterRegistry, config: &DiscoveryConfig) -> 
 /// adapter's effective roots (longest matching root wins, so nested roots
 /// resolve deterministically). Returns `None` for a path under no known root.
 ///
-/// Matching is done on **canonicalized** forms so a symlinked prefix does not
-/// break resolution: OS filesystem watchers (macOS FSEvents in particular) emit
-/// fully resolved paths (`/private/var/...`), while a configured root may still
-/// carry an unresolved prefix (`/var/...`, `/tmp/...`, or a symlinked home). A
-/// raw `starts_with` would silently miss those, dropping live updates.
-/// Canonicalization falls back to the original path when it cannot be resolved
-/// (e.g. a not-yet-created root), preserving the lexical behavior for those.
+/// Matches both literal and canonical paths so a source can resolve through
+/// a configured symlinked prefix (such as `/tmp` on macOS). Missing paths
+/// still use literal matching.
 #[must_use]
 pub fn owner_of(
     registry: &AdapterRegistry,
     config: &DiscoveryConfig,
     path: &Path,
 ) -> Option<AgentId> {
-    // Only the observed path's canonical form is resolvable when it exists (a
-    // real watcher event); a missing/hypothetical path stays lexical. Match on
-    // whichever agrees so both raw roots (missing peers) and symlinked roots
-    // (canonical watcher paths) resolve.
     let path_canon = std::fs::canonicalize(path).ok();
     let mut best: Option<(usize, AgentId)> = None;
     for adapter in registry.iter() {
@@ -225,7 +204,7 @@ mod tests {
     }
 
     #[test]
-    fn owner_of_resolves_paths_and_watch_roots_are_deduped() {
+    fn owner_of_resolves_paths() {
         let claude_root = std::path::PathBuf::from("/home/u/.claude/projects");
         let codex_root = std::path::PathBuf::from("/home/u/.codex/sessions");
         let mut config = DiscoveryConfig::new();
@@ -255,15 +234,9 @@ mod tests {
             std::path::Path::new("/tmp/elsewhere.jsonl")
         )
         .is_none());
-
-        let roots = watch_roots(&registry, &config);
-        assert_eq!(roots, vec![claude_root, codex_root]);
     }
 
-    // Regression: OS watchers emit canonicalized paths. If the configured root
-    // carries a symlinked prefix, a raw `starts_with` misses the event and live
-    // ingestion silently stalls. Build a real symlink and assert a canonicalized
-    // child path still resolves to the owning adapter.
+    // A canonicalized source path still belongs to a configured symlink root.
     #[cfg(unix)]
     #[test]
     fn owner_of_matches_across_a_symlinked_root_prefix() {
@@ -273,8 +246,7 @@ mod tests {
         let link = dir.path().join("link");
         std::os::unix::fs::symlink(dir.path().join("real"), &link).unwrap();
 
-        // A real event fires for a file that exists; the watcher reports it by
-        // its canonical path. Root is spelled through the symlink.
+        // Use the source’s resolved path and configure the root through the symlink.
         let live = real.join("2026/08/11/rollout-live.jsonl");
         fs::write(&live, "{}\n").unwrap();
         let root_via_link = link.join("codex/sessions");
@@ -445,16 +417,13 @@ mod tests {
             "claude-code",
             DiscoveryRoots::new(vec![broken_root.clone()]),
         );
-        config.set_roots("codex", DiscoveryRoots::new(vec![broken_root.clone()]));
+        config.set_roots("codex", DiscoveryRoots::new(vec![broken_root]));
 
         let report = discover(&AdapterRegistry::v0(), &config);
         assert_eq!(report.agents.len(), 2);
         assert!(!report.agents[0].detection.installed);
         assert!(!report.agents[1].detection.installed);
         assert!(report.sessions.is_empty());
-
-        let roots = watch_roots(&AdapterRegistry::v0(), &config);
-        assert_eq!(roots, vec![broken_root]);
     }
 
     #[test]
@@ -517,7 +486,7 @@ mod tests {
     }
 
     #[test]
-    fn discovery_report_clones_and_empty_watch_roots() {
+    fn discovery_report_clones() {
         let report = DiscoveryReport {
             agents: Vec::new(),
             sessions: Vec::new(),
@@ -525,15 +494,6 @@ mod tests {
         let report2 = report.clone();
         assert_eq!(report.agents.len(), report2.agents.len());
         assert_eq!(report.sessions.len(), report2.sessions.len());
-
-        let registry = AdapterRegistry::v0();
-        let mut config = DiscoveryConfig::new();
-        config.set_roots("claude-code", DiscoveryRoots::new(vec![]));
-        config.set_roots("codex", DiscoveryRoots::new(vec![]));
-
-        let roots = watch_roots(&registry, &config);
-        // Default roots are bounded
-        assert!(roots.len() <= 3);
     }
 
     #[test]

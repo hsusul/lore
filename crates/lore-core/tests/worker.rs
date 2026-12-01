@@ -1,23 +1,16 @@
-//! M3 lifecycle acceptance: the background worker binds discovery, the durable
-//! coalescing queue, and the bounded pipeline drain into continuous ingestion
-//! tied to an app-style lifecycle.
-//!
-//! Every test is deterministic — temporary directories, injected roots, and
-//! direct method/step calls (or a control channel for the threaded case). No
-//! sleeps and no real `~/.claude` / `~/.codex` history.
+//! Synchronous archive ingestion, bounded draining, and recovery.
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
 
 use lore_core::adapters::{AdapterRegistry, DiscoveryRoots};
 use lore_core::discovery::DiscoveryConfig;
 use lore_core::jobs;
 use lore_core::pipeline::{ProgressEvent, ProgressSink};
 use lore_core::storage::blob::BlobStore;
-use lore_core::worker::{spawn, Worker, WorkerConfig};
+use lore_core::worker::{Worker, WorkerConfig};
 use rusqlite::Connection;
 
 /// Single-threaded event recorder for method-level assertions.
@@ -38,15 +31,6 @@ impl RecordingSink {
     }
     fn count<F: Fn(&ProgressEvent) -> bool>(&self, f: F) -> usize {
         self.events.borrow().iter().filter(|e| f(e)).count()
-    }
-}
-
-/// `Send` sink for the threaded worker: forwards events over a channel.
-struct ChannelSink(mpsc::Sender<ProgressEvent>);
-
-impl ProgressSink for ChannelSink {
-    fn emit(&self, event: ProgressEvent) {
-        let _ = self.0.send(event);
     }
 }
 
@@ -159,7 +143,7 @@ fn initial_scan_populates_incrementally() {
 }
 
 // 2. New and appended activity is ingested without a manual full rescan: a
-//    debounced path handed to the worker ingests the appended turn, and a
+//    path handed to the worker ingests the appended turn, and a
 //    brand-new file appearing under a root ingests as a new session.
 #[test]
 fn appended_and_new_activity_ingested_without_manual_rescan() {
@@ -190,12 +174,17 @@ fn appended_and_new_activity_ingested_without_manual_rescan() {
     );
     fs::write(&new_codex, second).unwrap();
 
-    // Hand the two debounced paths to the worker — no full rescan call.
-    let pass = worker
-        .run_pending(&[home.claude_file.clone(), new_codex.clone()], &sink)
-        .unwrap();
-    assert_eq!(pass.enqueued, 2);
-    assert_eq!(pass.drained.ingested, 2, "appended + new both ingest");
+    assert_eq!(
+        worker
+            .enqueue_paths(&[home.claude_file.clone(), new_codex])
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        worker.drain_batch(&sink).unwrap().ingested,
+        2,
+        "appended + new both ingest"
+    );
 
     // Verify the durable effect on a peer read connection to a shared file DB
     // would be ideal, but the in-memory worker owns its connection; instead
@@ -221,11 +210,12 @@ fn truncate_after_ingest_reparses_correctly() {
         .to_string();
     fs::write(&home.claude_file, format!("{first_line}\n")).unwrap();
 
-    let pass = worker
-        .run_pending(std::slice::from_ref(&home.claude_file), &sink)
+    worker
+        .enqueue_paths(std::slice::from_ref(&home.claude_file))
         .unwrap();
+    let drained = worker.drain_batch(&sink).unwrap();
     assert_eq!(
-        pass.drained.ingested, 1,
+        drained.ingested, 1,
         "the truncated file re-parses as a change"
     );
     // A subsequent scan finds every completed fingerprint unchanged and queues
@@ -331,11 +321,12 @@ fn one_bad_source_does_not_stop_peers() {
     let sink = RecordingSink::default();
 
     let missing = home.claude_root.join("encoded-repo/missing.jsonl");
-    let pass = worker
-        .run_pending(&[missing, home.claude_file.clone()], &sink)
+    worker
+        .enqueue_paths(&[missing, home.claude_file.clone()])
         .unwrap();
-    assert_eq!(pass.drained.ingested, 1, "the readable peer still ingests");
-    assert_eq!(pass.drained.failed, 1, "the bad source fails alone");
+    let drained = worker.drain_batch(&sink).unwrap();
+    assert_eq!(drained.ingested, 1, "the readable peer still ingests");
+    assert_eq!(drained.failed, 1, "the bad source fails alone");
     assert_eq!(sink.count(|e| matches!(e, ProgressEvent::Failed { .. })), 1);
 }
 
@@ -375,134 +366,26 @@ fn shutdown_leaves_queued_and_running_work_recoverable() {
     assert_eq!(worker.recover().unwrap(), 1);
     assert_eq!(worker.queue_depth().unwrap().pending, 2);
 
+    // An expired scan still leaves recovered work queued and records no completion.
+    let (summary, left) = worker
+        .scan_until(
+            &RecordingSink::default(),
+            None,
+            Some(std::time::Instant::now()),
+        )
+        .unwrap();
+    assert_eq!(summary.processed(), 0);
+    assert_eq!(left, 2);
+    let check = lore_core::storage::open(&db_path).unwrap();
+    assert_eq!(
+        lore_core::settings::last_scan_completed_at(&check).unwrap(),
+        None
+    );
+
     // Draining after restart completes all work with no duplicates.
     let summary = worker.scan(&RecordingSink::default()).unwrap();
     assert_eq!(summary.ingested, 2);
-    let check = lore_core::storage::open(&db_path).unwrap();
     assert_eq!(count(&check, "SELECT count(*) FROM agent_session"), 2);
-}
-
-// 8b. The threaded worker starts (recover + initial scan) and shuts down
-//     cleanly on demand. Deterministic: `shutdown` joins the thread, and the
-//     initial scan always runs before the control loop, so its results are
-//     observable afterward. A large idle poll means no wall-clock time passes.
-#[test]
-fn spawned_worker_scans_then_shuts_down_clean() {
-    let home = home();
-    let dir = tempfile::tempdir().unwrap();
-    let db_path = dir.path().join("lore.db");
-
-    let cfg = WorkerConfig {
-        // Block on the control channel; never spin on a timer during the test.
-        idle_poll: std::time::Duration::from_secs(3600),
-        ..WorkerConfig::default()
-    };
-    let worker = lore_core::worker::open_worker(
-        &db_path,
-        AdapterRegistry::v0(),
-        home.blobs.clone(),
-        home.config.clone(),
-        cfg,
-    )
-    .unwrap();
-    let watcher = lore_core::watcher::SessionWatcher::new(
-        &[home.claude_root.clone(), home.codex_root.clone()],
-        std::time::Duration::from_millis(10),
-    )
-    .unwrap();
-
-    let (tx, rx) = mpsc::channel();
-    let handle = spawn(worker, Some(watcher), ChannelSink(tx));
-
-    // Shutdown cuts a scan short, so let the initial one finish first.
-    let mut events = Vec::new();
-    while let Ok(event) = rx.recv() {
-        let finished = matches!(event, ProgressEvent::ScanFinished);
-        events.push(event);
-        if finished {
-            break;
-        }
-    }
-    handle.shutdown();
-
-    // The initial scan ingested both sources before shutdown.
-    let check = lore_core::storage::open(&db_path).unwrap();
-    assert_eq!(count(&check, "SELECT count(*) FROM agent_session"), 2);
-    assert_eq!(
-        count(&check, "SELECT count(*) FROM job WHERE state='done'"),
-        2,
-        "no job left running after a clean shutdown"
-    );
-    // At least the initial scan emitted content-free progress.
-    assert!(events
-        .iter()
-        .any(|e| matches!(e, ProgressEvent::Ingested { .. })));
-}
-
-#[test]
-fn spawned_worker_reconfigures_roots_without_restarting_the_app() {
-    let home = home();
-    let db_dir = tempfile::tempdir().unwrap();
-    let db_path = db_dir.path().join("lore.db");
-    let worker = lore_core::worker::open_worker(
-        &db_path,
-        AdapterRegistry::v0(),
-        home.blobs.clone(),
-        home.config.clone(),
-        WorkerConfig {
-            idle_poll: std::time::Duration::from_secs(3600),
-            ..WorkerConfig::default()
-        },
-    )
-    .unwrap();
-    let initial_watcher = lore_core::watcher::SessionWatcher::new(
-        &[home.claude_root.clone(), home.codex_root.clone()],
-        std::time::Duration::from_millis(10),
-    )
-    .unwrap();
-    let (tx, rx) = mpsc::channel();
-    let handle = spawn(worker, Some(initial_watcher), ChannelSink(tx));
-
-    while !matches!(
-        rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap(),
-        ProgressEvent::ScanFinished
-    ) {}
-
-    let extra = tempfile::tempdir().unwrap();
-    let extra_root = extra.path().join("codex/sessions");
-    fs::create_dir_all(extra_root.join("2026/08/12")).unwrap();
-    let extra_file = extra_root.join("2026/08/12/rollout-extra.jsonl");
-    let content = fixture("codex/minimal.jsonl").replace(
-        "019e0000-0000-7000-8000-000000000001",
-        "019e0000-0000-7000-8000-0000000000ee",
-    );
-    fs::write(extra_file, content).unwrap();
-
-    let mut replacement = DiscoveryConfig::new();
-    replacement.set_roots(
-        "claude-code",
-        DiscoveryRoots::new(vec![extra.path().join("claude/projects")]),
-    );
-    replacement.set_roots("codex", DiscoveryRoots::new(vec![extra_root.clone()]));
-    let replacement_watcher = lore_core::watcher::SessionWatcher::new(
-        std::slice::from_ref(&extra_root),
-        std::time::Duration::from_millis(10),
-    )
-    .unwrap();
-    handle.reconfigure(replacement, Some(replacement_watcher));
-
-    while !matches!(
-        rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap(),
-        ProgressEvent::ScanFinished
-    ) {}
-    handle.shutdown();
-
-    let check = lore_core::storage::open(&db_path).unwrap();
-    assert_eq!(
-        count(&check, "SELECT count(*) FROM agent_session"),
-        3,
-        "the replacement root is scanned without restarting Lore"
-    );
 }
 
 // 9. Read-only invariant: Lore never needs write access to a source. Ingesting
@@ -520,10 +403,11 @@ fn source_files_are_never_opened_writable() {
     let ro = fs::Permissions::from_mode(0o444);
     fs::set_permissions(&home.claude_file, ro).unwrap();
 
-    let pass = worker
-        .run_pending(std::slice::from_ref(&home.claude_file), &sink)
+    worker
+        .enqueue_paths(std::slice::from_ref(&home.claude_file))
         .unwrap();
-    assert_eq!(pass.drained.ingested, 1, "a read-only source still ingests");
+    let drained = worker.drain_batch(&sink).unwrap();
+    assert_eq!(drained.ingested, 1, "a read-only source still ingests");
 
     let mode = fs::metadata(&home.claude_file)
         .unwrap()
@@ -568,139 +452,8 @@ fn progress_events_are_content_free() {
     }
 }
 
-/// Forwards every event and, after each `Ingested`, waits for the test to let
-/// the worker go on, so the test sees the scan mid-flight.
-struct GatedSink {
-    events: mpsc::Sender<ProgressEvent>,
-    gate: std::sync::Mutex<mpsc::Receiver<()>>,
-}
-
-impl ProgressSink for GatedSink {
-    fn emit(&self, event: ProgressEvent) {
-        let ingested = matches!(event, ProgressEvent::Ingested { .. });
-        let _ = self.events.send(event);
-        if ingested {
-            let _ = self.gate.lock().unwrap().recv();
-        }
-    }
-}
-
-/// Spawn a worker over `home`, add 200 sources (before the startup scan, or
-/// after it and then ask for a rescan), and quit as the first of them lands.
-/// Returns how many of them were ingested, how many were added, and the
-/// archive with the directory that holds it.
-fn quit_mid_scan(
-    home: &Home,
-    during_rescan: bool,
-) -> (usize, usize, Connection, tempfile::TempDir) {
-    const SOURCES: usize = 200;
-    let add_sources = || {
-        for i in 0..SOURCES {
-            fs::write(
-                home.claude_root
-                    .join(format!("encoded-repo/extra-{i}.jsonl")),
-                fixture("claude_code/basic_text.jsonl"),
-            )
-            .unwrap();
-        }
-    };
-    let dir = tempfile::tempdir().unwrap();
-    let db_path = dir.path().join("lore.db");
-    let worker = lore_core::worker::open_worker(
-        &db_path,
-        AdapterRegistry::v0(),
-        home.blobs.clone(),
-        home.config.clone(),
-        WorkerConfig {
-            idle_poll: std::time::Duration::from_secs(3600),
-            ..WorkerConfig::default()
-        },
-    )
-    .unwrap();
-    if !during_rescan {
-        add_sources();
-    }
-    let (tx, rx) = mpsc::channel();
-    let (gate_tx, gate_rx) = mpsc::channel();
-    let handle = spawn(
-        worker,
-        None,
-        GatedSink {
-            events: tx,
-            gate: std::sync::Mutex::new(gate_rx),
-        },
-    );
-    let added = if during_rescan {
-        while let Ok(event) = rx.recv() {
-            match event {
-                ProgressEvent::Ingested { .. } => gate_tx.send(()).unwrap(),
-                ProgressEvent::ScanFinished => break,
-                _ => {}
-            }
-        }
-        add_sources();
-        handle.trigger_rescan();
-        SOURCES
-    } else {
-        SOURCES + 2
-    };
-
-    // Quit as the first source lands, then keep releasing the worker until its
-    // thread exits and drops the sink, which closes `rx`.
-    let mut ingested = 0;
-    let mut quitting = None;
-    let mut handle = Some(handle);
-    while let Ok(event) = rx.recv() {
-        if matches!(event, ProgressEvent::Ingested { .. }) {
-            ingested += 1;
-            if let Some(handle) = handle.take() {
-                quitting = Some(std::thread::spawn(move || handle.shutdown()));
-            }
-            let _ = gate_tx.send(());
-        }
-    }
-    quitting.unwrap().join().unwrap();
-    let check = lore_core::storage::open(&db_path).unwrap();
-    (ingested, added, check, dir)
-}
-
 #[test]
-fn shutdown_during_the_startup_scan_stops_it_and_keeps_the_rest_queued() {
-    let home = home();
-    let (ingested, added, check, _dir) = quit_mid_scan(&home, false);
-    assert!(
-        ingested < added,
-        "shutdown waited for the whole scan: {ingested} of {added} sources"
-    );
-    assert_eq!(
-        jobs::queue_depth(&check).unwrap().pending,
-        added - ingested,
-        "the sources not reached stay queued for the next launch"
-    );
-    assert_eq!(
-        lore_core::settings::last_scan_completed_at(&check).unwrap(),
-        None,
-        "a scan cut short must not be stamped as finished"
-    );
-}
-
-#[test]
-fn shutdown_during_a_rescan_does_not_drain_the_rest_first() {
-    let home = home();
-    let (ingested, added, check, _dir) = quit_mid_scan(&home, true);
-    assert!(
-        ingested < added,
-        "shutdown waited for the rescan: {ingested} of {added} sources"
-    );
-    assert_eq!(
-        jobs::queue_depth(&check).unwrap().pending,
-        added - ingested,
-        "the sources not reached stay queued for the next launch"
-    );
-}
-
-#[test]
-fn spawned_worker_reports_the_recent_month_before_older_history() {
+fn scan_reports_the_recent_month_before_older_history() {
     // A first run over a large history should be able to show the last month
     // without waiting for years of older sessions.
     let home = home();
@@ -712,33 +465,22 @@ fn spawned_worker_reports_the_recent_month_before_older_history() {
         .unwrap()
         .set_modified(std::time::SystemTime::now() - sixty_days)
         .unwrap();
-    let worker = worker_in_memory(
-        &home,
-        WorkerConfig {
-            idle_poll: std::time::Duration::from_secs(3600),
-            ..WorkerConfig::default()
-        },
-    );
-    let (tx, rx) = mpsc::channel();
-    let handle = spawn(worker, None, ChannelSink(tx));
+    let worker = worker_in_memory(&home, WorkerConfig::default());
+    let sink = RecordingSink::default();
+    worker.scan(&sink).unwrap();
 
-    let mut seen = Vec::new();
-    loop {
-        let event = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
-        let finished = matches!(event, ProgressEvent::ScanFinished);
-        seen.push(match event {
+    let seen: Vec<_> = sink
+        .events()
+        .into_iter()
+        .map(|event| match event {
             ProgressEvent::ScanEnqueued { .. } => "enqueued",
             ProgressEvent::Ingested { agent_id, .. } if agent_id == "claude-code" => "recent",
             ProgressEvent::Ingested { .. } => "old",
             ProgressEvent::RecentFinished => "recent finished",
             ProgressEvent::ScanFinished => "finished",
             other => panic!("unexpected event {other:?}"),
-        });
-        if finished {
-            break;
-        }
-    }
-    handle.shutdown();
+        })
+        .collect();
     assert_eq!(
         seen,
         ["enqueued", "recent", "recent finished", "old", "finished"]
