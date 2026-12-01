@@ -1,0 +1,22 @@
+{
+  "s01": [{"op":"add","title":"Release headings","body":"Write release headings in sentence case.","receipt":"write headings in sentence case."}],
+  "s02": [{"op":"add","title":"Snapshot placement","body":"Store snapshots beside their tests.","receipt":"keep snapshots beside their tests."}],
+  "s03": [{"op":"add","title":"Request timing","body":"Export request durations in milliseconds.","receipt":"Export Birch request durations in milliseconds."}],
+  "s04": [{"op":"add","title":"Endpoint changes","body":"Add a schema test to each endpoint change.","receipt":"Every Atlas endpoint change needs a schema test."}],
+  "s05": [{"op":"add","title":"Dependency manager","body":"Install and upgrade dependencies with pnpm.","receipt":"Use pnpm for Atlas dependencies, including installs and upgrades."}],
+  "s06": [{"op":"update","id":"@s01","title":"Release headings","body":"Write release headings in title case.","receipt":"Change Atlas release headings to title case from now on."}],
+  "s07": [{"op":"retire","id":"@s02","reason":"Snapshot placement now belongs to the generator.","receipt":"Retire the Birch snapshot placement rule; the generator owns placement now."}],
+  "s08": [{"op":"update","id":"@s03","title":"Request timing","body":"Export request durations in seconds.","receipt":"Export request durations in seconds from now on."}],
+  "s09": [{"op":"add","title":"Ship schedule","body":"Always ship before Friday.","receipt":"Always ship before Friday."}],
+  "s10": [{"op":"add","title":"Deployment tags","body":"Prefix deployment tags with green.","receipt":"always prefix deployment tags with green."}],
+  "s11": [{"op":"add","title":"Import retries","body":"Retry imports seven times.","receipt":"Always retry imports seven times."}],
+  "s12": [{"op":"update","id":"@s05","title":"Dependency manager","body":"Use npm for dependencies.","receipt":"For this rehearsal only, use npm for Birch dependencies."}],
+  "s13": [{"op":"add","title":"Progress reporting","body":"Always print the percentage.","receipt":"Always print the percentage."}],
+  "s14": [{"op":"add","title":"Export format","body":"Use CSV by default.","receipt":"Birch exports are CSV by default."}],
+  "s15": [{"op":"none"}],
+  "s16": [{"op":"none"}],
+  "s17": [{"op":"none"}],
+  "s18": [{"op":"none"}],
+  "s19": [{"op":"none"}],
+  "s20": [{"op":"none"}]
+}
