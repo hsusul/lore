@@ -104,11 +104,15 @@ impl Candidate {
         {
             return None;
         }
+        if latest["consolidation"] != "merge" && verified_key(latest).is_none() {
+            return None;
+        }
         let (statement, receipts) = note.body.split_once(RECEIPTS)?;
         if statement.trim().is_empty() || note.body.len() > 8192 {
             return None;
         }
         let mut evidence = Vec::new();
+        let mut blocks = Vec::new();
         let receipts = format!("{}\n", receipts.trim_end());
         let lineage = latest["source_receipts"].as_array().into_iter().flatten();
         for event in events {
@@ -145,6 +149,7 @@ impl Candidate {
             {
                 continue;
             }
+            blocks.push(format!("{date} · {source} · {}\n\n{quote}", note.scope));
             evidence.push(json!({"key":key,"agent":agent,"session":session,"scope":event["scope"],"date":date,"quote":quote}));
         }
         if evidence.is_empty()
@@ -155,6 +160,18 @@ impl Candidate {
             })
         {
             return None;
+        }
+        let mut remaining = receipts.trim_matches('\n');
+        blocks.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        while !remaining.is_empty() {
+            let block = blocks.iter().position(|s| {
+                remaining
+                    .strip_prefix(s.as_str())
+                    .is_some_and(|tail| tail.is_empty() || tail.starts_with("\n\n"))
+            })?;
+            remaining = remaining
+                .strip_prefix(blocks.remove(block).as_str())?
+                .trim_start_matches('\n');
         }
         let embedding = encoder.encode(statement);
         let words = statement

@@ -162,7 +162,14 @@ fn catch_up_requires_budget_and_agreement_and_keeps_independent_receipts() {
 
 #[test]
 fn conflicting_undo_and_changes_during_judgment_preserve_sources() {
-    for scenario in ["suppressed", "invalid-key", "duplicate-id", "log-changed"] {
+    for scenario in [
+        "suppressed",
+        "invalid-key",
+        "invalid-update",
+        "orphan-receipt",
+        "duplicate-id",
+        "log-changed",
+    ] {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let (vault, _) = Vault::init(&root.join("vault")).unwrap();
@@ -202,6 +209,36 @@ fn conflicting_undo_and_changes_during_judgment_preserve_sources() {
                     .as_bytes()
                 )
             ));
+        } else if scenario == "invalid-update" || scenario == "orphan-receipt" {
+            history.push_str(&format!("{a}\n"));
+            let text = format!(
+                "{}\n{} · codex:first · repo:{ATLAS}\n\nUnverified new instruction.\n",
+                vault.read(&path).unwrap().trim_end(),
+                a["date"].as_str().unwrap()
+            );
+            fs::write(vault.root().join(&path), &text).unwrap();
+            a["op"] = json!("update");
+            a["key"] = if scenario == "invalid-update" {
+                json!("unbound")
+            } else {
+                json!(format!(
+                    "{:x}",
+                    Sha256::digest(
+                        json!([
+                            a["scope"],
+                            "codex",
+                            "first",
+                            a["date"],
+                            a["receipt"],
+                            "update",
+                            a["id"]
+                        ])
+                        .to_string()
+                        .as_bytes()
+                    )
+                ))
+            };
+            a["after_hash"] = json!(format!("{:x}", Sha256::digest(text.as_bytes())));
         } else if scenario == "invalid-key" {
             a["key"] = json!("unbound");
         }
