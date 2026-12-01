@@ -206,9 +206,12 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
         // Errors are swallowed on purpose: see the module docs.
         let _ = session_start(invocation, cwd.as_deref());
         let mut stdout = std::io::stdout().lock();
-        if let Some(block) = memory_notes(cwd.as_deref(), input.session_id.as_deref()) {
-            let _ = stdout.write_all(block.as_bytes());
-        }
+        memory_notes(
+            cwd.as_deref(),
+            input.session_id.as_deref(),
+            input.client,
+            &mut stdout,
+        );
         if let Some(id) = input
             .session_id
             .as_deref()
@@ -273,6 +276,7 @@ struct HookInput {
     /// The absolute `cwd`.
     cwd: Option<PathBuf>,
     session_id: Option<String>,
+    client: &'static str,
     /// The files a tool is about to change, as the agent wrote them.
     file_paths: Vec<PathBuf>,
     /// What the person just sent.
@@ -333,7 +337,19 @@ fn hook_input() -> HookInput {
 /// What `json`, an agent's hook JSON, says.
 fn read_input(json: &serde_json::Value) -> HookInput {
     let text = |key: &str| json.get(key).and_then(serde_json::Value::as_str);
+    let client = match text("transcript_path")
+        .and_then(|p| Path::new(p).file_name())
+        .and_then(|s| s.to_str())
+    {
+        Some(name) if name.starts_with("rollout-") => "codex",
+        Some(name) if name.ends_with(".jsonl") => "claude",
+        _ if json.get("permission_mode").is_some() => "claude",
+        _ if std::env::var_os("CODEX_THREAD_ID").is_some() => "codex",
+        _ if std::env::var_os("CLAUDE_PROJECT_DIR").is_some() => "claude",
+        _ => "unknown",
+    };
     HookInput {
+        client,
         cwd: text("cwd")
             .map(PathBuf::from)
             .filter(|cwd| cwd.is_absolute()),
@@ -394,18 +410,18 @@ fn archived(invocation: &Invocation, id: &str) -> Option<String> {
 
 /// The notes section for `cwd`, or `None` when there is nothing to add. The
 /// notes it holds are recorded as shown to `session_id`.
-fn memory_notes(cwd: Option<&Path>, session_id: Option<&str>) -> Option<String> {
+fn memory_notes(
+    cwd: Option<&Path>,
+    session_id: Option<&str>,
+    client: &str,
+    out: &mut impl Write,
+) -> Option<()> {
     let vault = Vault::open(&vault::resolve_dir(None).ok()?).ok()?;
     let found = session_start::session_start(&vault, cwd?).ok()??;
     let shown = found.notes.iter().take(found.shown);
     Shown::open(&vault, session_id).record(shown.map(|r| r.note.id.as_str()));
-    let mut text = found.text;
-    if let Ok(learned) = lore_memory::policy_log::learned(&vault, &found.context) {
-        for line in learned {
-            text.push_str(&line);
-        }
-    }
-    Some(text)
+    out.write_all(found.text.as_bytes()).ok()?;
+    crate::log::write_notices(&vault, &found.context, client, session_id, out)
 }
 
 /// The notes that match what the person just sent and the session has not
