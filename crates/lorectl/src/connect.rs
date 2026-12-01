@@ -80,7 +80,7 @@ pub fn run(invocation: &crate::cli::Invocation) -> Result<u8, crate::exit::CliEr
             return Ok(crate::exit::OK);
         }
     }
-    print!("{}", report(&exe.to_string_lossy()));
+    print!("{}", report(&exe.to_string_lossy(), false).text);
     Ok(crate::exit::OK)
 }
 
@@ -129,7 +129,12 @@ const CODEX_HOOKS: [&str; 4] = [
 ];
 const CODEX_APPROVE: &str = "approve it in Codex: start `codex` in a terminal and, at \"Hooks need review\", choose \"Trust all and continue\" (or \"Review hooks\" to trust each one); in a running session, open `/hooks`. Codex records the approval in {file}; lorectl never writes it.";
 
-fn report(exe: &str) -> String {
+pub(crate) struct Report {
+    pub text: String,
+    pub healthy: bool,
+}
+
+pub(crate) fn report(exe: &str, doctor: bool) -> Report {
     let fill = |template: &str, file: &Path, event: &str| {
         let hook = format!("{} hook {event}", sh(exe));
         template
@@ -172,7 +177,19 @@ fn report(exe: &str) -> String {
             let find = |root: &Value| hook_entry(root, event, sub);
             let approve = fill(CODEX_APPROVE, &config, sub);
             let piece = codex_trust(check(&files, &find, fix), &files, i, approve);
-            outdated(i, &files, by_plugin(piece, &plugins, false, &find))
+            let piece = by_plugin(piece, &plugins, false, &find);
+            if doctor {
+                if let Some(plugin) = piece.0.strip_prefix("connected (plugin ") {
+                    return (
+                        format!("plugin hook configured (approval unverified; {plugin}"),
+                        Some(
+                            "open `/hooks` in Codex and confirm this plugin hook is trusted."
+                                .into(),
+                        ),
+                    );
+                }
+            }
+            outdated(i, &files, piece)
         };
         let enabled = |root: &Value| {
             find_mcp(root.get("mcp_servers"), "mcp_servers", |server| {
@@ -198,6 +215,7 @@ fn report(exe: &str) -> String {
     ];
 
     let (mut out, mut fixes, mut found) = (String::new(), String::new(), false);
+    let mut healthy = true;
     for (name, var, home_sub, pieces) in agents {
         // `$VAR`, else `$HOME/<home_sub>`, the way the scanner resolves it.
         let dir = env_dir(var).or_else(|| env_dir("HOME").map(|home| home.join(home_sub)));
@@ -209,11 +227,24 @@ fn report(exe: &str) -> String {
         let pieces = dir.as_deref().filter(|dir| dir.is_dir()).map(pieces);
         found |= pieces.is_some();
         let missing = || ("agent not found".to_string(), None);
+        if let Some(installed) = &pieces {
+            healthy &= installed
+                .iter()
+                .all(|(status, fix)| fix.is_none() && !status.starts_with("disabled ("));
+        }
         let pieces =
             pieces.unwrap_or_else(|| [missing(), missing(), missing(), missing(), missing()]);
         for ((label, noun), (status, fix)) in LABELS.into_iter().zip(pieces) {
             out.push_str(&format!("  {label:<12}  {status}\n"));
-            if let Some(fix) = fix {
+            if doctor && status.starts_with("unreadable (") {
+                fixes.push_str(&format!(
+                    "\nRepair the unreadable settings for {name} before adding entries.\n"
+                ));
+            } else if doctor && status.starts_with("disabled (") {
+                fixes.push_str(&format!(
+                    "\nSet enabled = true on {name}’s Lore MCP server to reconnect.\n"
+                ));
+            } else if let Some(fix) = fix {
                 fixes.push_str(&format!("\nTo connect {name}'s {noun}, {fix}\n"));
             }
         }
@@ -223,7 +254,10 @@ fn report(exe: &str) -> String {
             "\nNeither agent was found. Install one, then run `lorectl connect` again.\n",
         );
     }
-    out + &fixes
+    Report {
+        text: out + &fixes,
+        healthy: healthy && found,
+    }
 }
 
 /// `piece` for hook `i`, reported as outdated when it is the tool hook, it is
