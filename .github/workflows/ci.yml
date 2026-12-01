@@ -28,6 +28,8 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - name: App launcher migration fixtures
+        run: python3 -B scripts/test-migrate-bundle-launcher.py
       - name: CLI installation and compatibility alias
         run: sh scripts/test-install-cli.sh
       - name: Toolchain pin is consistent
