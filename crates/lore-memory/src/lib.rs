@@ -49,7 +49,6 @@ pub mod review;
 pub mod session_start;
 pub mod shadow;
 pub mod shown;
-pub mod skill_use;
 pub mod usage;
 pub mod vault;
 pub mod vectors;
