@@ -125,3 +125,22 @@ fn owner_can_activate_only_a_passing_scope_and_only_new_batches_can_file() {
         [json!({"scope":f.scope.as_str(),"outcome":"enabled","policy_version":"own-words/old"})];
     assert!(active(&events, &f.scope).is_none());
 }
+
+#[test]
+fn final_filing_check_reconciles_a_withdrawal_committed_during_the_run() {
+    let id = "01JC8Z0000000000000000000A";
+    let f = Evidence::with_penultimate_turn(&format!(
+        "Stop applying Lore note {id} in this repository."
+    ));
+    lore_memory::policy_store::relocate(&f.vault, &f.archive).unwrap();
+    let (note, _) = f.vault.add(&format!("---\nid: {id}\ntype: convention\ntitle: Use staged releases\n---\nUse staged releases.\n")).unwrap();
+    assert!(note.contested_scopes.is_empty());
+    let p = f.proposal(67);
+    inbox::propose(&f.vault, p.clone()).unwrap();
+
+    file_current(&f.vault, &f.archive, &p, OffsetDateTime::now_utc()).unwrap();
+
+    let notes = f.vault.notes().unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].1.contested_scopes, vec![f.scope]);
+}

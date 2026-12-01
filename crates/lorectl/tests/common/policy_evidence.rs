@@ -38,6 +38,10 @@ pub(crate) struct Evidence {
 
 impl Evidence {
     pub(crate) fn new() -> Self {
+        Self::with_penultimate_turn("Always check fixture procedure number 66")
+    }
+
+    pub(crate) fn with_penultimate_turn(penultimate: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("codex/sessions");
         let day = root.join("2026/01/01");
@@ -49,7 +53,9 @@ impl Evidence {
         for i in 0..68 {
             let when = OffsetDateTime::now_utc() - Duration::days(2) + Duration::minutes(i);
             let ts = when.format(&Rfc3339).unwrap();
-            let rule = if i == 67 {
+            let rule = if i == 66 {
+                penultimate.to_owned()
+            } else if i == 67 {
                 "Always verify reproducible binary signatures".into()
             } else {
                 format!("Always check fixture procedure number {i}")
