@@ -644,8 +644,7 @@ fn mem_add_from_inside_a_git_hook_commits_to_the_vault() {
 
 #[test]
 fn the_global_json_flag_reaches_recall_and_eval() {
-    // `lorectl --json mem inbox` and `lorectl --json mem mine` print JSON, so
-    // recall and eval must too, not only with the flag after the subcommand.
+    // The global flag works before the command as well as after the subcommand.
     let (dir, vault) = init();
     for sub in ["recall", "eval"] {
         let out = Command::new(env!("CARGO_BIN_EXE_lorectl"))
@@ -707,7 +706,6 @@ fn mem_subcommands_accept_trailing_archive_flag() {
 
     for sub in [
         vec!["show", "worktrees-share-refs"],
-        vec!["mine"],
         vec!["eval"],
         vec!["inbox"],
         vec!["enforce-check"],
@@ -717,4 +715,14 @@ fn mem_subcommands_accept_trailing_archive_flag() {
         let out = lorectl(&vault, &args);
         assert_eq!(code(&out), 0, "{:?}: {}", sub, stderr(&out));
     }
+}
+
+#[test]
+fn mem_mine_is_no_longer_a_subcommand() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path().join("vault");
+    let out = lorectl(&vault, &["mine"]);
+    assert_eq!(code(&out), 1);
+    assert!(stderr(&out).contains("unknown mem subcommand `mine`"));
+    assert!(!vault.exists());
 }
