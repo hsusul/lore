@@ -46,3 +46,4 @@ pub mod shadow;
 pub mod shown;
 pub mod skill_use;
 pub mod vault;
+pub mod vectors;

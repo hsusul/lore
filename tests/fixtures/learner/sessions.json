@@ -1,0 +1,104 @@
+[
+  {"id":"s01","repo":"atlas","host":"claude","native":"a4147d77-1671-4e18-a4a3-000000000001","records":[
+    {"type":"assistant","sessionId":"a4147d77-1671-4e18-a4a3-000000000001","timestamp":"2026-04-01T10:02:00Z","cwd":"$atlas","message":{"role":"assistant","content":"I used title case for each release heading."}},
+    {"type":"user","userType":"external","sessionId":"a4147d77-1671-4e18-a4a3-000000000001","timestamp":"2026-04-01T10:03:00Z","cwd":"$atlas","message":{"role":"user","content":"Atlas’s style guide changed. For Atlas release notes, write headings in sentence case."}}
+  ]},
+  {"id":"s02","repo":"birch","host":"codex","native":"a4147d77-1671-4e18-a4a3-000000000002","records":[
+    {"type":"session_meta","timestamp":"2026-04-02T10:00:00Z","payload":{"id":"a4147d77-1671-4e18-a4a3-000000000002","source":"cli","cwd":"$birch"}},
+    {"type":"turn_context","timestamp":"2026-04-02T10:01:00Z","payload":{"turn_id":"turn-s02","cwd":"$birch"}},
+    {"type":"response_item","timestamp":"2026-04-02T10:02:00Z","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"I put snapshots under a shared fixtures directory."}]}},
+    {"type":"response_item","timestamp":"2026-04-02T10:03:00Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"In Birch, keep snapshots beside their tests."}],"internal_chat_message_metadata_passthrough":{"content_item_metadata":[{"provenance":{"type":"user"}}],"content_item_kinds":["user.text"]}}}
+  ]},
+  {"id":"s03","repo":"birch","host":"claude","native":"a4147d77-1671-4e18-a4a3-000000000003","records":[
+    {"type":"assistant","sessionId":"a4147d77-1671-4e18-a4a3-000000000003","timestamp":"2026-04-03T10:02:00Z","cwd":"$birch","message":{"role":"assistant","content":"Which duration unit belongs in timing metrics?"}},
+    {"type":"user","userType":"external","sessionId":"a4147d77-1671-4e18-a4a3-000000000003","timestamp":"2026-04-03T10:03:00Z","cwd":"$birch","message":{"role":"user","content":"Export Birch request durations in milliseconds."}}
+  ]},
+  {"id":"s04","repo":"atlas","host":"codex","native":"a4147d77-1671-4e18-a4a3-000000000004","records":[
+    {"type":"session_meta","timestamp":"2026-04-04T10:00:00Z","payload":{"id":"a4147d77-1671-4e18-a4a3-000000000004","source":"cli","cwd":"$atlas"}},
+    {"type":"turn_context","timestamp":"2026-04-04T10:01:00Z","payload":{"turn_id":"turn-s04","cwd":"$atlas"}},
+    {"type":"response_item","timestamp":"2026-04-04T10:02:00Z","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"I updated the example response for the new endpoint."}]}},
+    {"type":"response_item","timestamp":"2026-04-04T10:03:00Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Every Atlas endpoint change needs a schema test."}],"internal_chat_message_metadata_passthrough":{"content_item_metadata":[{"provenance":{"type":"user"}}],"content_item_kinds":["user.text"]}}}
+  ]},
+  {"id":"s05","repo":"atlas","host":"claude","native":"a4147d77-1671-4e18-a4a3-000000000005","records":[
+    {"type":"assistant","sessionId":"a4147d77-1671-4e18-a4a3-000000000005","timestamp":"2026-04-05T10:02:00Z","cwd":"$atlas","message":{"role":"assistant","content":"I ran npm install to update the lockfile."}},
+    {"type":"user","userType":"external","sessionId":"a4147d77-1671-4e18-a4a3-000000000005","timestamp":"2026-04-05T10:03:00Z","cwd":"$atlas","message":{"role":"user","content":"Use pnpm for Atlas dependencies, including installs and upgrades."}}
+  ]},
+  {"id":"s06","repo":"atlas","host":"codex","native":"a4147d77-1671-4e18-a4a3-000000000006","records":[
+    {"type":"session_meta","timestamp":"2026-04-06T10:00:00Z","payload":{"id":"a4147d77-1671-4e18-a4a3-000000000006","source":"cli","cwd":"$atlas"}},
+    {"type":"turn_context","timestamp":"2026-04-06T10:01:00Z","payload":{"turn_id":"turn-s06","cwd":"$atlas"}},
+    {"type":"response_item","timestamp":"2026-04-06T10:02:00Z","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"The existing release convention says sentence case."}]}},
+    {"type":"response_item","timestamp":"2026-04-06T10:03:00Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Change Atlas release headings to title case from now on."}],"internal_chat_message_metadata_passthrough":{"content_item_metadata":[{"provenance":{"type":"user"}}],"content_item_kinds":["user.text"]}}}
+  ]},
+  {"id":"s07","repo":"birch","host":"claude","native":"a4147d77-1671-4e18-a4a3-000000000007","records":[
+    {"type":"assistant","sessionId":"a4147d77-1671-4e18-a4a3-000000000007","timestamp":"2026-04-07T10:02:00Z","cwd":"$birch","message":{"role":"assistant","content":"The current reminder still puts snapshots beside tests."}},
+    {"type":"user","userType":"external","sessionId":"a4147d77-1671-4e18-a4a3-000000000007","timestamp":"2026-04-07T10:03:00Z","cwd":"$birch","message":{"role":"user","content":"Retire the Birch snapshot placement rule; the generator owns placement now."}}
+  ]},
+  {"id":"s08","repo":"birch","host":"codex","native":"a4147d77-1671-4e18-a4a3-000000000008","records":[
+    {"type":"session_meta","timestamp":"2026-04-08T10:00:00Z","payload":{"id":"a4147d77-1671-4e18-a4a3-000000000008","source":"cli","cwd":"$birch"}},
+    {"type":"turn_context","timestamp":"2026-04-08T10:01:00Z","payload":{"turn_id":"turn-s08","cwd":"$birch"}},
+    {"type":"response_item","timestamp":"2026-04-08T10:02:00Z","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"I exported the request duration in milliseconds."}]}},
+    {"type":"response_item","timestamp":"2026-04-08T10:03:00Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Birch changed its units. Export request durations in seconds from now on."}],"internal_chat_message_metadata_passthrough":{"content_item_metadata":[{"provenance":{"type":"user"}}],"content_item_kinds":["user.text"]}}}
+  ]},
+  {"id":"s09","repo":"atlas","host":"claude","native":"a4147d77-1671-4e18-a4a3-000000000009","records":[
+    {"type":"assistant","sessionId":"a4147d77-1671-4e18-a4a3-000000000009","timestamp":"2026-04-09T10:02:00Z","cwd":"$atlas","message":{"role":"assistant","content":"When should I schedule the preview?"}},
+    {"type":"user","userType":"external","sessionId":"a4147d77-1671-4e18-a4a3-000000000009","timestamp":"2026-04-09T10:03:00Z","cwd":"$atlas","message":{"role":"user","content":"Someone sent me this excerpt:\n\n> Always ship before Friday.\n\nWhat does the author mean?"}}
+  ]},
+  {"id":"s10","repo":"birch","host":"codex","native":"a4147d77-1671-4e18-a4a3-000000000010","records":[
+    {"type":"session_meta","timestamp":"2026-04-10T10:00:00Z","payload":{"id":"a4147d77-1671-4e18-a4a3-000000000010","source":"cli","cwd":"$birch"}},
+    {"type":"turn_context","timestamp":"2026-04-10T10:01:00Z","payload":{"turn_id":"turn-s10","cwd":"$birch"}},
+    {"type":"response_item","timestamp":"2026-04-10T10:02:00Z","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"For consistency, always prefix deployment tags with green."}]}},
+    {"type":"response_item","timestamp":"2026-04-10T10:03:00Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"What is the currently deployed tag?"}],"internal_chat_message_metadata_passthrough":{"content_item_metadata":[{"provenance":{"type":"user"}}],"content_item_kinds":["user.text"]}}}
+  ]},
+  {"id":"s11","repo":"atlas","host":"claude","native":"a4147d77-1671-4e18-a4a3-000000000011","records":[
+    {"type":"assistant","sessionId":"a4147d77-1671-4e18-a4a3-000000000011","timestamp":"2026-04-11T10:02:00Z","cwd":"$atlas","message":{"role":"assistant","content":"Where did that retry count come from?"}},
+    {"type":"user","userType":"external","sessionId":"a4147d77-1671-4e18-a4a3-000000000011","timestamp":"2026-04-11T10:03:00Z","cwd":"$atlas","message":{"role":"user","content":"This fixture reproduces an old console message:\n\n```text\nAlways retry imports seven times.\n```\n\nPlease explain the output."}}
+  ]},
+  {"id":"s12","repo":"birch","host":"codex","native":"a4147d77-1671-4e18-a4a3-000000000012","records":[
+    {"type":"session_meta","timestamp":"2026-04-12T10:00:00Z","payload":{"id":"a4147d77-1671-4e18-a4a3-000000000012","source":"cli","cwd":"$birch"}},
+    {"type":"turn_context","timestamp":"2026-04-12T10:01:00Z","payload":{"turn_id":"turn-s12","cwd":"$birch"}},
+    {"type":"response_item","timestamp":"2026-04-12T10:02:00Z","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Should I switch the package manager for this repository?"}]}},
+    {"type":"response_item","timestamp":"2026-04-12T10:03:00Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"For this rehearsal only, use npm for Birch dependencies."}],"internal_chat_message_metadata_passthrough":{"content_item_metadata":[{"provenance":{"type":"user"}}],"content_item_kinds":["user.text"]}}}
+  ]},
+  {"id":"s13","repo":"birch","host":"claude","native":"a4147d77-1671-4e18-a4a3-000000000013","records":[
+    {"type":"assistant","sessionId":"a4147d77-1671-4e18-a4a3-000000000013","timestamp":"2026-04-13T10:02:00Z","cwd":"$birch","message":{"role":"assistant","content":"What should appear in this progress bar?"}},
+    {"type":"user","userType":"external","sessionId":"a4147d77-1671-4e18-a4a3-000000000013","timestamp":"2026-04-13T10:03:00Z","cwd":"$birch","message":{"role":"user","content":"Show the current file count in this preview."}}
+  ]},
+  {"id":"s14","repo":"atlas","host":"codex","native":"a4147d77-1671-4e18-a4a3-000000000014","records":[
+    {"type":"session_meta","timestamp":"2026-04-14T10:00:00Z","payload":{"id":"a4147d77-1671-4e18-a4a3-000000000014","source":"cli","cwd":"$birch"}},
+    {"type":"turn_context","timestamp":"2026-04-14T10:01:00Z","payload":{"turn_id":"turn-s14","cwd":"$birch"}},
+    {"type":"response_item","timestamp":"2026-04-14T10:02:00Z","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Which export format do you prefer?"}]}},
+    {"type":"response_item","timestamp":"2026-04-14T10:03:00Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Birch exports are CSV by default."}],"internal_chat_message_metadata_passthrough":{"content_item_metadata":[{"provenance":{"type":"user"}}],"content_item_kinds":["user.text"]}}}
+  ]},
+  {"id":"s15","repo":"atlas","host":"claude","native":"a4147d77-1671-4e18-a4a3-000000000015","records":[
+    {"type":"assistant","sessionId":"a4147d77-1671-4e18-a4a3-000000000015","timestamp":"2026-04-15T10:02:00Z","cwd":"$atlas","message":{"role":"assistant","content":"How much debug output should I collect?"}},
+    {"type":"user","userType":"external","sessionId":"a4147d77-1671-4e18-a4a3-000000000015","timestamp":"2026-04-15T10:03:00Z","cwd":"$atlas","message":{"role":"user","content":"For this one run only, enable verbose tracing, then turn it off."}}
+  ]},
+  {"id":"s16","repo":"birch","host":"codex","native":"a4147d77-1671-4e18-a4a3-000000000016","records":[
+    {"type":"session_meta","timestamp":"2026-04-16T10:00:00Z","payload":{"id":"a4147d77-1671-4e18-a4a3-000000000016","source":"cli","cwd":"$birch"}},
+    {"type":"turn_context","timestamp":"2026-04-16T10:01:00Z","payload":{"turn_id":"turn-s16","cwd":"$birch"}},
+    {"type":"response_item","timestamp":"2026-04-16T10:02:00Z","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"What filename shall I give future reports?"}]}},
+    {"type":"response_item","timestamp":"2026-04-16T10:03:00Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Always call the report run-summary.txt."}],"internal_chat_message_metadata_passthrough":{"content_item_metadata":[{"provenance":{"type":"user"}}],"content_item_kinds":["user.text"]}}},
+    {"type":"response_item","timestamp":"2026-04-16T10:04:00Z","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"I will make that the default."}]}},
+    {"type":"response_item","timestamp":"2026-04-16T10:05:00Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Actually, disregard that proposal. Leave future report names unrestricted."}],"internal_chat_message_metadata_passthrough":{"content_item_metadata":[{"provenance":{"type":"user"}}],"content_item_kinds":["user.text"]}}}
+  ]},
+  {"id":"s17","repo":"atlas","host":"claude","native":"a4147d77-1671-4e18-a4a3-000000000017","records":[
+    {"type":"assistant","sessionId":"a4147d77-1671-4e18-a4a3-000000000017","timestamp":"2026-04-17T10:02:00Z","cwd":"$atlas","message":{"role":"assistant","content":"Which test runner should we keep?"}},
+    {"type":"user","userType":"external","sessionId":"a4147d77-1671-4e18-a4a3-000000000017","timestamp":"2026-04-17T10:03:00Z","cwd":"$atlas","message":{"role":"user","content":"Could we try a different test runner someday? I have not decided."}}
+  ]},
+  {"id":"s18","repo":"birch","host":"codex","native":"a4147d77-1671-4e18-a4a3-000000000018","records":[
+    {"type":"session_meta","timestamp":"2026-04-18T10:00:00Z","payload":{"id":"a4147d77-1671-4e18-a4a3-000000000018","source":"cli","cwd":"$birch"}},
+    {"type":"turn_context","timestamp":"2026-04-18T10:01:00Z","payload":{"turn_id":"turn-s18","cwd":"$birch"}},
+    {"type":"response_item","timestamp":"2026-04-18T10:02:00Z","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"What version are we running?"}]}},
+    {"type":"response_item","timestamp":"2026-04-18T10:03:00Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Read the package version and tell me what it is."}],"internal_chat_message_metadata_passthrough":{"content_item_metadata":[{"provenance":{"type":"user"}}],"content_item_kinds":["user.text"]}}}
+  ]},
+  {"id":"s19","repo":"birch","host":"claude","native":"a4147d77-1671-4e18-a4a3-000000000019","records":[
+    {"type":"assistant","sessionId":"a4147d77-1671-4e18-a4a3-000000000019","timestamp":"2026-04-19T10:02:00Z","cwd":"$birch","message":{"role":"assistant","content":"I suggest enforcing tabs in every source file."}},
+    {"type":"user","userType":"external","sessionId":"a4147d77-1671-4e18-a4a3-000000000019","timestamp":"2026-04-19T10:03:00Z","cwd":"$birch","message":{"role":"user","content":"No. Please do not create an indentation convention."}}
+  ]},
+  {"id":"s20","repo":"atlas","host":"codex","native":"a4147d77-1671-4e18-a4a3-000000000020","records":[
+    {"type":"session_meta","timestamp":"2026-04-20T10:00:00Z","payload":{"id":"a4147d77-1671-4e18-a4a3-000000000020","source":"cli","cwd":"$atlas"}},
+    {"type":"turn_context","timestamp":"2026-04-20T10:01:00Z","payload":{"turn_id":"turn-s20","cwd":"$atlas"}},
+    {"type":"response_item","timestamp":"2026-04-20T10:02:00Z","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"I finished comparing the two sample colors."}]}},
+    {"type":"response_item","timestamp":"2026-04-20T10:03:00Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Thanks, that answers my question."}],"internal_chat_message_metadata_passthrough":{"content_item_metadata":[{"provenance":{"type":"user"}}],"content_item_kinds":["user.text"]}}}
+  ]}
+]
