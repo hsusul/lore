@@ -56,7 +56,7 @@ base="https://github.com/hsusul/lore/releases/download/$version"
 )
 ```
 
-Put `$HOME/.local/bin` on your shell and agent launchers’ `PATH`. Run `lorectl init` to create the vault at `~/Lore` and scan recent sessions. By default it looks back 30 days and spends up to one minute scanning. Run `lorectl search "retry agent:codex"` to find a past conversation, or `lorectl connect` to see how to connect Claude Code and Codex. Use `lorectl --help` to see the commands in your installed version.
+Put `$HOME/.local/bin` on your shell and agent launchers’ `PATH`. Use `lorectl --help` to see the commands in your installed version. For the current Markdown vault setup and session learner, follow the source-build steps below.
 
 ### Use the current session learner
 
@@ -67,6 +67,8 @@ cargo build --release --locked -p lorectl &&
   sh scripts/install-cli.sh target/release/lorectl "$HOME/.local/bin"
 export PATH="$HOME/.local/bin:$PATH"
 ```
+
+Run `lorectl init` to create the Markdown vault at `~/Lore` or reuse an existing vault. Use `--vault DIR` or set `LORE_VAULT_DIR` for a custom location.
 
 Run `lore install` to connect the agents it detects. It backs up existing configuration files before changing them and initializes the vault if needed. Claude Code and Codex get hooks and MCP tools. Cursor, Gemini CLI, and OpenCode get the MCP tools. In Codex, open `/hooks` to review and approve the new hooks. Run `lore doctor` to check Claude Code and Codex configuration and hook approvals.
 
@@ -104,7 +106,7 @@ A large history takes a while to scan the first time. `lorectl scan --since 30d`
 
 The archive is a SQLite database named `lore.db` with `blobs` beside it. It lives in the platform data directory under `dev.lore.app`. `LORE_ARCHIVE_DIR` or `--archive <DIR>` moves it. The path must be absolute.
 
-A newer build upgrades an older archive on its first scan, and commands that only read refuse it until then (exit 4). Before an upgrade that older builds cannot read back, it backs the archive up into `backups/` beside it. Backups are integrity-checked, then stored zstd-compressed as `lore-<time>-<n>.db.zst` (about 2.2x smaller); plain `.db` backups from earlier builds still restore and age out under the same retention (newest 7 by default). Taking a backup needs free space for one uncompressed copy of the archive plus the compressed file. Lore stores each attachment body and tool output once, and stores message bodies zstd-compressed. New sessions are stored that way. Sessions an older build stored are converted after a scan that finished, by `lorectl scan` (after a backup; `--no-compact` skips it). `lorectl init` does not convert them.
+A newer build upgrades an older archive on its first scan, and commands that only read refuse it until then (exit 4). Before an upgrade that older builds cannot read back, it backs the archive up into `backups/` beside it. Backups are integrity-checked, then stored zstd-compressed as `lore-<time>-<n>.db.zst` (about 2.2x smaller); plain `.db` backups from earlier builds still restore and age out under the same retention (newest 7 by default). Taking a backup needs free space for one uncompressed copy of the archive plus the compressed file. Lore stores each attachment body and tool output once, and stores message bodies zstd-compressed. New sessions are stored that way. Sessions an older build stored are converted after a scan that finished, by `lorectl scan` (after a backup; `--no-compact` skips it).
 
 ```bash
 lorectl scan
