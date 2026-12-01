@@ -1,5 +1,6 @@
 //! Headless maintenance of an existing archive.
 use std::io::IsTerminal;
+use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 use lore_core::adapters::AdapterRegistry;
@@ -17,6 +18,7 @@ Archive maintenance (lorectl archive <SUBCOMMAND> [--archive <DIR>]):
     add-root AGENT PATH         Add a custom transcript root
     remove-root AGENT PATH      Remove a custom transcript root
     backup                      Back up the database using the saved retention
+    backup-schedule [INTERVAL [KEEP]]   Show or set off, daily, or weekly (keep 1–100)
     snapshot NEW_DIR            Copy database and referenced blobs to a new archive
     maintain                    Run a due backup and compact the archive
     forget SESSION_ID           Forget one session (terminal required)
@@ -28,6 +30,9 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
     let db = dir.join(ARCHIVE_DB_FILENAME);
     let command = invocation.operand.as_deref().unwrap_or_default();
     let args = &invocation.rest;
+    if command == "backup-schedule" {
+        return backup_schedule(&dir, args, invocation.json);
+    }
     let registry = AdapterRegistry::v0();
     match (command, args.as_slice()) {
         ("roots" | "add-root" | "remove-root", [agent, ..]) if registry.get(agent).is_none() => {
@@ -87,6 +92,51 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
             );
         }
         _ => unreachable!(),
+    }
+    Ok(exit::OK)
+}
+
+fn backup_schedule(dir: &Path, args: &[String], json: bool) -> Result<u8, CliError> {
+    let db = dir.join(ARCHIVE_DB_FILENAME);
+    let schedule = if args.is_empty() {
+        backup::read_schedule(&storage::open_read_only(&db)?)?
+    } else {
+        let interval = backup::BackupInterval::parse(&args[0]);
+        if args.len() > 2 || args[0] != interval.as_str() {
+            return Err(CliError::Usage(USAGE.into()));
+        }
+        let keep = args
+            .get(1)
+            .map(|value| {
+                value
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| (1..=100).contains(n))
+                    .ok_or_else(|| {
+                        CliError::Usage("backup retention must be between 1 and 100".into())
+                    })
+            })
+            .transpose()?;
+        drop(storage::open_read_only(&db)?);
+        let _writer = ScanLock::acquire(dir)?;
+        let mut conn = storage::open(&db)?;
+        let tx = conn.transaction().map_err(storage::StorageError::from)?;
+        let mut schedule = backup::read_schedule(&tx)?;
+        schedule.interval = interval;
+        if let Some(keep) = keep {
+            schedule.keep = keep;
+        }
+        backup::write_schedule(&tx, schedule)?;
+        tx.commit().map_err(storage::StorageError::from)?;
+        schedule
+    };
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({"interval": schedule.interval.as_str(), "keep": schedule.keep})
+        );
+    } else {
+        println!("{} (keep {})", schedule.interval, schedule.keep);
     }
     Ok(exit::OK)
 }
