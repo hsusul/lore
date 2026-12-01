@@ -21,6 +21,7 @@ mod eval;
 mod exit;
 mod help;
 mod hook;
+mod ingest;
 mod init;
 mod mcp;
 mod mem;
@@ -79,6 +80,7 @@ fn run() -> Result<u8, CliError> {
         Action::Run(cli::Command::Archive) => archive::run(&invocation),
         Action::Run(cli::Command::Init) => init::run(&invocation),
         Action::Run(cli::Command::Scan) => scan::run(&invocation),
+        Action::Run(cli::Command::Ingest) => ingest::run(&invocation),
         Action::Run(cli::Command::Status) => status::run(&invocation),
         Action::Run(cli::Command::Hook) => hook::run(&invocation),
         Action::Run(cli::Command::Mcp) => mcp::run(&invocation),

@@ -1,10 +1,17 @@
 {
-  "description": "Lore memory notes for the repository at session start, for each prompt, and before an edit, and a deny for a tool call an accepted note's rule matches.",
+  "description": "Lore memory notes for the repository at session start, for each prompt, and before an edit, a deny for a tool call an accepted note's rule matches, and the ended session queued for the archive.",
   "hooks": {
     "SessionStart": [
       {
         "hooks": [
           { "type": "command", "command": "lorectl hook session-start", "timeout": 10 }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          { "type": "command", "command": "lorectl hook session-end", "timeout": 3 }
         ]
       }
     ],
