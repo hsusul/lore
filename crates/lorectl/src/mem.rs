@@ -47,6 +47,9 @@ Memory (lorectl mem <SUBCOMMAND> [--vault <DIR>]):
     accept <ID>       Write a proposal as a note, one commit [--as <slug>];
                       needs a terminal on stdin
     reject <ID>       Decline a proposal --reason <TEXT>; the vault is untouched
+    contest-sync      Apply verified archived withdrawals
+    contest <NOTE>    Suspend the note in --scope global|repo:<key> --reason <TEXT>
+    resolve-contest <NOTE>  Resume it in that scope; both commands need a terminal
     retire <NOTE>     Mark a note retired --reason <TEXT>, one commit; needs
                       a terminal on stdin
     mine              Lessons from corrections and rules you gave agents,

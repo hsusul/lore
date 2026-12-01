@@ -147,6 +147,7 @@ impl Proposal {
             scope: self.scope.clone(),
             repo: None,
             status: Status::Active,
+            contested_scopes: Vec::new(),
             anchors: self.anchors.clone(),
             relations,
             sources: vec![self.source()],
