@@ -70,7 +70,7 @@ pub(super) struct ReceiptSource {
 }
 
 impl ReceiptSource {
-    fn key(&self, repo: &str, agent: &str, session: &str) -> String {
+    pub(crate) fn key(&self, repo: &str, agent: &str, session: &str) -> String {
         // A physical line moves when a transcript gains a prefix. Keep it only as a locator.
         let record = match &self.record_id {
             Some(id) => json!(["id", id]),
