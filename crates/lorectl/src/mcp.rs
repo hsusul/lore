@@ -617,13 +617,13 @@ fn read_session(ctx: &Ctx, arguments: &Value) -> Result<Value, Value> {
         if budget == 0 {
             break;
         }
-        let rest: Vec<char> = document.text.chars().skip(skip).collect();
-        let taken = rest.len().min(budget);
-        let text: String = rest[..taken].iter().collect();
+        let mut rest = document.text.chars().skip(skip);
+        let text: String = rest.by_ref().take(budget).collect();
+        let taken = text.chars().count();
         budget -= taken;
         last_id = Some(document.id);
         let mut entry = json!({ "label": document.label, "text": text });
-        if taken < rest.len() {
+        if rest.next().is_some() {
             entry["truncated"] = json!(true);
             cut = Some((document.id, skip + taken));
         }
