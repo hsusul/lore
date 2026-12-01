@@ -6,16 +6,15 @@
 
 use std::path::Path;
 use std::process::Command;
-use std::time::Duration;
 
 use lore_core::adapters::codex::CodexAdapter;
 use lore_core::adapters::{AdapterRegistry, DiscoveryRoots};
 use lore_core::discovery::DiscoveryConfig;
 use lore_core::enrich::enrich_session;
 use lore_core::ingest::persist_session;
-use lore_core::pipeline::{NullSink, Pipeline, ProgressEvent};
+use lore_core::pipeline::{NullSink, Pipeline};
 use lore_core::storage::blob::BlobStore;
-use lore_core::worker::{spawn, WorkerConfig};
+use lore_core::worker::WorkerConfig;
 use rusqlite::Connection;
 
 fn git_raw(dir: &Path, args: &[&str]) -> std::process::Output {
@@ -138,16 +137,8 @@ fn reverify_job_enqueues_drains_and_is_idempotent() {
 }
 
 /// A `Send` sink that forwards events, so the test can tell when a scan ends.
-struct ChannelSink(std::sync::mpsc::Sender<ProgressEvent>);
-
-impl lore_core::pipeline::ProgressSink for ChannelSink {
-    fn emit(&self, event: ProgressEvent) {
-        let _ = self.0.send(event);
-    }
-}
-
 #[test]
-fn worker_shuts_down_cleanly_with_a_reverify_job_queued() {
+fn scan_drains_a_queued_reverify_job() {
     let repo = tempfile::tempdir().unwrap();
     init_repo(repo.path());
     let head = git_out(repo.path(), &["rev-parse", "HEAD"]);
@@ -156,8 +147,7 @@ fn worker_shuts_down_cleanly_with_a_reverify_job_queued() {
     let db_path = db_dir.path().join("lore.db");
     let (_bd, blobs) = blobs();
 
-    // Pin both adapters to empty roots so the worker's initial scan never
-    // touches real history.
+    // Confine the scan to empty fixture roots.
     let mut config = DiscoveryConfig::new();
     config.set_roots(
         "claude-code",
@@ -171,29 +161,22 @@ fn worker_shuts_down_cleanly_with_a_reverify_job_queued() {
     // Persist + enrich + enqueue on a peer connection to the same DB file.
     {
         let peer = lore_core::storage::open(&db_path).unwrap();
-        let _sid = persist_and_enrich(&peer, &blobs, repo.path(), &head);
         let registry = AdapterRegistry::v0();
         let pipeline = Pipeline::new(&peer, &registry, &blobs, &config, 128);
+        assert_eq!(pipeline.enqueue_reverify().unwrap(), 0);
+        let _sid = persist_and_enrich(&peer, &blobs, repo.path(), &head);
         assert_eq!(pipeline.enqueue_reverify().unwrap(), 1);
     }
 
-    // Spawn the worker and shut it down once the initial scan ends, since a
-    // shutdown cuts a scan short. That scan's drain completes the reverify job.
-    let cfg = WorkerConfig {
-        idle_poll: Duration::from_secs(3600),
-        ..WorkerConfig::default()
-    };
-    let worker =
-        lore_core::worker::open_worker(&db_path, AdapterRegistry::v0(), blobs, config, cfg)
-            .unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let handle = spawn(worker, None, ChannelSink(tx));
-    while let Ok(event) = rx.recv() {
-        if matches!(event, ProgressEvent::ScanFinished) {
-            break;
-        }
-    }
-    handle.shutdown();
+    let worker = lore_core::worker::open_worker(
+        &db_path,
+        AdapterRegistry::v0(),
+        blobs,
+        config,
+        WorkerConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(worker.scan(&NullSink).unwrap().reverified, 1);
 
     let check = lore_core::storage::open(&db_path).unwrap();
     assert_eq!(
@@ -202,7 +185,7 @@ fn worker_shuts_down_cleanly_with_a_reverify_job_queued() {
                 .get(0))
             .unwrap(),
         0,
-        "no job left running after a clean shutdown"
+        "no job left running after the scan"
     );
     assert_eq!(job_count(&check, "reverify", "done"), 1);
     assert_eq!(

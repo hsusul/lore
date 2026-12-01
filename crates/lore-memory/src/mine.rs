@@ -250,8 +250,6 @@ pub(crate) struct Turn {
 pub(crate) struct Invoked {
     pub(crate) session: String,
     pub(crate) seq: i64,
-    pub(crate) at_ms: Option<i64>,
-    pub(crate) name: String,
     /// Whether the person typed words after the command, which the turn's
     /// text then holds: see [`command_args`].
     pub(crate) typed: bool,
@@ -657,12 +655,10 @@ fn collect_turns(
     let mut invoked = Vec::new();
     for turn in &mut turns {
         let args = turn.user.then(|| command_args(&turn.text)).flatten();
-        if let Some(name) = turn.user.then(|| invoked_name(&turn.text)).flatten() {
+        if turn.user && invoked_name(&turn.text).is_some() {
             invoked.push(Invoked {
                 session: turn.session.clone(),
                 seq: turn.seq,
-                at_ms: turn.at_ms,
-                name,
                 typed: args.is_some(),
             });
         }

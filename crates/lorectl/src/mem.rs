@@ -43,9 +43,6 @@ Memory (lorectl mem <SUBCOMMAND> [--vault <DIR>]):
     undo [ID]         Withdraw one policy filing, preserving later edits
     policy-store [DIR] Show or move the policy journal and shadow sample to an existing SSD directory
     allow-refiling ID Lift an undo suppression from an owner terminal
-    contest-sync      Apply verified archived withdrawals
-    contest <NOTE>    Suspend the note in --scope global|repo:<key> --reason <TEXT>
-    resolve-contest <NOTE>  Resume it in that scope; both commands need a terminal
     retire <NOTE>     Mark a note retired --reason <TEXT>, one commit; needs
                       a terminal on stdin
     enforce-check     Each active note's `enforce` rule, and matches among native
@@ -179,14 +176,8 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
     if sub == "enforce-check" {
         return crate::enforce_check::run(invocation, USAGE);
     }
-    if crate::review::SUBCOMMANDS.contains(&sub) {
-        return crate::review::run(
-            sub,
-            &invocation.rest,
-            USAGE,
-            invocation.archive.as_deref(),
-            invocation.vault.as_deref(),
-        );
+    if sub == "retire" {
+        return crate::review::retire(&invocation.rest, USAGE, invocation.vault.as_deref());
     }
     let args = parse(sub, &invocation.rest, invocation.vault.as_deref())?;
     let Some(sub) = args.sub else {

@@ -56,7 +56,7 @@ base="https://github.com/hsusul/lore/releases/download/$version"
 )
 ```
 
-Put `$HOME/.local/bin` on your shell and agent launchers’ `PATH`. Run `lorectl init` to create the vault at `~/Lore` and scan recent sessions. By default it looks back 30 days and spends up to one minute scanning. Run `lorectl search "retry agent:codex"` to find a past conversation, or `lorectl connect` to see how to connect Claude Code and Codex. Use `lorectl --help` to see the commands in your installed version.
+Put `$HOME/.local/bin` on your shell and agent launchers’ `PATH`. Use `lorectl --help` to see the commands in your installed version. For the current Markdown vault setup and session learner, follow the source-build steps below.
 
 ### Use the current session learner
 
@@ -68,12 +68,17 @@ cargo build --release --locked -p lorectl &&
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
+Run `lorectl init` to create the Markdown vault at `~/Lore` or reuse an existing vault. Use `--vault DIR` or set `LORE_VAULT_DIR` for a custom location.
+
 Run `lore install` to connect the agents it detects. It backs up existing configuration files before changing them and initializes the vault if needed. Claude Code and Codex get hooks and MCP tools. Cursor, Gemini CLI, and OpenCode get the MCP tools. In Codex, open `/hooks` to review and approve the new hooks. Run `lore doctor` to check Claude Code and Codex configuration and hook approvals.
 
 At the end of a Claude Code or Codex session, the learner sends transcript excerpts and relevant notes to your configured agent using your login. It can add, update, or retire a repository note after matching a quote to your words in the transcript. Later sessions can recall the note at startup, on a matching prompt, or before editing an anchored file. [Privacy](#privacy)
 
 | To do this | Run |
 | --- | --- |
+| Learn from one completed transcript | `lore learn TRANSCRIPT` |
+| Catch up on missed native sessions | `lore learn --catch-up` |
+| Check a native transcript's format | `lore doctor --file TRANSCRIPT` |
 | See what the learner changed and why | `lore log` |
 | See the active notes for the current repository | `lore mem recall` |
 | Reverse the latest learned change for a specific note | `lore undo NOTE_ID` |
@@ -94,7 +99,7 @@ Check Claude Code's `~/.claude.json` and `~/.claude/settings.json` and Codex's `
 
 ### Before removing the desktop app
 
-Rehearse both agents with the app closed. Check session start, prompt recall, pre-tool enforcement, session-end ingest, MCP and a due lesson batch. Back up the vault including its Git history, inbox and policy-store pointer. Back up the bound policy directory and the lesson journal and staging data beside the archive when the worker is idle. Keep the Application Support symlink when removing the app bundle.
+Rehearse both agents with the app closed. Check session start, prompt recall, pre-tool enforcement, session-end learning, MCP and a due lesson batch. Back up the vault including its Git history, inbox and policy-store pointer. Back up the bound policy directory and the lesson journal and staging data beside the archive when the worker is idle. Keep the Application Support symlink when removing the app bundle.
 
 ## The archive
 
@@ -104,13 +109,12 @@ A large history takes a while to scan the first time. `lorectl scan --since 30d`
 
 The archive is a SQLite database named `lore.db` with `blobs` beside it. It lives in the platform data directory under `dev.lore.app`. `LORE_ARCHIVE_DIR` or `--archive <DIR>` moves it. The path must be absolute.
 
-A newer build upgrades an older archive on its first scan, and commands that only read refuse it until then (exit 4). Before an upgrade that older builds cannot read back, it backs the archive up into `backups/` beside it. Backups are integrity-checked, then stored zstd-compressed as `lore-<time>-<n>.db.zst` (about 2.2x smaller); plain `.db` backups from earlier builds still restore and age out under the same retention (newest 7 by default). Taking a backup needs free space for one uncompressed copy of the archive plus the compressed file. Lore stores each attachment body and tool output once, and stores message bodies zstd-compressed. New sessions are stored that way. Sessions an older build stored are converted after a scan that finished, by `lorectl scan` (after a backup; `--no-compact` skips it). `lorectl init` does not convert them.
+A newer build upgrades an older archive on its first scan, and commands that only read refuse it until then (exit 4). Before an upgrade that older builds cannot read back, it backs the archive up into `backups/` beside it. Backups are integrity-checked, then stored zstd-compressed as `lore-<time>-<n>.db.zst` (about 2.2x smaller); plain `.db` backups from earlier builds still restore and age out under the same retention (newest 7 by default). Taking a backup needs free space for one uncompressed copy of the archive plus the compressed file. Lore stores each attachment body and tool output once, and stores message bodies zstd-compressed. New sessions are stored that way. Sessions an older build stored are converted after a scan that finished, by `lorectl scan` (after a backup; `--no-compact` skips it).
 
 ```bash
 lorectl scan
 lorectl search "retry agent:codex"
 lorectl inspect <SESSION_ID> --patch
-lorectl status
 lorectl report
 ```
 
@@ -200,9 +204,7 @@ Use `lorectl mem retire <NOTE> --reason "<TEXT>"` from a terminal to retire a no
 
 An unreviewed proposal held by the filing policy expires 30 days after its first hold. A retry or a renamed proposal with the same receipt IDs keeps that deadline. If the archive, vault or configured policy store is offline, the next successful policy maintenance pass records the expiry. `mem log` shows the outcome. An earlier owner acceptance or rejection takes precedence.
 
-Suspend a note with `mem contest <NOTE> --scope global|repo:<key> --reason <TEXT>`. A contest remains effective until you resolve it. The 14-day limit applies to non-interactive undo of a policy filing. A global note can be suspended in one repository and continue to apply elsewhere. To restore delivery, run `mem resolve-contest` with the same note, scope and a reason. Both commands require a terminal. The note records contested scopes in its frontmatter and the reason in its timeline. Session start, prompt recall, anchored edit hints, MCP and tool enforcement honor these scopes after reindexing and while the archive is offline. When a possible rewording cannot be ruled out, proposals in an overlapping scope stay in review.
-
-`mem contest-sync` reconciles complete, archived human withdrawals in an identified repository. The exact instruction `Stop applying Lore note <ID> in this repository.` names the note and scope. `Stop applying this rule: <exact note title>` also requires delivery or enforcement of that note in the same session before the withdrawal. Ambiguous titles stay unchanged. An explicit resolution takes precedence over earlier receipts.
+Existing notes can record suspended scopes in their `contested_scopes` frontmatter. Session start, prompt recall, anchored edit hints, MCP and tool enforcement honor those scopes while the archive is offline. A global note suspended in one repository can still apply elsewhere.
 
 ### Report
 
@@ -237,7 +239,7 @@ lorectl skills doctor   # problems, each with a command to fix it or a hint
 
 ## Using Lore from an agent
 
-`lorectl mcp` is a Model Context Protocol server on stdin and stdout. An agent runs it. Give the agent the absolute path to the binary. Run `lorectl scan` first, or the session tools report that there is no archive yet.
+`lorectl mcp` is a Model Context Protocol server on stdin and stdout. An agent runs it. Give the agent the absolute path to the binary. The server reads and updates notes in your vault.
 
 Claude Code:
 
@@ -279,26 +281,22 @@ enforce:
 
 A rule that does not parse (a pattern that does not compile, matches empty text, or is too long) is dropped and blocks nothing, but its note stays valid and is still recalled. `lorectl mem add` and `lorectl mem reindex` name the note and the bad rule. `lorectl mem enforce-check` lists each rule and matches among the last 30 days of available native tool observations (one call may appear several times), and names any invalid rule (exit 7).
 
-Each plugin also registers `lorectl mcp` as the `lore` MCP server, so installing a plugin wires both the hooks and the tools. `lorectl` must be on `PATH`. To use another vault or archive, set `LORE_VAULT_DIR` or `LORE_ARCHIVE_DIR` in the environment the agent starts in.
+Each plugin also registers `lorectl mcp` as the `lore` MCP server, so installing a plugin wires both the hooks and the tools. `lorectl` must be on `PATH`. To use another vault, set `LORE_VAULT_DIR` in the environment the agent starts in.
 
 In Claude Code, run `/plugin marketplace add hsusul/lore`, then `/plugin install lore@lore`. For Codex, `plugins/codex` holds `.codex-plugin/plugin.json` and `hooks/hooks.json`.
 
 ### Tools
 
-- `search_sessions` searches the archive with the filters above. It returns up to 20 hits per call, each with a session id and a redacted snippet.
-- `read_session` returns one session in order, paged at 24,000 characters. It leaves out thinking and raw tool payloads.
 - `recall_memory` returns accepted notes for the directory the agent is working in, each with its freshness label.
 - `read_note` returns one note in full, with its freshness when the agent passes its working directory.
 - `remember` saves a repository note using an exact quote from the person in the current Claude Code or Codex session.
 - `forget` undoes a learned change by note ID or event key and suppresses its source receipt.
 
-`search_sessions` and `read_session` mark quotes from past sessions with `archived_text`.
-
 ## Privacy
 
 The archive and the vault stay on your machine. Text from them leaves only through an agent you signed in to, as described below. Lore has no accounts, no telemetry, and no server. CI checks the dependency graphs for the archive, memory, skills, lesson runner, and CLI crates and runs their tests with networking denied (`scripts/egress-check.sh`). The session learner invokes the configured agent as described below.
 
-Before text is indexed, Lore scans it for secrets with fixed rules for known key formats plus an entropy check. Flagged spans are masked. Search, snippets, exports, and MCP results use the masked text. The archive still holds the original text, and so does the original log. Proposals are redacted before they reach the inbox. Redaction is a safeguard, not a promise that nothing secret remains.
+Before text is indexed, Lore scans it for secrets with fixed rules for known key formats plus an entropy check. Flagged spans are masked. Search, snippets, and exports use the masked archive text. Lore also redacts note text before returning it through MCP. The archive still holds the original text, and so does the original log. Proposals are redacted before they reach the inbox. Redaction is a safeguard, not a promise that nothing secret remains.
 
 Connected agents receive context through Lore's MCP tools, hooks, and session learner. Claude Code sends it to Anthropic and Codex sends it to OpenAI, under your own login.
 

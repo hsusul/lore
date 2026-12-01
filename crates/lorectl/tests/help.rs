@@ -37,6 +37,25 @@ fn help_text(args: &[&str]) -> String {
 }
 
 #[test]
+fn the_archive_status_command_and_help_topic_are_retired() {
+    let help = help_text(&["--help"]);
+    assert!(!help
+        .lines()
+        .any(|line| line.split_whitespace().next() == Some("status")));
+
+    for args in [&["status"][..], &["help", "status"], &["status", "--help"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_lorectl"))
+            .args(args)
+            .output()
+            .expect("spawn lorectl");
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("unknown command `status`"), "{stderr}");
+    }
+}
+
+#[test]
 fn archive_maintenance_is_absent_from_help_and_dispatch() {
     let help = help_text(&["--help"]);
     assert!(!help
@@ -58,6 +77,34 @@ fn archive_maintenance_is_absent_from_help_and_dispatch() {
             .expect("spawn lorectl");
         assert_eq!(output.status.code(), Some(1), "{args:?}");
         assert!(String::from_utf8_lossy(&output.stderr).contains("unknown command `archive`"));
+        assert!(!archive.exists());
+    }
+}
+
+#[test]
+fn standalone_ingest_is_absent_from_help_and_dispatch() {
+    let help = help_text(&["--help"]);
+    assert!(!help
+        .lines()
+        .any(|line| line.split_whitespace().next() == Some("ingest")));
+    assert!(help.contains("--file <PATH>     With `doctor`"));
+    assert!(help.contains("--catch-up        With `learn`"));
+
+    let fixture = tempfile::tempdir().unwrap();
+    let archive = fixture.path().join("archive");
+    for args in [
+        &["ingest", "--file", "transcript.jsonl"][..],
+        &["ingest", "--catch-up"],
+        &["ingest", "--help"],
+        &["help", "ingest"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_lorectl"))
+            .args(args)
+            .env("LORE_ARCHIVE_DIR", &archive)
+            .output()
+            .expect("spawn lorectl");
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("unknown command `ingest`"));
         assert!(!archive.exists());
     }
 }
@@ -96,6 +143,18 @@ fn assert_topic_page(topic: &str, first_line: &str, names: &[&str]) {
 }
 
 #[test]
+fn help_init_describes_vault_setup() {
+    assert_topic_page(
+        "init",
+        "Usage: lorectl init [--vault DIR]",
+        &["Markdown vault", "lorectl install", "lorectl log"],
+    );
+    let global_help = help_text(&["--help"]);
+    assert!(!global_help.contains("--scan-seconds"));
+    assert!(!global_help.contains("lessons to show"));
+}
+
+#[test]
 fn help_log_describes_filing_order_and_storage() {
     assert_topic_page(
         "log",
@@ -131,19 +190,19 @@ fn help_skills_prints_the_skills_page() {
 fn help_mcp_prints_the_mcp_page() {
     assert_topic_page(
         "mcp",
-        "MCP server (lorectl mcp [--archive <DIR>]):",
+        "MCP server (lorectl mcp):",
         &[
-            "    search_sessions ",
-            "    read_session ",
             "    recall_memory ",
             "    read_note ",
             "    remember ",
             "    forget ",
             "LORE_VAULT_DIR",
-            "LORE_ARCHIVE_DIR",
         ],
     );
     let help = help_text(&["help", "mcp"]);
+    assert!(!help.contains("search_sessions"));
+    assert!(!help.contains("read_session"));
+    assert!(!help.contains("LORE_ARCHIVE_DIR"));
     assert!(!help.contains("mine_candidates"));
     assert!(!help.contains("propose_memory"));
 }
@@ -366,18 +425,16 @@ fn the_readme_first_run_uses_only_commands_the_cli_lists() {
             "releases/download/",
             "install -m 755",
             "PATH",
-            "`lorectl init`",
+            "`lorectl --help`",
         ],
     );
-    for first_command in ["`lorectl search ", "`lorectl connect`"] {
-        assert_readme_step_order(released, &["`lorectl init`", first_command]);
-    }
     assert_readme_step_order(
         source,
         &[
             "cargo build --release --locked -p lorectl",
             "sh scripts/install-cli.sh",
             "export PATH=",
+            "`lorectl init`",
             "`lore install`",
             "`/hooks`",
             "`lore doctor`",

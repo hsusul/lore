@@ -16,6 +16,7 @@ use crate::exit;
 #[must_use]
 pub fn usage_for(topic: Option<Command>) -> String {
     match topic {
+        Some(Command::Init) => "Usage: lorectl init [--vault DIR]\nCreate or reuse the Markdown vault. Run lorectl install to connect agents and lorectl log to see learned note changes.\n".into(),
         Some(Command::Mem) => crate::mem::USAGE.to_string(),
         Some(Command::Skills) => SKILLS_USAGE.to_string(),
         Some(Command::Mcp) => MCP_USAGE.to_string(),
@@ -50,13 +51,10 @@ Skills (lorectl skills <SUBCOMMAND> [--json]):
 
 /// `lorectl help mcp`. The tool names are the ones `tools/list` answers with.
 const MCP_USAGE: &str = "\
-MCP server (lorectl mcp [--archive <DIR>]):
-    A Model Context Protocol server on stdin and stdout, run by an agent, not
-    a person. Run `lorectl scan` first, or the session tools report that
-    there is no archive yet.
+MCP server (lorectl mcp):
+    A Model Context Protocol server for memory notes, run by an agent on stdin
+    and stdout.
     Tools:
-    search_sessions   Full-text search of archived sessions; redacted snippets
-    read_session      One archived session's text in order, paged
     recall_memory     Accepted notes for a repository, each with its freshness
     read_note         One note in full
     remember          File a repository note with an exact quote from the
@@ -64,7 +62,6 @@ MCP server (lorectl mcp [--archive <DIR>]):
     forget            Undo a learned change by ID and suppress its receipt
     Environment:
     LORE_VAULT_DIR    Vault directory (absolute); otherwise ~/Lore
-    LORE_ARCHIVE_DIR  Archive directory (absolute) when --archive is absent
 ";
 
 /// `lorectl help hook`.
@@ -186,25 +183,16 @@ Options:
                       directory, not the database file.
     --json            Machine-readable output where a command supports it.
     --patch           With `inspect`: also print each recorded patch.
-    --file <PATH>     With `ingest`: queue this transcript, then ingest it
-                      and anything else queued. With `doctor`: check its format.
-    --catch-up        With `ingest`: ingest what the queue names, then every
-                      transcript changed since the last finished catch-up,
-                      in bounded batches. Exits 5 when another Lore process
-                      holds the archive past a short wait; the queue stays.
+    --file <PATH>     With `doctor`, check the format of a native transcript.
+    --catch-up        With `learn`, discover and learn from missed native sessions.
     --since <DUR>     With `scan`: only sources modified in the last DUR,
-                      such as 30d, 12h, or 90m, newest first. With `init`:
-                      the window to scan, default 30d. With `report`: the
-                      window, or a start date; default 7d.
+                      such as 30d, 12h, or 90m, newest first. With `report`: the
+                      window or a start date, default 7d.
     --no-compact      With `scan`: skip compacting the archive afterwards.
                       Otherwise a scan that finished stores old attachment
                       and tool rows once and compresses message bodies
                       (zstd), after a backup, and runs the one-time VACUUM
                       when there is room for it.
-    --limit <N>       With `init`: lessons to show, default 5.
-    --scan-seconds <N> With `init`: stop scanning after N seconds, newest
-                      files first, and show lessons; default 60. The rest
-                      waits for the next scan.
     --vault <DIR>     Vault directory for `init`, `mem`, `learn`, `report`, `log`, `pause`, `resume`, `undo`, `sync`, and `migrate-v1`.
     -h, --help        Print this help.
     -V, --version     Print the version.
@@ -230,7 +218,7 @@ Exit codes:
     {ok}  ok
     {usage}  usage: unknown flag or command, a relative --archive, a command
        this build does not implement, or a terminal-only command run without a terminal
-    {no_archive}  no archive at that location (run `lorectl init`, or `lorectl scan`); for
+    {no_archive}  no archive at that location (run `lorectl scan`); for
        `mem`, no vault there (run `lorectl mem init`)
     {not_a_repo}  not inside a Git repository
     {unreadable}  archive present but unreadable: not a Lore archive, a schema

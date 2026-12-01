@@ -1,31 +1,7 @@
-//! Background ingestion lifecycle: the seam that makes desktop ingestion
-//! continuous.
-//!
-//! The M3 primitives — the debounced [`crate::watcher::SessionWatcher`], the
-//! durable coalescing job queue ([`crate::jobs`]), and the bounded
-//! [`crate::pipeline::Pipeline`] drain — are each testable in isolation. This
-//! module binds them into a running system tied to the application lifecycle:
-//!
-//! - [`Worker`] owns a **dedicated** SQLite connection plus the adapter
-//!   registry, blob store, and discovery config. It never shares the UI's
-//!   connection, so background parsing/Git never blocks UI queries or holds the
-//!   UI's database lock. Its methods are synchronous and deterministic so tests
-//!   drive them without threads or sleeps.
-//! - [`spawn`] runs a [`Worker`] on its own OS thread: recover interrupted jobs,
-//!   run an initial incremental scan, then loop — poll the watcher, turn
-//!   debounced paths into coalesced durable jobs, and drain a bounded batch —
-//!   until told to stop. [`WorkerHandle::shutdown`] stops it deterministically
-//!   and joins the thread; dropping the handle does the same.
-//!
-//! Everything the OS watcher callback does stays limited to filtering and
-//! buffering (see [`crate::watcher`]); all database, parsing, Git, and progress
-//! work happens on the worker thread, never inside an OS callback.
+//! Synchronous archive discovery, job recovery, and bounded ingestion.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::Arc;
-use std::thread::{self, JoinHandle};
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use rusqlite::Connection;
@@ -35,11 +11,8 @@ use crate::discovery::DiscoveryConfig;
 use crate::jobs::{self, QueueDepth, SourceSchedule};
 use crate::pipeline::{DrainSummary, Pipeline, ProgressSink};
 use crate::storage::blob::BlobStore;
-use crate::watcher::SessionWatcher;
 
-/// Tunables for the background worker. Defaults suit the desktop app; tests
-/// override them (e.g. a large `idle_poll` so the loop blocks on the control
-/// channel and no wall-clock time passes).
+/// Limits for the synchronous archive worker.
 #[derive(Debug, Clone, Copy)]
 pub struct WorkerConfig {
     /// Backpressure ceiling for runnable (pending + running) jobs.
@@ -47,9 +20,6 @@ pub struct WorkerConfig {
     /// Upper bound on jobs drained per batch, keeping each pass bounded so one
     /// storm cannot monopolize the thread or hold a long transaction.
     pub drain_batch: usize,
-    /// How long an idle loop waits for a control signal before polling the
-    /// watcher again. Also bounds how soon a debounced change is drained.
-    pub idle_poll: Duration,
 }
 
 impl Default for WorkerConfig {
@@ -57,7 +27,6 @@ impl Default for WorkerConfig {
         Self {
             queue_capacity: 100_000,
             drain_batch: 256,
-            idle_poll: Duration::from_millis(400),
         }
     }
 }
@@ -67,16 +36,7 @@ impl Default for WorkerConfig {
 /// month while older history is still being read.
 pub const RECENT_WINDOW: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
-/// Outcome of one [`Worker::run_pending`] pass over discovery/watcher input:
-/// how many sources were newly enqueued and the drain tally that followed.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct WorkPass {
-    pub enqueued: usize,
-    pub drained: DrainSummary,
-}
-
-/// Owns the durable, filesystem-facing side of ingestion for one thread.
-///
+/// Archive worker with its own SQLite connection.
 /// Holds no long-lived state beyond its collaborators; all durability lives in
 /// SQLite, so a crash mid-run is recovered by [`Worker::recover`] on restart.
 pub struct Worker {
@@ -85,9 +45,6 @@ pub struct Worker {
     blobs: BlobStore,
     config: DiscoveryConfig,
     cfg: WorkerConfig,
-    /// Set by [`WorkerHandle`] on shutdown. A scan checks it between sources,
-    /// so quitting never waits for the rest of the archive.
-    stop: Arc<AtomicBool>,
 }
 
 impl Worker {
@@ -105,12 +62,7 @@ impl Worker {
             blobs,
             config,
             cfg,
-            stop: Arc::default(),
         }
-    }
-
-    fn stopping(&self) -> bool {
-        self.stop.load(Ordering::Relaxed)
     }
 
     fn pipeline(&self) -> Pipeline<'_> {
@@ -162,7 +114,7 @@ impl Worker {
         let pipeline = self.pipeline();
         pipeline.enqueue_scan_since(sink, since)?;
         let summary = self.drain_to_empty(&pipeline, sink, deadline)?;
-        let left = if deadline.is_some() || self.stopping() {
+        let left = if deadline.is_some() {
             jobs::queue_depth(&self.conn)?.pending
         } else {
             0
@@ -171,10 +123,7 @@ impl Worker {
             crate::storage::checkpoint(&self.conn);
             return Ok((summary, left));
         }
-        // The scan finished, so record when Lore last looked. Done here rather
-        // than in a caller so every scanning surface stamps it: the desktop
-        // worker and `lorectl scan` reach this same line, and an archive filled
-        // by one must not look unscanned to the other.
+        // Record a completed scan on the same connection that drained it.
         match since {
             None => {
                 let _ = crate::settings::record_scan_completed(&self.conn, now_ms());
@@ -229,8 +178,8 @@ impl Worker {
         self.pipeline().retry_failed(path)
     }
 
-    /// Schedule ingest jobs for a batch of observed paths (e.g. debounced
-    /// watcher output), resolving each path's owning adapter. Paths under no
+    /// Schedule ingest jobs for a batch of paths, resolving each path's
+    /// owning adapter. Paths under no
     /// known root are ignored. Returns how many were newly enqueued (the rest
     /// coalesced onto an existing pending job or flagged a running one to redo).
     pub fn enqueue_paths(&self, paths: &[PathBuf]) -> jobs::Result<usize> {
@@ -246,42 +195,11 @@ impl Worker {
         Ok(enqueued)
     }
 
-    /// Schedule one coalesced, low-priority re-verification job per recorded
-    /// `(worktree, commit)` (I2). Draining happens on the next bounded pass, so
-    /// this never blocks transcript reads or search.
-    pub fn enqueue_reverify(&self) -> jobs::Result<usize> {
-        self.pipeline().enqueue_reverify()
-    }
-
-    /// Enqueue `paths` then drain a single bounded batch. This is the per-tick
-    /// unit of live ingestion: coalesce observed changes into durable jobs and
-    /// make bounded forward progress.
-    pub fn run_pending(
-        &self,
-        paths: &[PathBuf],
-        sink: &dyn ProgressSink,
-    ) -> jobs::Result<WorkPass> {
-        let enqueued = self.enqueue_paths(paths)?;
-        let drained = self.pipeline().drain(sink, self.cfg.drain_batch)?;
-        // The desktop app ingests through *this* loop, not `scan`, so stamping
-        // only in `scan` meant the app never recorded that it had looked — and
-        // `status` told the owner "never scanned" about an archive the app had
-        // been filling for weeks. Recorded whenever a pass actually did work, so
-        // an idle tick does not keep rewriting the row.
-        if enqueued > 0 || drained != DrainSummary::default() {
-            let _ = crate::settings::record_scan_completed(&self.conn, now_ms());
-        }
-        if drained != DrainSummary::default() {
-            crate::compact::reclaim_if_worthwhile(&self.conn);
-        }
-        Ok(WorkPass { enqueued, drained })
-    }
-
     /// Store attachment bodies once and switch the file to incremental
     /// auto-vacuum ([`crate::compact::compact`]). Resumable and a no-op once
-    /// done; stops between batches when the worker is asked to stop.
+    /// done.
     pub fn compact(&self) -> crate::storage::Result<crate::compact::CompactReport> {
-        crate::compact::compact(&self.conn, &self.stop)
+        crate::compact::compact(&self.conn, &AtomicBool::new(false))
     }
 
     /// Drain one bounded batch of already-queued jobs.
@@ -307,8 +225,8 @@ impl Worker {
         let recent_since_ms = now_ms().saturating_sub(window);
         let mut recent_done = false;
         loop {
-            // One source at a time, so none starts after a deadline or a stop.
-            if self.stopping() || deadline.is_some_and(|at| std::time::Instant::now() >= at) {
+            // One source at a time, so none starts after a deadline.
+            if deadline.is_some_and(|at| std::time::Instant::now() >= at) {
                 break;
             }
             let batch = pipeline.drain(sink, 1)?;
@@ -332,159 +250,13 @@ impl Worker {
     }
 }
 
-/// A control signal to the background worker thread.
-struct Reconfiguration {
-    config: DiscoveryConfig,
-    watcher: Option<SessionWatcher>,
-}
-
-enum Signal {
-    /// Run a full discovery→ingest scan (e.g. the app's manual "Rescan").
-    Rescan,
-    /// Wake up now and process any pending watcher/queue work.
-    Wake,
-    /// Schedule a low-priority commit re-verification pass (I2).
-    Reverify,
-    /// Replace the discovery roots and watcher, then scan the new roots. This
-    /// lets the desktop add/remove custom folders without restarting Lore.
-    Reconfigure(Box<Reconfiguration>),
-    /// Stop after the current bounded step and let the thread exit.
-    Shutdown,
-}
-
-/// Handle to a running background worker. Dropping it shuts the worker down and
-/// joins its thread, so the worker never outlives the handle.
-pub struct WorkerHandle {
-    tx: Sender<Signal>,
-    stop: Arc<AtomicBool>,
-    join: Option<JoinHandle<()>>,
-}
-
-impl WorkerHandle {
-    /// Ask the worker to run a full rescan. Non-blocking; returns immediately.
-    pub fn trigger_rescan(&self) {
-        let _ = self.tx.send(Signal::Rescan);
-    }
-
-    /// Nudge the worker to poll the watcher and drain now instead of waiting for
-    /// its next idle tick. Non-blocking.
-    pub fn wake(&self) {
-        let _ = self.tx.send(Signal::Wake);
-    }
-
-    /// Ask the worker to schedule a low-priority commit re-verification pass,
-    /// drained by the normal bounded loop (I2). Non-blocking.
-    pub fn trigger_reverify(&self) {
-        let _ = self.tx.send(Signal::Reverify);
-    }
-
-    /// Replace the worker's discovery roots and live watcher, then run an
-    /// incremental scan. Non-blocking; progress uses the normal content-free
-    /// events and all source access remains read-only.
-    pub fn reconfigure(&self, config: DiscoveryConfig, watcher: Option<SessionWatcher>) {
-        let _ = self.tx.send(Signal::Reconfigure(Box::new(Reconfiguration {
-            config,
-            watcher,
-        })));
-    }
-
-    /// Stop the worker and join its thread. Deterministic: the worker finishes
-    /// the source it is on, then exits, even mid-scan; the sources not reached
-    /// stay queued and interrupted work is recovered on the next start. Safe to
-    /// call once.
-    pub fn shutdown(mut self) {
-        self.stop();
-    }
-
-    fn stop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        let _ = self.tx.send(Signal::Shutdown);
-        if let Some(join) = self.join.take() {
-            let _ = join.join();
-        }
-    }
-}
-
-impl Drop for WorkerHandle {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
-
-/// Run `worker` on a dedicated thread and return a handle to control it.
-///
-/// The thread: recovers interrupted jobs, runs an initial scan, then loops —
-/// blocking for a control signal (up to `idle_poll`), polling the watcher, and
-/// draining a bounded batch — until shutdown. A `None` watcher means "no live
-/// updates" (still useful for the initial scan and manual rescans).
-///
-/// Errors from any single step are swallowed so one failure never tears down
-/// the whole worker; per-source failures are already recorded durably by the
-/// pipeline, and infrastructure errors surface on the next pass.
-pub fn spawn<S>(mut worker: Worker, mut watcher: Option<SessionWatcher>, sink: S) -> WorkerHandle
-where
-    S: ProgressSink + Send + 'static,
-{
-    let (tx, rx) = mpsc::channel();
-    let idle_poll = worker.cfg.idle_poll;
-    let stop = Arc::clone(&worker.stop);
-    let join = thread::spawn(move || {
-        // Startup: recover interrupted work, then an initial incremental scan.
-        let _ = worker.recover();
-        let _ = worker.scan(&sink);
-        // The lowest-priority work there is: it runs only once the startup
-        // scan has drained the queue, and resumes on the next launch if the
-        // app quits first. There is no caller to return an error to here, so
-        // `compact` records it under `compact::ERROR_SETTING` itself.
-        let _ = worker.compact();
-
-        loop {
-            let signal = rx.recv_timeout(idle_poll);
-            match signal {
-                Ok(Signal::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
-                Ok(Signal::Rescan) => {
-                    let _ = worker.scan(&sink);
-                }
-                Ok(Signal::Reverify) => {
-                    let _ = worker.enqueue_reverify();
-                }
-                Ok(Signal::Reconfigure(next)) => {
-                    let Reconfiguration {
-                        config,
-                        watcher: next_watcher,
-                    } = *next;
-                    worker.config = config;
-                    watcher = next_watcher;
-                    let _ = worker.scan(&sink);
-                }
-                Ok(Signal::Wake) | Err(RecvTimeoutError::Timeout) => {}
-            }
-            if worker.stopping() {
-                break;
-            }
-            let ready = poll_ready(watcher.as_mut());
-            let _ = worker.run_pending(&ready, &sink);
-        }
-    });
-    WorkerHandle {
-        tx,
-        stop,
-        join: Some(join),
-    }
-}
-
 /// Epoch millis, saturating rather than panicking on a clock before the epoch.
 fn now_ms() -> i64 {
     crate::now_ms()
 }
 
-fn poll_ready(watcher: Option<&mut SessionWatcher>) -> Vec<PathBuf> {
-    watcher.map(|w| w.poll().ready_paths).unwrap_or_default()
-}
-
 /// Convenience: open a dedicated worker connection at `db_path` and build a
-/// [`Worker`]. The connection is independent of any UI connection to the same
-/// file; WAL lets them read/write concurrently.
+/// [`Worker`].
 pub fn open_worker(
     db_path: &Path,
     registry: AdapterRegistry,
@@ -524,93 +296,7 @@ mod tests {
     }
 
     #[test]
-    fn spawned_worker_handles_signals_and_shuts_down_cleanly() {
-        let conn = crate::storage::open_in_memory().unwrap();
-        // Explicit empty roots, not `DiscoveryConfig::new()`. An empty
-        // `DiscoveryRoots` means "use the adapter's documented defaults", which
-        // is the developer's real `~/.claude` — so this test used to scan the
-        // machine it ran on, taking minutes and violating TESTING.md's
-        // fixtures-only rule. It also made the test depend on environment
-        // variables that other tests in this binary mutate.
-        let roots = tempfile::tempdir().unwrap();
-        let confined = || {
-            let mut config = DiscoveryConfig::new();
-            for agent in ["claude-code", "codex"] {
-                config.set_roots(
-                    agent,
-                    crate::adapters::DiscoveryRoots::new(vec![roots.path().to_path_buf()]),
-                );
-            }
-            config
-        };
-        let config = confined();
-        let blobs = tempfile::tempdir().unwrap();
-        let worker = Worker::new(
-            conn,
-            AdapterRegistry::v0(),
-            BlobStore::open(blobs.path()).unwrap(),
-            config,
-            WorkerConfig {
-                idle_poll: Duration::from_millis(50),
-                ..WorkerConfig::default()
-            },
-        );
-
-        let handle = spawn(worker, None, NullSink);
-        handle.wake();
-        handle.trigger_rescan();
-        handle.trigger_reverify();
-        // Confined again, not `DiscoveryConfig::new()`. Reconfiguring to empty
-        // roots would hand the running worker the adapter defaults — the real
-        // `~/.claude` — and the rescan below would then walk the developer's
-        // machine. That was the actual cause of this test hanging.
-        handle.reconfigure(confined(), None);
-        handle.shutdown();
-    }
-
-    #[test]
-    fn worker_enqueue_paths_skips_unowned_and_nonexistent_paths() {
-        let conn = crate::storage::open_in_memory().unwrap();
-        let worker = Worker::new(
-            conn,
-            AdapterRegistry::v0(),
-            BlobStore::open(tempfile::tempdir().unwrap().path()).unwrap(),
-            DiscoveryConfig::new(),
-            WorkerConfig::default(),
-        );
-
-        let unowned = vec![
-            PathBuf::from("/nonexistent/random/file.txt"),
-            PathBuf::from("/tmp/unrelated.jsonl"),
-        ];
-        let enqueued = worker.enqueue_paths(&unowned).unwrap();
-        assert_eq!(enqueued, 0);
-
-        let pass = worker.run_pending(&unowned, &NullSink).unwrap();
-        assert_eq!(pass.enqueued, 0);
-        assert_eq!(pass.drained, DrainSummary::default());
-    }
-
-    #[test]
-    fn work_pass_and_worker_config_clones_and_equality() {
-        let cfg = WorkerConfig {
-            queue_capacity: 500,
-            drain_batch: 50,
-            idle_poll: Duration::from_millis(100),
-        };
-        let cfg2 = cfg;
-        assert_eq!(cfg.queue_capacity, cfg2.queue_capacity);
-        assert_eq!(cfg.drain_batch, cfg2.drain_batch);
-        assert_eq!(cfg.idle_poll, cfg2.idle_poll);
-
-        let pass = WorkPass::default();
-        let pass2 = pass.clone();
-        assert_eq!(pass, pass2);
-        assert_eq!(pass.enqueued, 0);
-    }
-
-    #[test]
-    fn worker_queue_depth_and_enqueue_reverify_empty() {
+    fn worker_queue_depth_empty() {
         let conn = crate::storage::open_in_memory().unwrap();
         let worker = Worker::new(
             conn,
@@ -624,9 +310,6 @@ mod tests {
         assert_eq!(depth.pending, 0);
         assert_eq!(depth.running, 0);
         assert_eq!(depth.active(), 0);
-
-        let reverified = worker.enqueue_reverify().unwrap();
-        assert_eq!(reverified, 0);
     }
 
     #[test]

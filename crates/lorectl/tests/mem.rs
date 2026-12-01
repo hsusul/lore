@@ -710,11 +710,20 @@ fn mem_subcommands_accept_trailing_archive_flag() {
 }
 
 #[test]
-fn legacy_proposal_commands_are_no_longer_available() {
+fn legacy_proposal_and_contest_commands_are_no_longer_available() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path().join("vault");
     let help = stdout(&lorectl(&vault, &["--help"]));
-    for sub in ["mine", "propose", "inbox", "accept", "reject"] {
+    for sub in [
+        "mine",
+        "propose",
+        "inbox",
+        "accept",
+        "reject",
+        "contest",
+        "resolve-contest",
+        "contest-sync",
+    ] {
         let out = lorectl(&vault, &[sub]);
         assert_eq!(code(&out), 1, "{sub}: {}", stderr(&out));
         assert!(stderr(&out).contains(&format!("unknown mem subcommand `{sub}`")));
@@ -723,4 +732,93 @@ fn legacy_proposal_commands_are_no_longer_available() {
             .any(|line| line.split_whitespace().next() == Some(sub)));
     }
     assert!(!vault.exists());
+}
+
+#[test]
+fn existing_repo_contest_suppresses_recall_and_enforcement_in_that_repo() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let (dir, vault) = init();
+    let repo = lore_repo(dir.path());
+    let other = dir.path().join("other");
+    std::fs::create_dir(&other).unwrap();
+    git(&other, &["init", "-q"]);
+    git(
+        &other,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "git@github.com:example/other.git",
+        ],
+    );
+
+    let notes = [
+        ("Legacy marker rule", "LEGACY_MARKER"),
+        ("Active marker rule", "ACTIVE_MARKER"),
+    ];
+    for (title, marker) in notes {
+        let text = format!(
+            "---\ntype: convention\ntitle: {title}\nenforce:\n  - tool: write\n    pattern: {marker}\n---\nAvoid {marker}.\n"
+        );
+        let file = note_file(dir.path(), &format!("{marker}.md"), &text);
+        let added = lorectl(&vault, &["add", &file]);
+        assert_eq!(code(&added), 0, "{}", stderr(&added));
+    }
+    let legacy = vault.join("global/legacy-marker-rule.md");
+    let legacy_markdown = std::fs::read_to_string(&legacy).unwrap().replace(
+        "enforce:\n",
+        "contested_scopes:\n  - repo:81444c90f1ff44ac\nenforce:\n",
+    );
+    std::fs::write(&legacy, &legacy_markdown).unwrap();
+    let reindexed = lorectl(&vault, &["reindex"]);
+    assert_eq!(code(&reindexed), 0, "{}", stderr(&reindexed));
+
+    for (cwd, legacy_applies) in [(&repo, false), (&other, true)] {
+        let recalled = lorectl(&vault, &["recall", "--cwd", cwd.to_str().unwrap()]);
+        assert_eq!(code(&recalled), 0, "{}", stderr(&recalled));
+        assert!(stdout(&recalled).contains("active-marker-rule"));
+        assert_eq!(
+            stdout(&recalled).contains("legacy-marker-rule"),
+            legacy_applies
+        );
+
+        for (marker, denies) in [("LEGACY_MARKER", legacy_applies), ("ACTIVE_MARKER", true)] {
+            let mut hook = Command::new(env!("CARGO_BIN_EXE_lorectl"))
+                .args(["hook", "pre-tool"])
+                .current_dir(cwd)
+                .env("HOME", dir.path())
+                .env("LORE_VAULT_DIR", &vault)
+                .env("LORE_ARCHIVE_DIR", dir.path().join("offline-archive"))
+                .env("LORE_HOOK_HOST", "claude")
+                .env("CLAUDE_CONFIG_DIR", dir.path().join("claude"))
+                .env("CODEX_HOME", dir.path().join("codex"))
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let payload = serde_json::json!({
+                "cwd": cwd,
+                "session_id": "fixture",
+                "hook_event_name": "PreToolUse",
+                "tool_name": "Write",
+                "tool_input": {"file_path": cwd.join("file.txt"), "content": marker},
+            });
+            write!(hook.stdin.take().unwrap(), "{payload}").unwrap();
+            let out = hook.wait_with_output().unwrap();
+            assert_eq!(code(&out), 0, "{}", stderr(&out));
+            if denies {
+                let reply: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+                assert_eq!(reply["hookSpecificOutput"]["permissionDecision"], "deny");
+            } else {
+                assert!(out.stdout.is_empty(), "{}", stdout(&out));
+            }
+        }
+    }
+    assert_eq!(std::fs::read_to_string(&legacy).unwrap(), legacy_markdown);
+    assert!(!dir.path().join("offline-archive").exists());
 }

@@ -119,9 +119,9 @@ impl CliError {
     pub fn advice(&self) -> Option<&'static str> {
         match self {
             CliError::Storage(StorageError::ArchiveMissing)
-            | CliError::SourceRoots(SourceRootError::Storage(StorageError::ArchiveMissing)) => Some(
-                "run `lorectl init` to set Lore up, or `lorectl scan` to build the archive alone",
-            ),
+            | CliError::SourceRoots(SourceRootError::Storage(StorageError::ArchiveMissing)) => {
+                Some("run `lorectl scan` to build the archive")
+            }
             CliError::Usage(_) | CliError::NotImplemented(_) => Some("run `lorectl --help`"),
             CliError::Path(PathError::RelativeOverride) => {
                 Some("give an absolute path starting with `/`")
@@ -527,7 +527,7 @@ mod tests {
         let missing = CliError::SourceRoots(SourceRootError::Storage(StorageError::ArchiveMissing));
         assert_eq!(
             missing.advice(),
-            Some("run `lorectl init` to set Lore up, or `lorectl scan` to build the archive alone")
+            Some("run `lorectl scan` to build the archive")
         );
     }
 

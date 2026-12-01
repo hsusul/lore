@@ -25,16 +25,12 @@ pub enum Command {
     Init,
     /// Ingest new agent sessions into the archive.
     Scan,
-    /// Ingest one ended session, or catch up after the archive was away.
-    Ingest,
     /// Learn from a completed native transcript in the current repository.
     Learn,
     MigrateV1,
     Pause,
     Resume,
     Undo,
-    /// Summarize archived agent work against the current repository.
-    Status,
     /// Show one archived session in detail.
     Inspect,
     /// Full-text search across archived sessions.
@@ -45,7 +41,7 @@ pub enum Command {
     Log,
     /// Longer-form summary of archived work.
     Report,
-    /// MCP server over stdio, so agents can search the archive.
+    /// MCP server over stdio, so agents can work with memory notes.
     Mcp,
     /// Inventory and doctor for the skill folders agents load.
     Skills,
@@ -63,13 +59,11 @@ pub enum Command {
 pub const COMMANDS: &[Command] = &[
     Command::Init,
     Command::Scan,
-    Command::Ingest,
     Command::Learn,
     Command::MigrateV1,
     Command::Pause,
     Command::Resume,
     Command::Undo,
-    Command::Status,
     Command::Inspect,
     Command::Search,
     Command::Hook,
@@ -104,13 +98,11 @@ impl Command {
         match self {
             Command::Init => "init",
             Command::Scan => "scan",
-            Command::Ingest => "ingest",
             Command::Learn => "learn",
             Command::MigrateV1 => "migrate-v1",
             Command::Pause => "pause",
             Command::Resume => "resume",
             Command::Undo => "undo",
-            Command::Status => "status",
             Command::Inspect => "inspect",
             Command::Search => "search",
             Command::Hook => "hook",
@@ -130,9 +122,8 @@ impl Command {
     #[must_use]
     pub fn summary(self) -> &'static str {
         match self {
-            Command::Init => "First run: make the vault, scan recent sessions, show lessons",
+            Command::Init => "Create or reuse the Markdown vault",
             Command::Scan => "Ingest new agent sessions into the archive",
-            Command::Ingest => "Ingest one transcript (--file) or catch up (--catch-up)",
             Command::Learn => "Learn repository notes from one completed agent transcript",
             Command::MigrateV1 => {
                 "Migrate a v1 vault and its pending proposals, or restore the original vault"
@@ -140,7 +131,6 @@ impl Command {
             Command::Pause => "Pause learning for this vault while continuing recall",
             Command::Resume => "Resume learning and skip turns recorded during the pause",
             Command::Undo => "Reverse a learned change and suppress its source receipt",
-            Command::Status => "Summarize archived work against the current repository",
             Command::Inspect => "Show one archived session in detail",
             Command::Search => "Full-text search across archived sessions",
             Command::Hook => "Agent hook entry point; run by an agent, not a person",
@@ -165,7 +155,6 @@ impl Command {
         match self {
             Command::Init
             | Command::Scan
-            | Command::Ingest
             | Command::Learn
             | Command::MigrateV1
             | Command::Pause
@@ -173,7 +162,6 @@ impl Command {
             | Command::Undo
             | Command::Search
             | Command::Inspect
-            | Command::Status
             | Command::Hook
             | Command::Mcp
             | Command::Skills
@@ -203,12 +191,10 @@ impl Command {
             Command::Mem => Some("SUBCOMMAND"),
             Command::Init
             | Command::Scan
-            | Command::Ingest
             | Command::Pause
             | Command::Resume
             | Command::Undo
             | Command::MigrateV1
-            | Command::Status
             | Command::Report
             | Command::Log
             | Command::Mcp
@@ -257,9 +243,9 @@ pub struct Invocation {
     pub since: Option<String>,
     /// `--no-compact`. Only `scan` takes it: skip compacting after the scan.
     pub no_compact: bool,
-    /// `--file <PATH>`. Native transcript to queue with `ingest` or check with `doctor`.
+    /// `--file <PATH>`. Native transcript to check with `doctor`.
     pub file: Option<PathBuf>,
-    /// `--catch-up`. Discover missed sessions for `learn` or drain the archive queue for `ingest`.
+    /// `--catch-up`. Discover missed sessions for `learn`.
     pub catch_up: bool,
     /// Apply missing Codex config entries, only for `connect`.
     pub apply: bool,
@@ -369,7 +355,7 @@ where
                     Command::from_name(&name)
                         .ok_or_else(|| CliError::Usage(format!("unknown command `{name}`")))?,
                 );
-                if matches!(command, Some(Command::Init | Command::Report)) {
+                if matches!(command, Some(Command::Report)) {
                     rest = parser
                         .raw_args()
                         .map_err(usage)?
@@ -425,13 +411,14 @@ where
                     }
                     _ => {}
                 }
-                if since.is_some()
-                    && !matches!(command, Command::Scan | Command::Init | Command::Report)
-                {
+                if since.is_some() && !matches!(command, Command::Scan | Command::Report) {
                     return Err(CliError::Usage(
-                        "--since works only with `lorectl scan`, `lorectl init`, and \
-                         `lorectl report`"
-                            .into(),
+                        "--since works only with `lorectl scan` and `lorectl report`".into(),
+                    ));
+                }
+                if archive.is_some() && command == Command::Init {
+                    return Err(CliError::Usage(
+                        "`lorectl init` does not take --archive".into(),
                     ));
                 }
                 if no_compact && command != Command::Scan {
@@ -449,13 +436,11 @@ where
                         names.join(", ")
                     )));
                 }
-                if file.is_some() && !matches!(command, Command::Ingest | Command::Doctor)
-                    || catch_up && !matches!(command, Command::Ingest | Command::Learn)
-                {
-                    return Err(CliError::Usage(
-                        "--file requires ingest or doctor; --catch-up requires ingest or learn"
-                            .into(),
-                    ));
+                if file.is_some() && command != Command::Doctor {
+                    return Err(CliError::Usage("--file requires doctor".into()));
+                }
+                if catch_up && command != Command::Learn {
+                    return Err(CliError::Usage("--catch-up requires learn".into()));
                 }
                 if dry_run && (command != Command::Connect || apply)
                     || allow_target.is_some() && !apply
@@ -584,13 +569,11 @@ mod tests {
             [
                 "init",
                 "scan",
-                "ingest",
                 "learn",
                 "migrate-v1",
                 "pause",
                 "resume",
                 "undo",
-                "status",
                 "inspect",
                 "search",
                 "hook",
@@ -640,10 +623,8 @@ mod tests {
     #[test]
     fn a_command_that_takes_no_operand_refuses_a_stray_one() {
         // Ignoring it would let `lorectl scan something` look like it worked.
-        // `init` and `report` parse their own flags, and refuse a stray
-        // operand there (tests/init.rs, tests/report.rs).
-        let own_flags =
-            |c: &&Command| matches!(**c, Command::Init | Command::Report | Command::Undo);
+        // `report` handles its own arguments (tests/report.rs).
+        let own_flags = |c: &&Command| matches!(**c, Command::Report | Command::Undo);
         for command in COMMANDS
             .iter()
             .filter(|c| c.operand().is_none() && !own_flags(c))
@@ -684,8 +665,7 @@ mod tests {
 
     #[test]
     fn patch_flag_refused_on_unsupported_commands() {
-        let own_rest_after =
-            |c: &Command| matches!(*c, Command::Init | Command::Report | Command::Mem);
+        let own_rest_after = |c: &Command| matches!(*c, Command::Report | Command::Mem);
         for command in COMMANDS.iter().filter(|c| **c != Command::Inspect) {
             // Flag before command always reaches cli parser
             let args_before: Vec<&str> = match command.operand() {
@@ -745,7 +725,7 @@ mod tests {
         assert_eq!(between_mem.rest, ["query"]);
         assert_eq!(between_mem.action, Action::Run(Command::Mem));
 
-        let err = parse(["--vault", "/tmp/v", "status"]).unwrap_err();
+        let err = parse(["--vault", "/tmp/v", "scan"]).unwrap_err();
         assert_eq!(exit::exit_code(&err), USAGE);
         assert_eq!(
             err.to_string(),
@@ -757,7 +737,7 @@ mod tests {
     fn an_absolute_archive_is_stored_exactly_as_given() {
         // Not joined with the database filename here: `paths` owns that, so the
         // CLI and the desktop shell cannot drift onto different files.
-        let invocation = parsed(&["--archive", "/tmp/lore-archive", "status"]);
+        let invocation = parsed(&["--archive", "/tmp/lore-archive", "scan"]);
         assert_eq!(
             invocation.archive.as_deref(),
             Some(Path::new("/tmp/lore-archive"))
@@ -776,7 +756,7 @@ mod tests {
 
     #[test]
     fn a_relative_archive_is_a_usage_error_not_a_working_directory_guess() {
-        let invocation = parsed(&["--archive", "relative/archive", "status"]);
+        let invocation = parsed(&["--archive", "relative/archive", "scan"]);
         // It parses — the flag was well-formed — and fails on resolution.
         let error = invocation.archive_dir().unwrap_err();
         assert!(matches!(error, CliError::Path(PathError::RelativeOverride)));

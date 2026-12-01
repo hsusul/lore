@@ -285,14 +285,7 @@ fn each_plugin_mcp_server_lists_the_supported_tools() {
             .collect();
         assert_eq!(
             tools,
-            [
-                "search_sessions",
-                "read_session",
-                "recall_memory",
-                "read_note",
-                "remember",
-                "forget"
-            ],
+            ["recall_memory", "read_note", "remember", "forget"],
             "{dir}"
         );
     }
