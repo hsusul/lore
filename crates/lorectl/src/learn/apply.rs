@@ -1,0 +1,463 @@
+use super::{ExistingNote, Operation, VerifiedOp};
+use lore_memory::learner_write;
+use lore_memory::note::{Note, NoteDate, NoteId, RepoKey, RepoName, Scope, SourceRef, Status};
+use lore_memory::repo::RepoContext;
+use lore_memory::vault::{Vault, WriteLock};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+use std::fs;
+use std::io::{ErrorKind, Write};
+use std::path::Path;
+
+const PENDING: &str = "learn-pending.json";
+const LOG: &str = "log.jsonl";
+const RECEIPTS: &str = "\n\n## Learner receipts\n";
+
+fn hash(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text.as_bytes()))
+}
+
+fn repo(cwd: &Path) -> Result<(RepoKey, Option<RepoName>), String> {
+    match RepoContext::discover(cwd) {
+        RepoContext::Repo { key, name, .. } => Ok((key, name)),
+        _ => Err("learning requires a repository with an origin".into()),
+    }
+}
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+pub(super) fn existing(vault: &Vault, cwd: &Path) -> Result<Vec<ExistingNote>, String> {
+    let (key, _) = repo(cwd)?;
+    let lock = vault.lock().map_err(err)?;
+    finish_pending(vault, &lock)?;
+    let scope = Scope::Repo(key.clone());
+    let mut notes = Vec::new();
+    for (rel, candidate) in vault.notes().map_err(err)? {
+        if candidate.scope != scope {
+            continue;
+        }
+        let raw = vault.read(&rel).map_err(err)?;
+        let note = Note::parse(&raw).map_err(err)?;
+        if note.scope == scope && note.status == Status::Active && !note.contested_in(Some(&key)) {
+            notes.push(ExistingNote {
+                fingerprint: hash(&raw),
+                id: note.id.as_str().to_owned(),
+                title: note.title,
+                body: note.body,
+            });
+        }
+    }
+    notes.sort_by(|a, b| b.id.cmp(&a.id));
+    notes.truncate(20);
+    Ok(notes)
+}
+
+#[derive(Serialize, Deserialize)]
+struct Change {
+    path: String,
+    before: Option<String>,
+    after: String,
+    key: String,
+    event: Value,
+}
+
+fn optional_file(path: &Path) -> Result<Option<String>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(m) if !m.is_file() => Err(format!("expected a regular file at {}", path.display())),
+        Ok(_) => fs::read_to_string(path).map(Some).map_err(err),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(err(e)),
+    }
+}
+
+fn replace(vault: &Vault, name: &str, content: &str) -> Result<(), String> {
+    let mut temp = tempfile::NamedTempFile::new_in(vault.lore_dir()).map_err(err)?;
+    temp.write_all(content.as_bytes()).map_err(err)?;
+    temp.as_file().sync_all().map_err(err)?;
+    temp.persist(vault.lore_dir().join(name)).map_err(err)?;
+    Ok(())
+}
+
+fn log(vault: &Vault) -> Result<(String, Vec<Value>), String> {
+    let raw = optional_file(&vault.lore_dir().join(LOG))?.unwrap_or_default();
+    let events = raw
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()
+        .map_err(err)?;
+    Ok((raw, events))
+}
+
+// Persist each note commit before its log event. The journal retains the intended
+// bytes so recovery never needs another model call to reconstruct a partial batch.
+fn finish_pending(vault: &Vault, lock: &WriteLock) -> Result<(), String> {
+    let pending = vault.lore_dir().join(PENDING);
+    let Some(raw) = optional_file(&pending)? else {
+        return Ok(());
+    };
+    let changes: Vec<Change> = serde_json::from_str(&raw).map_err(err)?;
+    let (mut text, events) = log(vault)?;
+    let mut keys: HashSet<String> = events
+        .iter()
+        .filter_map(|e| e["key"].as_str().map(str::to_owned))
+        .collect();
+    let size = text.len();
+    for change in changes {
+        if keys.insert(change.key.clone()) {
+            learner_write::publish(
+                vault,
+                lock,
+                &change.path,
+                change.before.as_deref(),
+                &change.after,
+                &change.key,
+            )
+            .map_err(err)?;
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&change.event.to_string());
+            text.push('\n');
+        }
+    }
+    if text.len() != size {
+        replace(vault, LOG, &text)?;
+    }
+    fs::remove_file(pending).map_err(err)
+}
+
+pub(super) fn write(
+    vault: &Vault,
+    cwd: &Path,
+    agent: &str,
+    session: &str,
+    _date: &str,
+    ops: &[VerifiedOp],
+    expected: &[ExistingNote],
+) -> Result<(), String> {
+    let (key, name) = repo(cwd)?;
+    let scope = Scope::Repo(key.clone());
+    let source = SourceRef::parse(&format!("{agent}:{session}")).map_err(err)?;
+    let lock = vault.lock().map_err(err)?;
+    finish_pending(vault, &lock)?;
+    let all = vault.notes().map_err(err)?;
+    let (_, events) = log(vault)?;
+    let mut changes = Vec::new();
+    let mut paths = HashSet::new();
+    let mut batch_keys = HashSet::new();
+    for v in ops {
+        let (kind, target, receipt, reason) = match &v.op {
+            Operation::Add { receipt, .. } => ("add", None, receipt, receipt),
+            Operation::Update { id, receipt, .. } => ("update", Some(id), receipt, receipt),
+            Operation::Retire {
+                id,
+                reason,
+                receipt,
+            } => ("retire", Some(id), receipt, reason),
+            Operation::None {} => continue,
+        };
+        let date = NoteDate::parse(v.date.get(..10).unwrap_or("")).map_err(err)?;
+        let op_key = hash(
+            &json!([
+                scope.as_str(),
+                agent,
+                session,
+                v.date,
+                receipt,
+                kind,
+                target
+            ])
+            .to_string(),
+        );
+        if events.iter().any(|e| e["key"] == op_key) {
+            continue;
+        }
+        if !batch_keys.insert(op_key.clone()) {
+            return Err("duplicate learner operation".into());
+        }
+        let (mut note, before, old_path) = if let Some(id) = target {
+            let mut matches = all.iter().filter(|(_, n)| n.id.as_str() == id);
+            let (path, note) = matches.next().ok_or("unknown learner target")?;
+            if matches.next().is_some()
+                || note.scope != scope
+                || note.status != Status::Active
+                || note.contested_in(Some(&key))
+            {
+                return Err(format!("ineligible learner target {id}"));
+            }
+            let raw = vault.read(path).map_err(err)?;
+            if Note::parse(&raw).map_err(err)? != *note {
+                return Err(format!("learner target {id} changed while reading"));
+            }
+            let digest = hash(&raw);
+            if !expected
+                .iter()
+                .any(|e| e.id == *id && e.fingerprint == digest)
+            {
+                return Err(format!("learner target {id} changed since selection"));
+            }
+            if kind == "update"
+                && events
+                    .iter()
+                    .rev()
+                    .find(|e| e["id"] == id.as_str() && e["after_hash"].is_string())
+                    .is_none_or(|e| e["after_hash"] != digest)
+            {
+                return Err(format!("preserving owner edits to {id}"));
+            }
+            (note.clone(), Some(raw), Some(path.as_str()))
+        } else {
+            let id = NoteId::generate();
+            let mut n = Note::parse(&format!("---\nid: {}\ntype: convention\ntitle: Learned note\nscope: {}\nstatus: active\ncreated: {date}\n---\n", id.as_str(), scope)).map_err(err)?;
+            n.scope = scope.clone();
+            n.repo = name.clone();
+            (n, None, None)
+        };
+        if let Operation::Add { title, body, .. } | Operation::Update { title, body, .. } = &v.op {
+            if title.trim().is_empty()
+                || title.chars().any(char::is_control)
+                || body.trim().is_empty()
+            {
+                return Err("a learned note needs a single-line title and a body".into());
+            }
+            let history = note
+                .body
+                .split_once(RECEIPTS)
+                .map(|(_, past)| past)
+                .unwrap_or("");
+            note.body = format!("{}{RECEIPTS}{history}", body.trim_end());
+            note.title.clone_from(title);
+            if before.is_none() {
+                note.add_title_alias();
+            }
+        } else {
+            note.status = Status::Retired;
+            if !note.body.contains(RECEIPTS) {
+                note.body.push_str(RECEIPTS);
+            }
+        }
+        if receipt.trim().is_empty() || reason.trim().is_empty() {
+            return Err("empty learner receipt or reason".into());
+        }
+        if !note.sources.contains(&source) {
+            note.sources.push(source.clone());
+        }
+        note.body.push_str(&format!(
+            "\n{} · {} · {}\n\n{}\n",
+            v.date, source, scope, receipt
+        ));
+        let path = old_path
+            .map(str::to_owned)
+            .unwrap_or_else(|| note.rel_path());
+        if !paths.insert(path.clone()) {
+            return Err(format!("multiple operations target {path}"));
+        }
+        learner_write::check(vault, &lock, &path, before.as_deref()).map_err(err)?;
+        let after = note.render();
+        Note::parse(&after).map_err(err)?;
+        let event = json!({"op":kind,"key":op_key,"id":note.id.as_str(),"title":note.title,
+            "scope":scope.as_str(),"repo":key.as_str(),"agent":agent,"session":session,"date":v.date,
+            "reason":reason,"receipt":receipt,"after_hash":hash(&after)});
+        changes.push(Change {
+            path,
+            before,
+            after,
+            key: op_key,
+            event,
+        });
+    }
+    if !changes.is_empty() {
+        replace(
+            vault,
+            PENDING,
+            &serde_json::to_string(&changes).map_err(err)?,
+        )?;
+        finish_pending(vault, &lock)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use std::process::Command;
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let result = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    }
+
+    fn verified(op: Operation) -> VerifiedOp {
+        VerifiedOp {
+            op,
+            date: "2026-01-02".into(),
+        }
+    }
+
+    #[test]
+    fn writes_only_its_note_preserves_owner_edits_and_recovers_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().join("project");
+        fs::create_dir(&cwd).unwrap();
+        git(&cwd, &["init", "-q"]);
+        git(
+            &cwd,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://example.invalid/team/project.git",
+            ],
+        );
+        let (v, _) = Vault::init(&dir.path().join("vault")).unwrap();
+        fs::write(v.root().join("unrelated"), "staged").unwrap();
+        git(v.root(), &["add", "unrelated"]);
+        fs::write(v.root().join("unrelated"), "unstaged").unwrap();
+        let apply = |op, snapshot: &[ExistingNote]| {
+            write(
+                &v,
+                &cwd,
+                "codex",
+                "demo",
+                "2026-01-02",
+                &[verified(op)],
+                snapshot,
+            )
+        };
+        let add = || Operation::Add {
+            title: "Fixture labels".into(),
+            body: "Use short labels.".into(),
+            receipt: "Use short labels.".into(),
+        };
+        apply(add(), &[]).unwrap();
+        apply(add(), &[]).unwrap();
+        let snaps = existing(&v, &cwd).unwrap();
+        assert_eq!(snaps.len(), 1);
+        assert_eq!(log(&v).unwrap().1.len(), 1);
+        let id = &snaps[0].id;
+        let update = || Operation::Update {
+            id: id.clone(),
+            title: "Fixture labels".into(),
+            body: "Use full labels.".into(),
+            receipt: "Use full labels.".into(),
+        };
+        let (path, _) = &v.notes().unwrap()[0];
+        // Replay the exact recovery image after Git committed the note but
+        // before either the log event or cursor could be recorded.
+        let head = git(v.root(), &["rev-parse", "HEAD"]);
+        let event = log(&v).unwrap().1.remove(0);
+        let pending = Change {
+            path: path.clone(),
+            before: None,
+            after: v.read(path).unwrap(),
+            key: event["key"].as_str().unwrap().into(),
+            event,
+        };
+        fs::remove_file(v.lore_dir().join(LOG)).unwrap();
+        replace(&v, PENDING, &serde_json::to_string(&[pending]).unwrap()).unwrap();
+        assert_eq!(existing(&v, &cwd).unwrap().len(), 1);
+        assert_eq!(head, git(v.root(), &["rev-parse", "HEAD"]));
+        assert_eq!(log(&v).unwrap().1.len(), 1);
+
+        apply(update(), &snaps).unwrap();
+        let full = v.root().join(path);
+        let mut hand = fs::read_to_string(&full).unwrap();
+        hand.push_str("\nOwner annotation\n");
+        fs::write(&full, &hand).unwrap();
+        assert!(apply(
+            Operation::Update {
+                id: id.clone(),
+                title: "Stale".into(),
+                body: "Discard.".into(),
+                receipt: "Discard.".into()
+            },
+            &snaps
+        )
+        .is_err());
+        git(v.root(), &["add", "--", path]);
+        git(v.root(), &["commit", "-qm", "owner edit", "--", path]);
+        let changed = existing(&v, &cwd).unwrap();
+        assert!(apply(
+            Operation::Update {
+                id: id.clone(),
+                title: "Stale".into(),
+                body: "Discard.".into(),
+                receipt: "Discard.".into()
+            },
+            &changed
+        )
+        .is_err());
+        apply(
+            Operation::Retire {
+                id: id.clone(),
+                reason: "Convention withdrawn".into(),
+                receipt: "Stop requiring full labels.".into(),
+            },
+            &changed,
+        )
+        .unwrap();
+        assert!(existing(&v, &cwd).unwrap().is_empty());
+        assert!(v.read(path).unwrap().contains("Owner annotation"));
+        assert_eq!(git(v.root(), &["show", ":unrelated"]), "staged");
+        assert_eq!(
+            fs::read_to_string(v.root().join("unrelated")).unwrap(),
+            "unstaged"
+        );
+        assert_eq!(
+            log(&v)
+                .unwrap()
+                .1
+                .iter()
+                .map(|e| e["op"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["add", "update", "retire"]
+        );
+        let (repo_key, _) = repo(&cwd).unwrap();
+        let (handwritten, _) = v.add(&format!("---\ntype: convention\ntitle: Handwritten\nscope: repo:{}\n---\nMy original text.\n", repo_key.as_str())).unwrap();
+        let snapshot = existing(&v, &cwd).unwrap();
+        let replace_owner_note = Operation::Update {
+            id: handwritten.id.as_str().into(),
+            title: "Replacement".into(),
+            body: "Overwrite the owner".into(),
+            receipt: "Use new wording".into(),
+        };
+        assert!(apply(replace_owner_note, &snapshot).is_err());
+        assert_eq!(
+            v.notes()
+                .unwrap()
+                .iter()
+                .find(|(_, n)| n.id == handwritten.id)
+                .unwrap()
+                .1
+                .body,
+            handwritten.body
+        );
+    }
+}
