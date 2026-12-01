@@ -586,8 +586,20 @@ fn commit_message(verb: &str, rel: &str, proposal: &Proposal) -> String {
 }
 
 pub(crate) fn commit(vault: &Vault, rel: &str, message: &str) -> Result<(), VaultError> {
+    commit_renamed(vault, rel, None, message)
+}
+
+/// Commit only the changed note and the optional deleted side of its rename.
+pub(crate) fn commit_renamed(
+    vault: &Vault,
+    rel: &str,
+    old: Option<&str>,
+    message: &str,
+) -> Result<(), VaultError> {
     vault.git(&["add", "--", rel])?;
-    vault.git(&["commit", "-q", "-m", message, "--", rel])?;
+    let mut args = vec!["commit", "-q", "-m", message, "--", rel];
+    args.extend(old);
+    vault.git(&args)?;
     Ok(())
 }
 
