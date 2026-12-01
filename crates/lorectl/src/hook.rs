@@ -124,6 +124,7 @@ const SESSION_END: &str = "session-end";
 const PRE_EDIT: &str = "pre-edit";
 const PRE_TOOL: &str = "pre-tool";
 const PROMPT: &str = "prompt";
+const REFRESH_PROMPT_INDEX: &str = "refresh-prompt-index";
 
 /// At most this many notes before an edit, in at most this many bytes.
 const EDIT_NOTE_CAP: usize = 5;
@@ -238,6 +239,10 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
             let _ = writeln!(std::io::stdout().lock(), "{reply}");
         } else if let Some(text) = anchored_notes(&input) {
             reply("PreToolUse", &text);
+        }
+    } else if event == REFRESH_PROMPT_INDEX {
+        if let Ok(vault) = vault::resolve_dir(None).and_then(|dir| Vault::open(&dir)) {
+            let _ = vault.index();
         }
     } else if event == PROMPT {
         if let Some(text) = prompt_notes(&hook_input()) {
@@ -419,8 +424,9 @@ fn prompt_notes(input: &HookInput) -> Option<String> {
     let mut shown = Shown::open(&vault, input.session_id.as_deref());
     let notes = recall::for_prompt(&vault, &prompt, &context, PROMPT_CANDIDATES, |id| {
         shown.contains(id)
-    })
-    .ok()?;
+    });
+    wake_prompt_index(&vault);
+    let notes = notes.ok()?;
     let mut out = String::from("Lore notes for this request:\n");
     let mut ids = Vec::new();
     for (note, freshness) in notes.iter().take(PROMPT_NOTE_CAP) {
@@ -437,6 +443,40 @@ fn prompt_notes(input: &HookInput) -> Option<String> {
     }
     shown.record(ids);
     Some(out)
+}
+
+/// Only one worker per vault scans Markdown. Passing the lock as stdin keeps
+/// it held across spawn and releases it when the detached child exits.
+#[allow(
+    clippy::zombie_processes,
+    reason = "the detached worker outlives the hook"
+)]
+fn wake_prompt_index(vault: &Vault) -> Option<()> {
+    use std::fs::{self, OpenOptions};
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let dir = vault.lore_dir();
+    let mut options = OpenOptions::new();
+    options.create(true).truncate(false).write(true);
+    let lock = match options.open(dir.join("prompt-refresh.lock")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir_all(&dir).ok()?;
+            options.open(dir.join("prompt-refresh.lock")).ok()?
+        }
+        result => result.ok()?,
+    };
+    lock.try_lock().ok()?;
+    Command::new(std::env::current_exe().ok()?)
+        .args(["hook", REFRESH_PROMPT_INDEX])
+        .env(vault::VAULT_ENV, vault.root())
+        .stdin(Stdio::from(lock))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .ok()?;
+    Some(())
 }
 
 /// The notes anchored to the files the hook JSON says a tool will change, a

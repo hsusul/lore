@@ -394,6 +394,7 @@ pub fn for_prompt(
     if related_words(text).is_empty() {
         return Ok(Vec::new());
     }
+    let index = vault.cached_index()?;
     #[cfg(feature = "recall-experiment")]
     if std::env::var_os("LORE_RECALL_EXPERIMENT").is_some() {
         return Ok(recall_by(
@@ -401,15 +402,19 @@ pub fn for_prompt(
             Search::Related(text),
             context.clone(),
             limit,
-            Vault::try_index,
+            Vault::cached_index,
         )?
         .notes
         .into_iter()
-        .filter(|hit| !excluded(hit.note.id.as_str()))
+        .filter(|hit| {
+            !excluded(hit.note.id.as_str())
+                && vault
+                    .indexed_file_is_current(&index, &hit.path)
+                    .unwrap_or(false)
+        })
         .map(|hit| (hit.note, hit.freshness))
         .collect());
     }
-    let index = vault.try_index()?;
     let hits = potion_candidates(
         &index,
         text,
@@ -424,7 +429,8 @@ pub fn for_prompt(
         let Some(Ok(note)) = parse_file(vault, &hit.path)? else {
             continue;
         };
-        if note.id.as_str() != hit.id
+        if !vault.indexed_file_is_current(&index, &hit.path)?
+            || note.id.as_str() != hit.id
             || note.status != crate::note::Status::Active
             || matches!(&note.scope, Scope::Repo(key) if Some(key) != context.key())
             || note.contested_in(context.key())
