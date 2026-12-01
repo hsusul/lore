@@ -78,5 +78,12 @@ fn relocated_snapshot_filters_closed_work_and_counts_a_published_batch_once() {
     fs::create_dir_all(&published).unwrap();
     fs::write(published.join(filename), rows).unwrap();
     assert_eq!(before, read());
+    assert_eq!(
+        before["ready_batches"][0]["pins"],
+        json!(["cr-1234567890abcdef"])
+    );
+    fs::write(scratch.join("find-lessons.candidates.txt"), "").unwrap();
+    let error = legacy::preview(&root, &archive, &claude, &codex, &original).unwrap_err();
+    assert!(error.to_string().contains("incomplete pinned corrections"));
     assert!(!original.exists());
 }
