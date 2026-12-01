@@ -1,0 +1,15 @@
+Potion base 2M, published by Minish Lab
+
+The original model weights, tokenizer and configuration come from revision
+389b9f64be5aa4ae7a6bc6fe95ef20ce485ae5da of minishlab/potion-base-2M.
+The model card at this revision declares the model's license as MIT.
+https://huggingface.co/minishlab/potion-base-2M/raw/389b9f64be5aa4ae7a6bc6fe95ef20ce485ae5da/README.md
+
+The model card credits Stephan Tulkens and Thomas van Dongen for Model2Vec
+and identifies BAAI's bge-base-en-v1.5 as the distillation source. The
+accompanying LICENSE is the MIT notice from the publisher's Model2Vec project.
+https://github.com/MinishLab/model2vec/blob/f6052f3b3ef4e0a60937a2fcc3d3aed95c80fa5a/LICENSE
+
+The safetensors file has 29,528 WordPiece rows of 64 float32 values.
+SHA256SUMS covers the three runtime files, totalling 8,243,122 bytes.
+Run `shasum -a 256 -c SHA256SUMS` in this directory to verify the files.
