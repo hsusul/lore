@@ -20,7 +20,9 @@ use std::hash::{Hash, Hasher};
 use std::io;
 use std::path::Path;
 
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use rusqlite::{
+    params, Connection, DatabaseName, OpenFlags, OptionalExtension, TransactionBehavior,
+};
 use thiserror::Error;
 
 use crate::note::Note;
@@ -300,6 +302,37 @@ impl Index {
             tx.execute(SET_FINGERPRINT, params![fingerprint])?;
         }
         tx.commit()?;
+        Ok(())
+    }
+
+    /// Apply a detached refresh without committing to the database that
+    /// prompt readers have open. The vault write lock serializes publication.
+    pub(crate) fn refresh_snapshot(
+        &self,
+        lore_dir: &Path,
+        changed: &[(FileStamp, Option<Note>)],
+        removed: &[String],
+        fingerprint: &str,
+    ) -> Result<(), IndexError> {
+        let path = lore_dir.join(INDEX_FILE);
+        let staging = tempfile::tempdir_in(lore_dir)?;
+        let temp = staging.path().join(INDEX_FILE);
+
+        // Reserve the live rollback-journal database without writing to it.
+        // Readers can keep using it while we copy and refresh. A separate
+        // connection reads the source because SQLite backup cannot read from
+        // a connection with an open write transaction.
+        let mut writer = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let _reservation = writer.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        self.conn.backup(DatabaseName::Main, &temp, None)?;
+
+        let mut staged = Self {
+            conn: Connection::open(&temp)?,
+        };
+        staged.refresh(changed, removed, fingerprint)?;
+        drop(staged);
+        fs::set_permissions(&temp, fs::metadata(&path)?.permissions())?;
+        fs::rename(temp, path)?;
         Ok(())
     }
 
