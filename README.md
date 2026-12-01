@@ -64,7 +64,7 @@ In Claude Code, install the plugin.
 /plugin install lore@lore
 ```
 
-At session end, the hook starts a background learner that reads the transcript and updates repository notes after verifying the quoted receipts. To run the lesson skill yourself, use `/lore:lore-lessons`. To review outstanding proposals in your terminal, run:
+At session end, the hook starts a background learner that reads the transcript and updates repository notes after verifying the quoted receipts. To review outstanding proposals in your terminal, run:
 
 ```bash
 lorectl init --review
@@ -326,8 +326,6 @@ Each plugin also registers `lorectl mcp` as the `lore` MCP server, with `LORE_AG
 
 In Claude Code, run `/plugin marketplace add hsusul/lore`, then `/plugin install lore@lore`. For Codex, `plugins/codex` holds `.codex-plugin/plugin.json` and `hooks/hooks.json`.
 
-Each plugin also ships the `lore-lessons` skill (`/lore:lore-lessons` in Claude Code). The agent reads every `mine_candidates` page, groups your past corrections by meaning, and files each rule once with its receipts as a proposal. You can review the proposals in a terminal with `lorectl init --review`.
-
 ### Tools
 
 The server offers six tools. All but `propose_memory` are read only.
@@ -429,7 +427,6 @@ For a comparison run, build Lore at `54eaaac`. Replaying the captured responses 
 ```text
 crates/lore-core/    archive: discovery, parsing, ingest, secret scanning, search, git evidence
 crates/lore-memory/  vault, notes, index, anchors, recall, inbox, review
-crates/lore-lessons/ provider discovery and execution on pinned corrections
 crates/lore-skills/  skill inventory and doctor
 crates/lore-ipc/     shared Rust wire types
 crates/lorectl/      the lorectl command line and MCP server
