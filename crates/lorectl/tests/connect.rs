@@ -889,3 +889,38 @@ fn apply_refuses_unreadable_plugin_metadata_and_an_offline_backup_volume() {
     assert!(!out.status.success());
     assert_eq!(fs::read_to_string(path).unwrap(), before);
 }
+
+#[test]
+fn help_and_search_for_mcp_do_not_run_an_mcp_server() {
+    let tmp = tempfile::tempdir().unwrap();
+    let codex = tmp.path().join("codex");
+    let claude = tmp.path().join("claude");
+    fs::create_dir(&codex).unwrap();
+    fs::create_dir(&claude).unwrap();
+    let config = codex.join("config.toml");
+    let original = "[mcp_servers.docs]\ncommand='/opt/Lore Tools/lore'\nargs=['help','mcp']\n";
+    fs::write(&config, original).unwrap();
+    fs::write(
+        claude.join(".claude.json"),
+        r#"{"mcpServers":{"docs":{"command":"lorectl","args":["search","mcp"]}}}"#,
+    )
+    .unwrap();
+
+    let report = connect(tmp.path(), |_| {});
+    assert_eq!(
+        report.matches("MCP server    not connected").count(),
+        2,
+        "{report}"
+    );
+    assert!(apply(tmp.path()).status.success());
+    let edited = fs::read_to_string(config).unwrap();
+    let parsed: serde_json::Value = toml::from_str(&edited).unwrap();
+    assert_eq!(
+        parsed["mcp_servers"]["docs"]["args"],
+        serde_json::json!(["help", "mcp"])
+    );
+    assert_eq!(
+        parsed["mcp_servers"]["lore"]["args"],
+        serde_json::json!(["mcp"])
+    );
+}
