@@ -12,5 +12,12 @@ authors.workspace = true
 [lints]
 workspace = true
 
+[features]
+git-history = ["dep:gix"]
+
 [dependencies]
+gix = { version = "0.86", optional = true, default-features = false, features = ["sha1"] }
 serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

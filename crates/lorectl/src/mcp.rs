@@ -16,7 +16,7 @@
 //!
 //! Memory notes are different: a person writes them by hand and nothing scans
 //! them, so `recall_memory` and `read_note` pass every title, excerpt, and body
-//! through [`inbox::redact`] on the way out.
+//! through [`lore_memory::redact()`] on the way out.
 //!
 //! `propose_memory` is the one tool that writes, and only through
 //! [`inbox::propose`]: one redacted line in `<vault>/_inbox/<agent>-<session>.jsonl`,
@@ -723,6 +723,8 @@ fn recall_memory(_ctx: &Ctx, arguments: &Value) -> Result<Value, Value> {
             "vault": "ok", "notes": notes, "total": total, "truncated": truncated
         });
         if notes.is_empty() || reply.to_string().chars().count() <= RECALL_REPLY_CHARS {
+            let ids = found.notes.iter().take(notes.len()).map(|r| &r.note.id);
+            let _ = lore_memory::usage::record_matches(&vault, ids);
             return Ok(reply);
         }
         notes.pop();
@@ -804,9 +806,11 @@ fn read_note(_ctx: &Ctx, arguments: &Value) -> Result<Value, Value> {
     }
     let body = redact(body.trim_end())?;
     let truncated = body.chars().count() > READ_NOTE_BODY_CHARS;
+    let title = redact(&note.title)?;
+    let _ = lore_memory::usage::record_matches(&vault, [&note.id]);
     Ok(json!({
         "id": note.id.as_str(),
-        "title": redact(&note.title)?,
+        "title": title,
         "scope": note.scope.to_string(),
         "status": note.status.as_str(),
         "freshness": freshness.label(),
@@ -1425,5 +1429,11 @@ fn proposed_anchors(anchors: Option<&Value>) -> Result<Vec<Anchor>, Value> {
 }
 
 fn redact(text: &str) -> Result<String, Value> {
-    inbox::redact(text).map_err(|e| tool_error("internal", e, INTERNAL_FIX))
+    lore_memory::redact(text).map_err(|_| {
+        tool_error(
+            "internal",
+            "the secret scan failed, so nothing was written",
+            INTERNAL_FIX,
+        )
+    })
 }

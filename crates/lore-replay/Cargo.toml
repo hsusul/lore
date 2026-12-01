@@ -21,9 +21,7 @@ workspace = true
 # crate; it is kept out of the network-incapable list in
 # scripts/egress-check.sh because the process it launches is not.
 [dependencies]
-lore-transcripts = { path = "../lore-transcripts" }
-# Stable session IDs and historical Git checkout fidelity.
-lore-core = { path = "../lore-core" }
+lore-transcripts = { path = "../lore-transcripts", features = ["git-history"] }
 # Argument parsing, as in lorectl: a zero-dependency pull parser.
 lexopt = "0.3"
 # The labels' tool, file, and text patterns. Already in the graph.
