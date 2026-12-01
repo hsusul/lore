@@ -396,6 +396,8 @@ pub fn run_scheduled_backup(
     if !due {
         return Ok(None);
     }
+    // A due backup must not make a new copy of old forgotten checkpoints.
+    crate::forget::clear_forgotten_checkpoints(conn)?;
     let info = create_backup(conn, backup_dir, schedule.keep)?;
     crate::settings::set(conn, KEY_LAST_AT, &now_ms.to_string())?;
     Ok(Some(info))

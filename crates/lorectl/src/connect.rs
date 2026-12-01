@@ -518,9 +518,26 @@ fn find_mcp(
         .iter()
         .filter(|(_, server)| include(server))
         .find(|(_, server)| {
-            let args = server["args"].as_array().into_iter().flatten();
-            let args: Vec<&str> = args.filter_map(Value::as_str).collect();
-            let command = server["command"].as_str().unwrap_or_default();
+            let Some(command) = server["command"].as_str() else {
+                return false;
+            };
+            let Some(args) = server["args"]
+                .as_array()
+                .and_then(|args| args.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
+            else {
+                return false;
+            };
+            if matches!(
+                Path::new(command)
+                    .file_name()
+                    .and_then(|name| name.to_str()),
+                Some("lore" | "lorectl")
+            ) {
+                return crate::cli::parse(args).is_ok_and(|inv| {
+                    inv.action == crate::cli::Action::Run(crate::cli::Command::Mcp)
+                });
+            }
+            // A launcher can wrap Lore in a shell command.
             runs_lorectl(&format!("{command} {}", args.join(" ")), &["mcp"])
         })?;
     Some(format!("{prefix}.{name}"))

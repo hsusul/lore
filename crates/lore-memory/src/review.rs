@@ -15,7 +15,7 @@
 //! lost decision line is recovered from the note file or from the commit's
 //! `Lore-Proposal` trailer.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
@@ -84,16 +84,29 @@ pub struct Accepted {
 /// The pending proposals.
 pub fn inbox(vault: &Vault) -> Result<Pending, ReviewError> {
     let (mut proposals, skipped) = inbox::proposals(vault)?;
-    let decisions = decisions(vault)?;
     let closed = crate::policy_log::closed_ids(vault)?;
     proposals.retain(|p| !closed.contains(p.id.as_str()));
-    proposals.retain(|p| !decisions.contains_key(&p.id));
-    if !proposals.is_empty() {
-        let committed = proposal_commits(vault, None)?;
-        proposals.retain(|p| !committed.iter().any(|(id, _)| *id == p.id));
-    }
+    retain_unreviewed(vault, &mut proposals, |p| &p.id)?;
     proposals.sort_by(|a, b| (a.proposed_at, &a.id).cmp(&(b.proposed_at, &b.id)));
     Ok(Pending { proposals, skipped })
+}
+
+/// An acceptance commit survives even when its decision-cache append was interrupted.
+pub(crate) fn retain_unreviewed<T>(
+    vault: &Vault,
+    pending: &mut Vec<T>,
+    id: impl Fn(&T) -> &NoteId,
+) -> Result<(), VaultError> {
+    let decisions = decisions(vault)?;
+    pending.retain(|p| !decisions.contains_key(id(p)));
+    if !pending.is_empty() {
+        let committed: HashSet<_> = proposal_commits(vault, None)?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        pending.retain(|p| !committed.contains(id(p)));
+    }
+    Ok(())
 }
 
 /// A person's changes to a proposal, applied as it is accepted. The inbox line
@@ -647,10 +660,14 @@ fn accepted_commit(vault: &Vault, id: &NoteId) -> Result<Option<(String, NoteId)
     let Some((_, sha)) = proposal_commits(vault, Some(id))?.into_iter().next() else {
         return Ok(None);
     };
-    let names = vault.git(&["show", "--name-only", "--format=", &sha])?;
+    accepted_note_at(vault, &sha).map(Some)
+}
+
+pub(crate) fn accepted_note_at(vault: &Vault, sha: &str) -> Result<(String, NoteId), VaultError> {
+    let names = vault.git(&["show", "--name-only", "--format=", sha])?;
     let rel = names.lines().next().unwrap_or_default().to_string();
     let note = Note::parse(&vault.git(&["show", &format!("{sha}:{rel}")])?)?;
-    Ok(Some((rel, note.id)))
+    Ok((rel, note.id))
 }
 
 /// The committed text of `rel`, or `None` when it was never committed.

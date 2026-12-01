@@ -1060,6 +1060,200 @@ fn policy_filing_recovers_after_commit_and_keeps_human_labels_separate() {
 }
 
 #[test]
+fn recovery_after_the_withdrawal_commit_preserves_newer_owner_work() {
+    use lore_memory::policy_log;
+    for legacy in [false, true] {
+        let (dir, vault) = new_vault();
+        let p = proposal(P1, AgentKind::Codex, "one", BODY);
+        let now = p.proposed_at;
+        inbox::propose(&vault, p).unwrap();
+        let filed = policy_log::file(&vault, P1, now, |_| Ok(policy_evidence("receipt"))).unwrap();
+        let renamed = "global/owner renamed.md";
+        fs::rename(dir.path().join(&filed.rel), dir.path().join(renamed)).unwrap();
+        let original = vault.read(renamed).unwrap();
+        let before = original.replace(BODY, "Owner changed the guidance before withdrawal.\n");
+        fs::write(dir.path().join(renamed), before).unwrap();
+
+        // The intent and Git commit succeed. Stop the independent audit append.
+        let db = rusqlite::Connection::open(vault.lore_dir().join("policy-history.db")).unwrap();
+        db.execute_batch("CREATE TRIGGER stop_undo BEFORE INSERT ON event
+        WHEN NEW.unique_key LIKE 'undone:%' BEGIN SELECT RAISE(ABORT,'test audit unavailable'); END;").unwrap();
+        assert!(policy_log::undo(&vault, Some(P1), "global", false, now).is_err());
+        if legacy {
+            // Old journals and commits contain neither the starting revision nor
+            // the overlap result. Both must still recover without guessing.
+            db.execute(
+                "UPDATE event SET body=json_remove(body,'$.undo_base') WHERE unique_key=?1",
+                [format!("undoing:{P1}")],
+            )
+            .unwrap();
+            git(
+                dir.path(),
+                &[
+                    "-c",
+                    "user.name=Lore",
+                    "-c",
+                    "user.email=fixture@example.invalid",
+                    "commit",
+                    "--amend",
+                    "-qm",
+                    &format!("mem: withdraw policy filing {P1}\n\nLore-Policy-Undo: {P1}"),
+                ],
+            );
+        }
+        let withdrawal = git(dir.path(), &["rev-parse", "HEAD"]);
+        assert!(git(dir.path(), &["show", "-s", "--format=%B", "HEAD"])
+            .contains(&format!("Lore-Policy-Undo: {P1}")));
+        assert!(vault.read(renamed).unwrap().contains("status: retired"));
+        let moved = "global/after the crash.md";
+        fs::rename(dir.path().join(renamed), dir.path().join(moved)).unwrap();
+        let staged = original.replace(BODY, "Owner restored this after withdrawal.\n");
+        fs::write(dir.path().join(moved), &staged).unwrap();
+        git(dir.path(), &["add", "--", moved]);
+        let working = staged.replace("restored", "revised");
+        fs::write(dir.path().join(moved), &working).unwrap();
+        db.execute_batch("DROP TRIGGER stop_undo").unwrap();
+
+        if legacy {
+            policy_log::undo(
+                &vault,
+                Some(P1),
+                "global",
+                false,
+                now + time::Duration::days(1),
+            )
+            .unwrap();
+        }
+        for _ in 0..2 {
+            policy_log::recover(&vault, now + time::Duration::days(7)).unwrap();
+        }
+        assert_eq!(git(dir.path(), &["rev-parse", "HEAD"]), withdrawal);
+        assert_eq!(vault.read(moved).unwrap(), working);
+        assert_eq!(git(dir.path(), &["show", &format!(":{moved}")]), staged);
+        let events = policy_log::events(&vault).unwrap();
+        let done: Vec<_> = events.iter().filter(|r| r["outcome"] == "undone").collect();
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0]["current_path"], renamed);
+        assert_eq!(done[0]["undo_commit"], withdrawal.trim());
+        assert_eq!(done[0]["overlap"].as_bool(), (!legacy).then_some(true));
+        assert!(review::decisions(&vault).unwrap().is_empty());
+    }
+}
+
+fn interrupted_before_undo_commit() -> (tempfile::TempDir, Vault, String, OffsetDateTime) {
+    use lore_memory::policy_log;
+    let (dir, vault) = new_vault();
+    let p = proposal(P1, AgentKind::Codex, "one", BODY);
+    let now = p.proposed_at;
+    inbox::propose(&vault, p).unwrap();
+    let filed = policy_log::file(&vault, P1, now, |_| Ok(policy_evidence("receipt"))).unwrap();
+    let duplicate = dir.path().join("global/duplicate.md");
+    fs::copy(dir.path().join(&filed.rel), &duplicate).unwrap();
+    let error = policy_log::undo(&vault, Some(P1), "global", false, now).unwrap_err();
+    assert!(error.to_string().contains("duplicate note ID"));
+    fs::remove_file(duplicate).unwrap();
+    (dir, vault, filed.rel, now)
+}
+
+fn owner_commit(root: &Path, message: &str) {
+    git(
+        root,
+        &[
+            "-c",
+            "user.name=Owner",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            message,
+        ],
+    );
+}
+
+#[test]
+fn a_quoted_marker_or_a_rename_that_kept_the_note_active_cannot_complete_undo() {
+    use lore_memory::policy_log;
+    let (dir, vault, rel, now) = interrupted_before_undo_commit();
+    let marker = format!("Lore-Policy-Undo: {P1}");
+    let moved = "global/Same active note.md";
+    git(dir.path(), &["mv", &rel, moved]);
+    owner_commit(
+        dir.path(),
+        &format!("move the still-active note\n\n{marker}"),
+    );
+    let original = vault.read(moved).unwrap();
+    fs::write(dir.path().join(moved), original.replace(P1, P2)).unwrap();
+    git(dir.path(), &["add", "--", moved]);
+    owner_commit(
+        dir.path(),
+        &format!("different note at the same path\n\n{marker}"),
+    );
+    fs::write(dir.path().join(moved), &original).unwrap();
+    git(dir.path(), &["add", "--", moved]);
+    owner_commit(dir.path(), "recover original note ID");
+    fs::write(
+        dir.path().join(moved),
+        original.replace("status: active", "status: retired"),
+    )
+    .unwrap();
+    git(dir.path(), &["add", "--", moved]);
+    owner_commit(
+        dir.path(),
+        &format!(
+            "manual retirement\n\nExample: the log previously mentioned {marker} in a discussion."
+        ),
+    );
+    fs::write(dir.path().join(moved), &original).unwrap();
+    git(dir.path(), &["add", "--", moved]);
+    owner_commit(dir.path(), "owner restored the note");
+    owner_commit(
+        dir.path(),
+        &format!("an unrelated empty commit\n\n{marker}"),
+    );
+    let head = git(dir.path(), &["rev-parse", "HEAD"]);
+    policy_log::recover(&vault, now).unwrap();
+    let new = git(dir.path(), &["rev-parse", "HEAD"]);
+    assert_ne!(head, new);
+    assert!(vault.read(moved).unwrap().contains("status: retired"));
+    let row = policy_log::events(&vault).unwrap().pop().unwrap();
+    assert_eq!(row["undo_commit"], new.trim());
+    assert_eq!(row["current_path"], moved);
+}
+
+#[test]
+fn a_legacy_committed_deletion_keeps_the_later_restoration_and_audits_its_path() {
+    use lore_memory::policy_log;
+    let (dir, vault, rel, now) = interrupted_before_undo_commit();
+    let db = rusqlite::Connection::open(vault.lore_dir().join("policy-history.db")).unwrap();
+    db.execute(
+        "UPDATE event SET body=json_remove(body,'$.undo_base') WHERE unique_key=?1",
+        [format!("undoing:{P1}")],
+    )
+    .unwrap();
+    let original = vault.read(&rel).unwrap();
+    git(dir.path(), &["rm", "--", &rel]);
+    owner_commit(
+        dir.path(),
+        &format!("mem: withdraw policy filing {P1}\n\nLore-Policy-Undo: {P1}"),
+    );
+    let withdrawal = git(dir.path(), &["rev-parse", "HEAD"]);
+    let edited = original.replace(BODY, "Owner restored independently.\n");
+    fs::create_dir_all(dir.path().join("global")).unwrap();
+    fs::write(dir.path().join(&rel), &edited).unwrap();
+    for _ in 0..2 {
+        policy_log::recover(&vault, now).unwrap();
+    }
+    let row = policy_log::events(&vault).unwrap().pop().unwrap();
+    assert_eq!(row["undo_commit"], withdrawal.trim());
+    assert_eq!(row["current_path"], rel);
+    assert!(row["overlap"].is_null());
+    assert_eq!(git(dir.path(), &["rev-parse", "HEAD"]), withdrawal);
+    assert_eq!(vault.read(&rel).unwrap(), edited);
+    assert!(review::decisions(&vault).unwrap().is_empty());
+}
+
+#[test]
 fn policy_undo_preserves_a_renamed_note_and_its_owner_edits() {
     use lore_memory::policy_log;
     for overlap in [false, true] {
