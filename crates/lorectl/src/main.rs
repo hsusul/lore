@@ -30,6 +30,7 @@ mod learn;
 mod log;
 mod mcp;
 mod mem;
+mod migration;
 mod pause;
 mod policy_history;
 mod query;
@@ -88,6 +89,7 @@ fn run() -> Result<u8, CliError> {
         Action::Run(cli::Command::Init) => init::run(&invocation),
         Action::Run(cli::Command::Scan) => scan::run(&invocation),
         Action::Run(cli::Command::Ingest) => ingest::run(&invocation),
+        Action::Run(cli::Command::MigrateV1) => migration::run(&invocation),
         Action::Run(cli::Command::Learn) => {
             let vault = lore_memory::vault::resolve_dir(invocation.vault.as_deref())?;
             if invocation.catch_up {

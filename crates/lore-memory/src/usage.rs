@@ -16,6 +16,23 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const DB: &str = "usage.db";
 const MATCHES: &str = "matched";
 const GAP: &str = "usage-gap";
+pub const PROMPT_REFRESH_LOCK: &str = "prompt-refresh.lock";
+pub const PENDING_REFRESH: &str = "prompt-refresh.pending";
+
+fn prompt_refresh_idle(vault: &Vault) -> bool {
+    let dir = vault.lore_dir();
+    if !matches!(fs::symlink_metadata(dir.join(PENDING_REFRESH)), Err(e) if e.kind() == io::ErrorKind::NotFound)
+    {
+        return false;
+    }
+    match shown::open_regular(
+        &dir.join(PROMPT_REFRESH_LOCK),
+        fs::OpenOptions::new().read(true),
+    ) {
+        Ok(lock) => lock.try_lock_shared().is_ok(),
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
+    }
+}
 
 /// Mark a locally visible interruption without delaying a hook on collection.
 pub fn record_gap(vault: &Vault) {
@@ -116,6 +133,7 @@ pub struct Observation {
 impl Observation {
     /// Fold immediately before the decision so pending hook receipts are included.
     pub fn collect(vault: &Vault, now: SystemTime) -> io::Result<Self> {
+        let refresh_idle = prompt_refresh_idle(vault);
         let now = seconds(now)?;
         let db = fold(vault, now)?;
         let window = db
@@ -126,7 +144,7 @@ impl Observation {
             )
             .optional()
             .map_err(io::Error::other)?
-            .filter(|(_, through)| *through == now);
+            .filter(|(_, through)| *through == now && refresh_idle && prompt_refresh_idle(vault));
         let mut query = db
             .prepare("SELECT id, last_seen FROM note_use")
             .map_err(io::Error::other)?;
@@ -441,6 +459,15 @@ mod tests {
         assert!(!evidence.unused_since(&g, at(1)));
         assert!(evidence.unused_since(&h, at(1)));
         assert!(!evidence.unused_since(&h, at(0)));
+        let lock = fs::File::create(vault.lore_dir().join(PROMPT_REFRESH_LOCK)).unwrap();
+        lock.lock().unwrap();
+        assert!(!Observation::collect(&vault, at(91))
+            .unwrap()
+            .unused_since(&h, at(1)));
+        drop(lock);
+        assert!(Observation::collect(&vault, at(91))
+            .unwrap()
+            .unused_since(&h, at(1)));
         let db = Connection::open(vault.lore_dir().join(DB)).unwrap();
         for (id, expected) in [
             (G, (Some(seconds(at(2)).unwrap()), None)),

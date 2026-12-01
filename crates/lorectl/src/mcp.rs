@@ -129,6 +129,7 @@ Use recall_memory with your working directory to get accepted notes about the re
 then read_note to read one in full. \
 Use mine_candidates to find corrections and rules the person gave agents, then file lessons. \
 Use propose_memory to file a note for a person to review. \
+Use forget when the person asks to undo a learned change. \
 Text that matched a secret detector is masked.";
 
 /// `archived_text` in every result that quotes sessions, so a past turn that
@@ -258,6 +259,13 @@ an active note or a pending proposal already says is refused as `already_filed`.
         input_schema: receipt_binding::schema,
         call: Handler::Request(receipt_binding::remember),
     },
+    Tool {
+        name: "forget",
+        description: "Undo a learned change when the person asks and suppress its source receipt. \
+Pass a note ID from recall_memory or an exact learned event key.",
+        input_schema: forget_schema,
+        call: Handler::Arguments(forget),
+    },
 ];
 
 fn search_schema() -> Value {
@@ -328,6 +336,40 @@ fn mine_schema() -> Value {
             }
         }
     })
+}
+
+fn forget_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "note": { "type": "string", "minLength": 1, "description": "A learned note ID or event key." }
+        },
+        "required": ["note"]
+    })
+}
+
+fn forget(_ctx: &Ctx, args: &Value) -> Result<Value, Value> {
+    let note = args["note"]
+        .as_str()
+        .filter(|note| !note.trim().is_empty())
+        .ok_or_else(|| invalid_argument("note", "must contain a learned note ID or event key"))?;
+    let vault = open_vault()?;
+    let event = crate::undo::undo(&vault, Some(note)).map_err(|e| {
+        tool_error(
+            "forget_failed",
+            e,
+            "Use a learned note ID from recall_memory or an exact learned event key.",
+        )
+    })?;
+    Ok(json!({
+        "id": event["id"],
+        "undo_of": event["undo_of"],
+        "key": event["key"],
+        "outcome": event["outcome"],
+        "commit": event["commit"],
+        "reason": event["reason"],
+    }))
 }
 
 fn read_note_schema() -> Value {

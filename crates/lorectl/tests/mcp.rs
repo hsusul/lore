@@ -158,7 +158,8 @@ fn speaks_the_mcp_handshake() {
             "read_note",
             "mine_candidates",
             "propose_memory",
-            "remember"
+            "remember",
+            "forget"
         ]
     );
     assert_eq!(

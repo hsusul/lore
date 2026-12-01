@@ -424,6 +424,27 @@ impl Vault {
         self.index_with_timeout(Duration::ZERO)
     }
 
+    /// The existing index for the prompt hook. Refresh belongs to its detached worker.
+    pub(crate) fn cached_index(&self) -> Result<Index, VaultError> {
+        let dir = self.lore_dir();
+        Index::try_open(&dir)?
+            .ok_or_else(|| VaultError::Missing(dir.join(crate::index::INDEX_FILE)))
+    }
+
+    pub(crate) fn indexed_file_is_current(
+        &self,
+        index: &Index,
+        rel: &str,
+    ) -> Result<bool, VaultError> {
+        let metadata = match fs::symlink_metadata(self.root.join(rel)) {
+            Ok(metadata) if metadata.is_file() => metadata,
+            Ok(_) => return Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(io_error(format!("stat {rel}"))(error)),
+        };
+        Ok(index.file_stamp(rel)? == Some((metadata.len(), modified_ns(&metadata))))
+    }
+
     fn index_with_timeout(&self, timeout: Duration) -> Result<Index, VaultError> {
         let stamps = self.stamps()?;
         if let Some(index) = Index::open_with_timeout(&self.lore_dir(), timeout)? {
@@ -712,6 +733,16 @@ pub(crate) fn check_id_free(index: &Index, id: &NoteId, rel: &str) -> Result<(),
     }
 }
 
+fn modified_ns(metadata: &fs::Metadata) -> i64 {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |duration| {
+            i64::try_from(duration.as_nanos()).unwrap_or(i64::MAX)
+        })
+}
+
 fn collect_markdown(dir: &Path, root: &Path, out: &mut Vec<FileStamp>) -> Result<(), VaultError> {
     let entries = fs::read_dir(dir).map_err(io_error(format!("list {}", dir.display())))?;
     for entry in entries {
@@ -732,15 +763,10 @@ fn collect_markdown(dir: &Path, root: &Path, out: &mut Vec<FileStamp>) -> Result
                 let meta = entry
                     .metadata()
                     .map_err(io_error(format!("stat {}", path.display())))?;
-                let mtime_ns = meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map_or(0, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX));
                 out.push(FileStamp {
                     path: rel.to_string_lossy().replace('\\', "/"),
                     size: meta.len(),
-                    mtime_ns,
+                    mtime_ns: modified_ns(&meta),
                 });
             }
         }

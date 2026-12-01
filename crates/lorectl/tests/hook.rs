@@ -37,7 +37,23 @@ fn session_start(cwd: &Path, home: &Path, vault: &Path, stdin: &str) -> Output {
 
 /// `lorectl hook <event>` as an agent runs it; see [`session_start`].
 fn hook(event: &str, cwd: &Path, home: &Path, vault: &Path, stdin: &str) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_lorectl"))
+    hook_with_host(event, cwd, home, vault, stdin, None)
+}
+
+fn hook_with_host(
+    event: &str,
+    cwd: &Path,
+    home: &Path,
+    vault: &Path,
+    stdin: &str,
+    host: Option<&str>,
+) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_lorectl"));
+    command.env_remove("LORE_HOOK_HOST");
+    if let Some(host) = host {
+        command.env("LORE_HOOK_HOST", host);
+    }
+    let mut child = command
         .args(["hook", event, "--archive"])
         .arg(home.join("archive"))
         .current_dir(cwd)
@@ -508,6 +524,47 @@ fn learned_lines_use_current_scoped_titles_latest_undo_keys_and_independent_clie
             102
         ))
     );
+}
+
+#[test]
+fn stamped_codex_sessions_share_a_cursor_while_claude_keeps_its_own() {
+    let (home, vault, repo) = memory_home();
+    add_notes(home.path(), &vault, &repo, &[PIN]);
+    let operation = "1".repeat(64);
+    let row = serde_json::json!({"op":"add", "id":"01JD0000000000000000000002", "key":operation});
+    std::fs::write(vault.join(".lore/log.jsonl"), format!("{row}\n")).unwrap();
+    let start = |id: &str, path: Option<&str>, host: Option<&str>| {
+        let input = serde_json::json!({
+            "cwd":repo,"session_id":id,"transcript_path":path,"permission_mode":"default"
+        });
+        stdout(&hook_with_host(
+            "session-start",
+            &repo,
+            home.path(),
+            &vault,
+            &input.to_string(),
+            host,
+        ))
+    };
+    let notice = format!("Lore learned: Pin the toolchain (undo: lore undo {operation})");
+    assert!(start(
+        "durable",
+        Some("/fixture/rollout-first.jsonl"),
+        Some("codex")
+    )
+    .contains(&notice));
+    assert!(!start("ephemeral", None, Some("codex")).contains("Lore learned:"));
+    assert!(
+        !start("legacy-codex", Some("/fixture/rollout-later.jsonl"), None)
+            .contains("Lore learned:")
+    );
+    assert!(start(
+        "legacy-claude",
+        Some("/fixture/claude.jsonl"),
+        Some("invalid")
+    )
+    .contains(&notice));
+    assert!(!start("claude", None, Some("claude")).contains("Lore learned:"));
 }
 
 /// More notes than fit: each session start favors the ones earlier sessions

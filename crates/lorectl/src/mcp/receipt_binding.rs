@@ -200,5 +200,30 @@ pub(super) fn remember(ctx: &Ctx, args: &Value, meta: &Value) -> Result<Value, V
             "Check the exact owner quote and the current repository.",
         )
     })?;
+    if wrote {
+        sync_in_background(&vault);
+    }
     Ok(json!({"written": wrote}))
+}
+
+fn sync_in_background(vault: &Vault) {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Ok(mut worker) = Command::new(exe)
+        .arg("sync")
+        .arg("--vault")
+        .arg(vault.root())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+    else {
+        return;
+    };
+    let _ = std::thread::Builder::new().spawn(move || worker.wait());
 }

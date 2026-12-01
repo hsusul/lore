@@ -90,11 +90,14 @@ fn run_hook(command: &str, home: &Path, vault: &Path, cwd: &Path) -> String {
 
 #[test]
 fn each_plugin_runs_the_session_start_hook() {
-    for dir in ["plugins/claude-code", "plugins/codex"] {
+    for (dir, host) in [
+        ("plugins/claude-code", "claude"),
+        ("plugins/codex", "codex"),
+    ] {
         let hooks = read_json(&repo_root().join(dir).join("hooks/hooks.json"));
         assert_eq!(
             session_start_commands(&hooks),
-            ["lorectl hook session-start"],
+            [format!("LORE_HOOK_HOST={host} lorectl hook session-start")],
             "{dir}"
         );
         assert_eq!(
@@ -302,7 +305,8 @@ fn the_plugin_mcp_server_files_proposals_as_its_own_agent() {
                 "read_note",
                 "mine_candidates",
                 "propose_memory",
-                "remember"
+                "remember",
+                "forget"
             ],
             "{dir}"
         );

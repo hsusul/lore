@@ -36,6 +36,19 @@ fn help_text(args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+#[test]
+fn migration_help_requires_writers_to_stop_for_cutover_and_rollback() {
+    assert_topic_page(
+        "migrate-v1",
+        "Usage: lorectl migrate-v1 --vault DIR --archive DIR",
+        &[
+            "migrate-v1 --rollback --vault DIR",
+            "Before migration or rollback, stop all agents and other writers to the vault and archive.",
+            "Keep them stopped until the command finishes.",
+        ],
+    );
+}
+
 /// The usage line of the full `--help`, which no topic page may repeat.
 const FULL_HELP_USAGE: &str = "    lorectl [OPTIONS] <COMMAND>";
 
@@ -100,6 +113,8 @@ fn help_mcp_prints_the_mcp_page() {
             "    read_note ",
             "    mine_candidates ",
             "    propose_memory ",
+            "    remember ",
+            "    forget ",
             "LORE_VAULT_DIR",
             "LORE_AGENT",
             "LORE_ARCHIVE_DIR",

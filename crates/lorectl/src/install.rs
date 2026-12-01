@@ -161,7 +161,7 @@ fn claude(exe: &str) -> Result<bool, String> {
             let (_, template) = super::CLAUDE_HOOKS[i]
                 .split_once('\n')
                 .ok_or("Invalid Claude hook definition")?;
-            let command = format!("{} hook {sub}", super::sh(exe));
+            let command = super::hook_command(exe, sub, "claude");
             let snippet: Value =
                 serde_json::from_str(&template.replace("{hook}", &super::json(&command)))
                     .map_err(|e| e.to_string())?;
@@ -169,6 +169,19 @@ fn claude(exe: &str) -> Result<bool, String> {
                 .as_array()
                 .ok_or("Invalid Claude hook groups")?;
             for group in desired {
+                if event == "SessionStart" {
+                    let legacy = json!({"hooks": [{"type": "command",
+                        "command": format!("{} hook session-start", super::sh(exe))}]});
+                    if let Some(groups) = root
+                        .pointer_mut("/hooks/SessionStart")
+                        .and_then(Value::as_array_mut)
+                    {
+                        for entry in groups.iter_mut().filter(|entry| **entry == legacy) {
+                            *entry = group.clone();
+                            changed = true;
+                        }
+                    }
+                }
                 let remember = group["matcher"].as_str().filter(|m| m.starts_with("mcp__"));
                 let installed =
                     |config: &Value| claude_group_installed(config, event, sub, remember);

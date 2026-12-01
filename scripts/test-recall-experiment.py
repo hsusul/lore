@@ -3,6 +3,8 @@
 Build with --features recall-experiment; pass the path to lorectl. TemporaryDirectory
 uses TMPDIR. The caller can run this script under OS network denial and syscall tracing.
 """
+from contextlib import ExitStack
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -66,6 +68,8 @@ def check(root):
     env["LORE_RECALL_MODEL"] = "fixture"
     with path.open("a") as updated:
         updated.write("Change the indexed lesson.\n")
+    # The embedding asset now has an older fingerprint than the lexical index.
+    subprocess.run([BINARY, "mem", "reindex"], env=env, check=True, stdout=subprocess.DEVNULL)
     assert not prompt("pause") and prompt("jitter retry") == lex
     original = asset.read_bytes()
     asset.unlink()
@@ -86,5 +90,13 @@ def check(root):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as tmp:
-        check(Path(tmp))
+    with ExitStack() as leases, tempfile.TemporaryDirectory() as tmp:
+        try:
+            check(Path(tmp))
+        finally:
+            # All callers have exited. Drain the detached refresh before removing its vault.
+            cache = Path(tmp) / "vault" / ".lore"
+            lock = cache / "prompt-refresh.lock"
+            if lock.exists():
+                lease = leases.enter_context(lock.open("r+"))
+                fcntl.flock(lease, fcntl.LOCK_EX)

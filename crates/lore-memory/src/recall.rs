@@ -425,6 +425,7 @@ pub fn for_prompt(
     if related_words(text).is_empty() {
         return Ok(PromptRecall::default());
     }
+    let index = vault.cached_index()?;
     #[cfg(feature = "recall-experiment")]
     if std::env::var_os("LORE_RECALL_EXPERIMENT").is_some() {
         let found = recall_by(
@@ -432,24 +433,27 @@ pub fn for_prompt(
             Search::Related(text),
             context.clone(),
             limit,
-            Vault::try_index,
+            Vault::cached_index,
         )?;
+        let mut incomplete = !found.skipped.is_empty() || found.notes.len() >= limit;
+        let mut notes = Vec::new();
+        let mut matched = HashSet::new();
+        for hit in found.notes {
+            if !vault.indexed_file_is_current(&index, &hit.path)? {
+                incomplete = true;
+                continue;
+            }
+            matched.insert(hit.note.id.as_str().to_owned());
+            if !excluded(hit.note.id.as_str()) {
+                notes.push((hit.note, hit.freshness));
+            }
+        }
         return Ok(PromptRecall {
-            matched: found
-                .notes
-                .iter()
-                .map(|hit| hit.note.id.as_str().to_owned())
-                .collect(),
-            incomplete: !found.skipped.is_empty() || found.notes.len() >= limit,
-            notes: found
-                .notes
-                .into_iter()
-                .filter(|hit| !excluded(hit.note.id.as_str()))
-                .map(|hit| (hit.note, hit.freshness))
-                .collect(),
+            matched,
+            notes,
+            incomplete,
         });
     }
-    let index = vault.try_index()?;
     let mut matched = PromptMatches::default();
     let hits = potion_candidates(
         &index,
@@ -462,6 +466,11 @@ pub fn for_prompt(
     let tree = context.root().map(WorkTree::new);
     let mut notes = Vec::new();
     for hit in hits {
+        if !vault.indexed_file_is_current(&index, &hit.path)? {
+            matched.incomplete = true;
+            matched.ids.remove(&hit.id);
+            continue;
+        }
         let Some(Ok(note)) = parse_file(vault, &hit.path)? else {
             matched.incomplete = true;
             continue;
