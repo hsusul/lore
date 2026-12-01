@@ -51,11 +51,7 @@ pub(crate) fn run(path: &Path) -> Result<(), String> {
     result.and(consolidation)
 }
 
-fn scan(vault: &Vault, wrote: &mut bool) -> Result<(), String> {
-    if crate::pause::Pauses::load(vault)?.paused() {
-        return Ok(());
-    }
-    initialize(vault)?;
+pub(crate) fn sources() -> Result<(PathBuf, PathBuf, lore_transcripts::discovery::Scan), String> {
     let claude = root("CLAUDE_CONFIG_DIR", ".claude")?;
     let codex = root("CODEX_HOME", ".codex")?;
     // An absent default profile belongs to an agent that may never have been installed.
@@ -67,14 +63,24 @@ fn scan(vault: &Vault, wrote: &mut bool) -> Result<(), String> {
         })
         .map(|(_, path)| path)
         .collect();
-    let scan = lore_transcripts::discovery::scan(&claude, &codex);
-    let active = std::env::var("LORE_LEARN_ACTIVE_SESSION").ok();
-    let mut failures = Vec::new();
-    for path in scan.unavailable {
-        if !absent.iter().any(|root| path.starts_with(root)) {
-            failures.push(format!("{}: source unavailable", path.display()));
-        }
+    let mut scan = lore_transcripts::discovery::scan(&claude, &codex);
+    scan.unavailable
+        .retain(|path| !absent.iter().any(|root| path.starts_with(root)));
+    Ok((claude, codex, scan))
+}
+
+fn scan(vault: &Vault, wrote: &mut bool) -> Result<(), String> {
+    if crate::pause::Pauses::load(vault)?.paused() {
+        return Ok(());
     }
+    initialize(vault)?;
+    let (_, _, scan) = sources()?;
+    let active = std::env::var("LORE_LEARN_ACTIVE_SESSION").ok();
+    let mut failures: Vec<_> = scan
+        .unavailable
+        .into_iter()
+        .map(|path| format!("{}: source unavailable", path.display()))
+        .collect();
     for file in scan.files {
         if let Err(e) = super::process(vault, &file, None, active.as_deref(), wrote) {
             failures.push(format!("{}: {e}", file.display()));

@@ -23,6 +23,7 @@ pub fn usage_for(topic: Option<Command>) -> String {
         Some(Command::Hook) => HOOK_USAGE.to_string(),
         Some(Command::Install) => "lore install\nConnect detected Claude Code and Codex profiles to Lore hooks and MCP. Changed configuration files are backed up beside the original. Review new Codex hooks with /hooks.\n".into(),
         Some(Command::Doctor) => "Usage: lorectl doctor [--file TRANSCRIPT]\nCheck native agent configuration and hook approvals. Optionally check a native transcript for format errors. Exits 1 when a check needs attention.\n".into(),
+        Some(Command::MigrateV1) => crate::migration::USAGE.into(),
         Some(Command::Learn) => "Usage: lorectl learn TRANSCRIPT [--vault DIR]\n       lorectl learn --catch-up [--vault DIR]\nRead one native transcript or catch up on missed Claude Code and Codex sessions in their original repositories.\n".to_owned(),
         Some(Command::Pause) => "Usage: lorectl pause [--vault DIR]\nPause learning for this vault. Recall remains available.\n".into(),
         Some(Command::Resume) => "Usage: lorectl resume [--vault DIR]\nResume learning. Turns recorded during the pause stay excluded.\n".into(),
@@ -216,7 +217,7 @@ Options:
     --review          With `init`: offer each lesson to keep, skip, or edit.
                       Opt in at a terminal with `--review`. `--no-review`
                       turns it off. Refused without a terminal.
-    --vault <DIR>     Vault directory for `init`, `mem`, `learn`, `report`, `log`, `pause`, `resume`, `undo`, and `sync`.
+    --vault <DIR>     Vault directory for `init`, `mem`, `learn`, `report`, `log`, `pause`, `resume`, `undo`, `sync`, and `migrate-v1`.
     -h, --help        Print this help.
     -V, --version     Print the version.
 

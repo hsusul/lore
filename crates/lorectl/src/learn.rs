@@ -4,6 +4,7 @@ mod budget;
 pub(crate) mod catch_up;
 mod context;
 mod enforcement;
+pub(crate) mod migration_baseline;
 mod provider;
 mod remember;
 pub(crate) use remember::Remember;
