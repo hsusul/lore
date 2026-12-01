@@ -269,14 +269,13 @@ fn mcp_config(lorectl: &Path, archive: &Path, pinned: &Path) -> serde_json::Valu
 
 /// The file remains locked until every duplicate descriptor has closed,
 /// including the one retained by a running provider's supervisor.
-pub fn try_guard(vault: &Vault) -> std::io::Result<Option<std::fs::File>> {
-    std::fs::create_dir_all(vault.lore_dir())?;
+pub fn try_guard(archive: &Path) -> std::io::Result<Option<std::fs::File>> {
     let file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(vault.lore_dir().join("lesson-run.lock"))?;
+        .open(archive.join("lesson-run.lock"))?;
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),

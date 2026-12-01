@@ -172,6 +172,18 @@ fn catch_up_only_launches_after_a_commit_and_single_flights_concurrent_calls() {
     // start now and every concurrent hook/CLI sees the same running claim.
     let writer = lore_core::lock::ScanLock::acquire(&f.archive).unwrap();
     assert_eq!(f.run()["status"], "busy");
+    let (other, _) = Vault::init(&f.root().join("another-vault")).unwrap();
+    assert_eq!(
+        parse(
+            &f.cmd(&["lessons", "run", "--json"])
+                .env("LORE_VAULT_DIR", other.root())
+                .output()
+                .unwrap()
+        )["status"],
+        "busy"
+    );
+    assert!(!other.lore_dir().join("lesson-run.lock").exists());
+    assert!(f.archive.join("lesson-run.lock").is_file());
     assert_eq!(f.calls(), 1);
     drop(writer);
     let transcript = f.root().join("claude/projects/-repo/test-session.jsonl");
@@ -265,7 +277,7 @@ fn recovery_replays_a_completed_batch_and_ledger_once_without_another_provider()
     if !cfg!(debug_assertions) {
         return;
     }
-    for point in ["ready", "published", "considered"] {
+    for point in ["ready", "copied", "published", "considered"] {
         let f = Fixture::new();
         f.ingest();
         let result = f
@@ -322,4 +334,52 @@ fn due_backup_runs_after_ingest_even_when_there_are_no_candidates() {
     assert_eq!(f.calls(), 0);
     f.ok(&["ingest", "--catch-up", "--json"]);
     assert_eq!(backup::list_backups(&dir).unwrap().len(), 1);
+}
+
+#[test]
+fn recovery_uses_the_original_vault_after_a_partial_destination_copy() {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let f = Fixture::new();
+    f.ingest();
+    let root = if let Some(path) = std::env::var_os("LORE_TEST_SECOND_VAULT_ROOT") {
+        use std::os::unix::fs::MetadataExt;
+        let root = PathBuf::from(path);
+        assert_ne!(
+            fs::metadata(&root).unwrap().dev(),
+            fs::metadata(&f.archive).unwrap().dev(),
+            "configured vault fixture must be on a different filesystem"
+        );
+        root
+    } else {
+        f.root().to_owned()
+    };
+    let location = tempfile::tempdir_in(root).unwrap();
+    let original = location.path().join("original");
+    let (target, _) = Vault::init(&original).unwrap();
+    let stopped = f
+        .cmd(&["lessons", "run"])
+        .env("LORE_VAULT_DIR", &original)
+        .env("LORE_TEST_LESSON_FAULT", "copied")
+        .output()
+        .unwrap();
+    assert_eq!(stopped.status.code(), Some(86), "{stopped:?}");
+    assert!(inbox::proposals(&target).unwrap().0.is_empty());
+    assert!(f.archive.join("lesson-runs.db").is_file());
+    assert!(!target.lore_dir().join("lesson-runs.db").exists());
+    let parked = location.path().join("offline");
+    fs::rename(&original, &parked).unwrap();
+    let blocked = f.cmd(&["lessons", "run"]).output().unwrap();
+    assert!(!blocked.status.success());
+    assert!(!original.exists());
+    assert!(inbox::proposals(&f.vault).unwrap().0.is_empty());
+    assert_eq!(f.log()[0]["status"], "ready");
+    fs::rename(parked, &original).unwrap();
+    assert_eq!(f.run()["status"], "not_due");
+    assert_eq!(f.calls(), 1);
+    assert_eq!(inbox::proposals(&target).unwrap().0.len(), 1);
+    assert!(inbox::proposals(&f.vault).unwrap().0.is_empty());
+    assert!(considered::considered(&f.vault).unwrap().is_empty());
+    assert_eq!(considered::considered(&target).unwrap().len(), 1);
 }

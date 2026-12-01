@@ -526,14 +526,9 @@ fn look(app: &AppHandle) -> Result<AutoLessons, String> {
     let state = app.state::<AppState>();
     let archive = state.archive_dir.clone();
     let vault = lessons::open_vault();
-    let cross_process = vault
-        .as_ref()
-        .map(|v| {
-            lessons::try_guard(v)
-                .map_err(|e| e.to_string())?
-                .ok_or_else(|| lessons::BUSY.to_owned())
-        })
-        .transpose()?;
+    let cross_process = lessons::try_guard(&archive)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| lessons::BUSY.to_owned())?;
     work(
         &state.db,
         lore_core::now_ms,
@@ -542,7 +537,7 @@ fn look(app: &AppHandle) -> Result<AutoLessons, String> {
         |agent, pending| {
             let run_id = lessons::run_id(agent, lore_core::now_ms());
             run_auto(agent, pending, vault.as_ref(), &run_id, |agent, model| {
-                Prepared::locate(agent, &archive, model)?.with_guard(cross_process.as_ref())
+                Prepared::locate(agent, &archive, model)?.with_guard(Some(&cross_process))
             })
         },
         |settings, running| {

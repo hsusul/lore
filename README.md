@@ -206,7 +206,7 @@ lorectl lessons run        # check what is due now
 lorectl lessons log --json # recent attempts, correction counts and reported USD cost
 ```
 
-Concurrent hooks share one runner. Proposals appear together once the agent returns successfully. Failure keeps its corrections eligible for retry after an hour, with at most three failed attempts per 24 hours. The next catch-up recovers interrupted work. A missing provider cost is recorded as `null`. Catch-up also checks the existing backup schedule and archive compaction independently of the lesson schedule.
+Concurrent hooks and vaults share one runner per archive. The run journal, pinned corrections, and private provider scratch live beside the archive. Publication copies the completed batch to a hidden directory on the original vault's filesystem and exposes it with a single rename. Recovery defers if that vault is unavailable. An invocation targeting another vault cannot redirect the batch. Proposals appear together once the agent returns successfully. Failure keeps its corrections eligible for retry after an hour, with at most three failed attempts per 24 hours. The next catch-up recovers interrupted work. A missing provider cost is recorded as `null`. Catch-up also checks the existing backup schedule and archive compaction independently of the lesson schedule.
 
 ### The inbox and review
 

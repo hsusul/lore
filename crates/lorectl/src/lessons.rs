@@ -1,5 +1,6 @@
 //! Lesson runs are claimed after ingest releases its writer lock. The run
-//! journal and the private proposal batch live on the vault's filesystem.
+//! journal and provider scratch live beside the archive. A completed batch
+//! is copied to a hidden destination on the vault's filesystem before publication.
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -28,11 +29,14 @@ pub const USAGE: &str =
 lorectl lessons log [--json]   Show the 50 most recent attempts and reported costs.\n";
 
 pub fn run(invocation: &Invocation) -> std::result::Result<u8, CliError> {
-    let vault = Vault::open(&vault::resolve_dir(invocation.vault.as_deref())?)?;
     let archive = invocation.archive_dir()?;
     let result = match invocation.operand.as_deref() {
-        Some("run") => schedule(&archive, &vault, true),
-        Some("log") => log(&vault),
+        Some("run") => schedule(
+            &archive,
+            &Vault::open(&vault::resolve_dir(invocation.vault.as_deref())?)?,
+            true,
+        ),
+        Some("log") => log(&archive),
         _ => return Err(CliError::Usage(USAGE.into())),
     }
     .map_err(|e| CliError::Lesson(e.to_string()))?;
@@ -70,23 +74,23 @@ pub fn after_ingest(archive: &Path, changed: bool) {
     }
 }
 
-fn journal(vault: &Vault) -> Result<Connection> {
-    let db = Connection::open(vault.lore_dir().join("lesson-runs.db"))?;
+fn journal(archive: &Path) -> Result<Connection> {
+    let db = Connection::open(archive.join("lesson-runs.db"))?;
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS run(
-        id TEXT PRIMARY KEY, agent TEXT, started INTEGER NOT NULL, ended INTEGER,
+        id TEXT PRIMARY KEY, vault TEXT NOT NULL, agent TEXT, started INTEGER NOT NULL, ended INTEGER,
         status TEXT NOT NULL, candidates INTEGER NOT NULL, cost_usd REAL);
-        CREATE TABLE IF NOT EXISTS empty_check(at INTEGER NOT NULL, checkpoint BLOB NOT NULL);",
+        CREATE TABLE IF NOT EXISTS empty_check(vault TEXT PRIMARY KEY, at INTEGER NOT NULL, checkpoint BLOB NOT NULL);",
     )?;
     Ok(db)
 }
 
-fn log(vault: &Vault) -> Result<Value> {
-    if !vault.lore_dir().join("lesson-runs.db").exists() {
+fn log(archive: &Path) -> Result<Value> {
+    if !archive.join("lesson-runs.db").exists() {
         return Ok(json!([]));
     }
     let db = Connection::open_with_flags(
-        vault.lore_dir().join("lesson-runs.db"),
+        archive.join("lesson-runs.db"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )?;
     let mut statement = db.prepare(
@@ -108,11 +112,15 @@ fn log(vault: &Vault) -> Result<Value> {
 
 fn schedule(archive: &Path, vault: &Vault, changed: bool) -> Result<Value> {
     let conn = lore_core::storage::open_read_only(&archive.join(ARCHIVE_DB_FILENAME))?;
-    let Some(guard) = lore_lessons::try_guard(vault)? else {
+    let Some(guard) = lore_lessons::try_guard(archive)? else {
         return Ok(json!({"status":"busy"}));
     };
-    let db = journal(vault)?;
-    recover(&db, vault)?;
+    let db = journal(archive)?;
+    recover(&db, archive)?;
+    let original = fs::canonicalize(vault.root())?;
+    let original = original.to_str().ok_or("vault path must be valid UTF-8")?;
+    let pinned_vault = Vault::open(Path::new(original))?;
+    let vault = &pinned_vault;
     let preferences: Value = lore_core::settings::get(&conn, "lessons.auto")?
         .map(|raw| serde_json::from_str(&raw))
         .transpose()?
@@ -131,8 +139,8 @@ fn schedule(archive: &Path, vault: &Vault, changed: bool) -> Result<Value> {
     let checkpoint = checkpoint(&snapshot)?;
     let checked: Option<i64> = db
         .query_row(
-            "SELECT at FROM empty_check WHERE checkpoint=?1",
-            [&checkpoint],
+            "SELECT at FROM empty_check WHERE checkpoint=?1 AND vault=?2",
+            params![checkpoint, original],
             |r| r.get(0),
         )
         .optional()?;
@@ -144,10 +152,9 @@ fn schedule(archive: &Path, vault: &Vault, changed: bool) -> Result<Value> {
     drop(conn);
     if ids.is_empty() {
         let tx = db.unchecked_transaction()?;
-        tx.execute("DELETE FROM empty_check", [])?;
         tx.execute(
-            "INSERT INTO empty_check(at,checkpoint) VALUES(?1,?2)",
-            params![now, checkpoint],
+            "INSERT OR REPLACE INTO empty_check(at,checkpoint,vault) VALUES(?1,?2,?3)",
+            params![now, checkpoint, original],
         )?;
         tx.commit()?;
         return Ok(json!({"status":"no_new_corrections"}));
@@ -155,10 +162,10 @@ fn schedule(archive: &Path, vault: &Vault, changed: bool) -> Result<Value> {
     let id = NoteId::generate();
     let id = id.as_str();
     db.execute(
-        "INSERT INTO run(id,started,status,candidates) VALUES(?1,?2,'running',?3)",
-        params![id, now, ids.len()],
+        "INSERT INTO run(id,started,status,candidates,vault) VALUES(?1,?2,'running',?3,?4)",
+        params![id, now, ids.len(), original],
     )?;
-    let scratch = vault.lore_dir().join("lesson-runs").join(id);
+    let scratch = archive.join("lesson-runs").join(id);
     let run = || -> Result<()> {
         let last = preferences["agent"].as_str().and_then(Agent::parse);
         let agent =
@@ -167,7 +174,9 @@ fn schedule(archive: &Path, vault: &Vault, changed: bool) -> Result<Value> {
             "UPDATE run SET agent=?1 WHERE id=?2",
             params![agent.id(), id],
         )?;
-        fs::create_dir_all(scratch.join("staged"))?;
+        private_dir(&archive.join("lesson-runs"))?;
+        private_dir(&scratch)?;
+        private_dir(&scratch.join("staged"))?;
         let mut pinned = File::create(scratch.join("find-lessons.candidates.txt"))?;
         for correction in &ids {
             writeln!(pinned, "{correction}")?;
@@ -200,11 +209,11 @@ fn schedule(archive: &Path, vault: &Vault, changed: bool) -> Result<Value> {
         Ok(())
     };
     if let Err(error) = run() {
-        finish_failed(&db, vault, id, "failed")?;
+        finish_failed(&db, archive, id, "failed")?;
         return Err(error);
     }
     fault("ready");
-    finalize(&db, vault, id)?;
+    finalize(&db, vault, archive, id)?;
     Ok(json!({"status":"finished","run":id,"candidates":ids.len()}))
 }
 
@@ -305,26 +314,33 @@ fn next_due(db: &Connection, settings: &Value, now: i64) -> Result<Option<i64>> 
     Ok(next.filter(|n| *n > now))
 }
 
-fn recover(db: &Connection, vault: &Vault) -> Result<()> {
-    let mut statement = db.prepare(
-        "SELECT id,status FROM run WHERE status IN ('running','ready') ORDER BY started",
+fn recover(db: &Connection, archive: &Path) -> Result<()> {
+    let mut query = db.prepare(
+        "SELECT id,status,vault FROM run WHERE status IN ('ready','running') ORDER BY started",
     )?;
-    let runs = statement
-        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+    let runs = query
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (id, status) in runs {
+    for (id, status, original) in runs {
         NoteId::parse(&id)?;
         if status == "ready" {
-            finalize(db, vault, &id)?;
+            let vault = Vault::open(Path::new(&original))?;
+            finalize(db, &vault, archive, &id)?;
         } else {
-            finish_failed(db, vault, &id, "interrupted")?;
+            finish_failed(db, archive, &id, "interrupted")?;
         }
     }
     Ok(())
 }
 
-fn finish_failed(db: &Connection, vault: &Vault, id: &str, status: &str) -> Result<()> {
-    let scratch = vault.lore_dir().join("lesson-runs").join(id);
+fn finish_failed(db: &Connection, archive: &Path, id: &str, status: &str) -> Result<()> {
+    let scratch = archive.join("lesson-runs").join(id);
     match fs::remove_dir_all(scratch) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -337,8 +353,8 @@ fn finish_failed(db: &Connection, vault: &Vault, id: &str, status: &str) -> Resu
     Ok(())
 }
 
-fn finalize(db: &Connection, vault: &Vault, id: &str) -> Result<()> {
-    let scratch = vault.lore_dir().join("lesson-runs").join(id);
+fn finalize(db: &Connection, vault: &Vault, archive: &Path, id: &str) -> Result<()> {
+    let scratch = archive.join("lesson-runs").join(id);
     let count: usize =
         db.query_row("SELECT candidates FROM run WHERE id=?1", [id], |r| r.get(0))?;
     let ids: BTreeSet<CorrectionId> =
@@ -346,13 +362,35 @@ fn finalize(db: &Connection, vault: &Vault, id: &str) -> Result<()> {
     if ids.len() != count || ids.is_empty() {
         return Err("the run's pinned corrections are incomplete".into());
     }
+    // Recheck the pinned target after a provider run or storage outage.
+    Vault::open(vault.root())?;
+    if fs::canonicalize(vault.root())? != vault.root() {
+        return Err("the original vault path was redirected".into());
+    }
     let inbox = vault.root().join(INBOX_DIR);
-    fs::create_dir_all(&inbox)?;
+    private_dir(&inbox)?;
     let published = inbox.join(format!("lessons-{id}"));
     if !published.is_dir() {
-        fs::rename(scratch.join("staged"), published)?;
+        // The vault may be on a different device. Only this short-lived
+        // destination copy is allowed here; staging and recovery stay on
+        // the archive volume. Recopy the sealed source after a partial copy.
+        let temp = inbox.join(format!(".lessons-{id}"));
+        private_dir(&temp)?;
+        for entry in fs::read_dir(scratch.join("staged"))? {
+            let entry = entry?;
+            if !entry.file_type()?.is_file() {
+                return Err("unexpected entry in completed lesson batch".into());
+            }
+            let path = temp.join(entry.file_name());
+            fs::copy(entry.path(), &path)?;
+            File::open(path)?.sync_all()?;
+            fault("copied");
+        }
+        File::open(&temp)?.sync_all()?;
+        fs::rename(temp, published)?;
     }
     File::open(&inbox)?.sync_all()?;
+    File::open(vault.root())?.sync_all()?;
     fault("published");
     let seen = considered::considered(vault)?;
     considered::record(vault, ids.difference(&seen), id)?;
@@ -365,6 +403,23 @@ fn finalize(db: &Connection, vault: &Vault, id: &str) -> Result<()> {
     // Cleanup is optional once the durable receipt has been written.
     let _ = fs::remove_dir_all(scratch);
     Ok(())
+}
+
+fn private_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    use std::os::unix::fs::DirBuilderExt;
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    builder.mode(0o700);
+    match builder.create(dir) {
+        Err(e)
+            if e.kind() == io::ErrorKind::AlreadyExists
+                && fs::symlink_metadata(dir)?.file_type().is_dir() =>
+        {
+            Ok(())
+        }
+        other => other,
+    }
 }
 
 fn fault(point: &str) {
@@ -383,12 +438,11 @@ mod tests {
     #[test]
     fn retry_budget_and_daily_completion_use_exact_boundaries() {
         let dir = tempfile::tempdir().unwrap();
-        let (vault, _) = Vault::init(dir.path()).unwrap();
-        let db = journal(&vault).unwrap();
+        let db = journal(dir.path()).unwrap();
         let pref = Value::Null;
         let failed = |t| {
             db.execute(
-                "INSERT INTO run(id,started,ended,status,candidates) VALUES(?1,?2,?2,'failed',1)",
+                "INSERT INTO run(id,started,ended,status,candidates,vault) VALUES(?1,?2,?2,'failed',1,'/fixture')",
                 params![format!("r-{t}"), t],
             )
             .unwrap()
@@ -400,7 +454,7 @@ mod tests {
         failed(2 * HOUR);
         assert_eq!(next_due(&db, &pref, 3 * HOUR).unwrap(), Some(DAY));
         assert_eq!(next_due(&db, &pref, DAY).unwrap(), None);
-        db.execute("INSERT INTO run(id,started,ended,status,candidates) VALUES('success',?1,?1,'finished',1)",[DAY]).unwrap();
+        db.execute("INSERT INTO run(id,started,ended,status,candidates,vault) VALUES('success',?1,?1,'finished',1,'/fixture')",[DAY]).unwrap();
         assert_eq!(next_due(&db, &pref, 2 * DAY - 1).unwrap(), Some(2 * DAY));
         assert_eq!(next_due(&db, &pref, 2 * DAY).unwrap(), None);
     }

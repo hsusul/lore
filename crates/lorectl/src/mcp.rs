@@ -914,8 +914,7 @@ fn propose_memory(ctx: &Ctx, arguments: &Value) -> Result<Value, Value> {
         })
         .transpose()?;
     let private_inbox = batch.as_ref().map(|id| {
-        vault
-            .lore_dir()
+        ctx.archive_dir
             .join("lesson-runs")
             .join(id.as_str())
             .join("staged")

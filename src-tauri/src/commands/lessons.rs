@@ -19,7 +19,6 @@ pub async fn lesson_agents() -> Result<Vec<LessonAgentDto>, String> {
 pub async fn find_lessons(state: State<'_, AppState>, agent: String) -> Result<String, String> {
     let agent = Agent::parse(&agent).ok_or("unknown agent")?;
     let guard = state.lessons.try_take(Runner::Manual).ok_or(BUSY)?;
-    let prepared = Prepared::locate(agent, &state.archive_dir, None)?;
     // The automatic run uses the agent the person last chose here.
     if let Err(e) = auto_lessons::remember_agent(&state.db, agent) {
         eprintln!("warning: could not remember the Find lessons agent: {e}");
@@ -31,17 +30,13 @@ pub async fn find_lessons(state: State<'_, AppState>, agent: String) -> Result<S
         // No vault means no ledger: every correction is new, and none is
         // recorded, as the agent cannot file a proposal without one either.
         let vault = open_vault();
-        let cross_process = vault
-            .as_ref()
-            .map(|v| {
-                try_guard(v)
-                    .map_err(|e| e.to_string())?
-                    .ok_or_else(|| BUSY.to_owned())
-            })
-            .transpose()?;
+        let cross_process = try_guard(&archive)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| BUSY.to_owned())?;
+        let prepared = Prepared::locate(agent, &archive, None)?;
         let pending = pending(&archive, vault.as_ref(), lore_core::now_ms())?;
         prepared
-            .with_guard(cross_process.as_ref())?
+            .with_guard(Some(&cross_process))?
             .run_on(&pending, vault.as_ref(), &run_id)
     })
     .await
