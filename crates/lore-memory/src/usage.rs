@@ -19,19 +19,42 @@ const GAP: &str = "usage-gap";
 pub const PROMPT_REFRESH_LOCK: &str = "prompt-refresh.lock";
 pub const PENDING_REFRESH: &str = "prompt-refresh.pending";
 
-fn prompt_refresh_idle(vault: &Vault) -> bool {
+fn refresh_file(vault: &Vault, name: &str) -> io::Result<fs::File> {
     let dir = vault.lore_dir();
-    if !matches!(fs::symlink_metadata(dir.join(PENDING_REFRESH)), Err(e) if e.kind() == io::ErrorKind::NotFound)
-    {
-        return false;
+    let path = dir.join(name);
+    let mut options = fs::OpenOptions::new();
+    options.create(true).append(true);
+    match shown::open_regular(&path, &mut options) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir_all(dir)?;
+            shown::open_regular(&path, &mut options)
+        }
+        result => result,
     }
-    match shown::open_regular(
-        &dir.join(PROMPT_REFRESH_LOCK),
-        fs::OpenOptions::new().read(true),
-    ) {
-        Ok(lock) => lock.try_lock_shared().is_ok(),
-        Err(error) => error.kind() == io::ErrorKind::NotFound,
+}
+
+/// Register before lookup. Carry an exclusive lease into the detached verifier.
+/// A caller that cannot register marks the gap before it queries the cache.
+pub fn begin_prompt(vault: &Vault) -> Option<(fs::File, bool)> {
+    let lease = refresh_file(vault, PROMPT_REFRESH_LOCK).ok().map(|file| {
+        let owned = file.try_lock().is_ok();
+        (file, owned)
+    });
+    if !matches!(lease, Some((_, true))) {
+        record_gap(vault);
     }
+    lease
+}
+
+pub fn request_another_refresh(vault: &Vault) -> io::Result<()> {
+    refresh_file(vault, PENDING_REFRESH).map(drop)
+}
+
+fn age_snapshot_lease(vault: &Vault) -> Option<fs::File> {
+    let lease = refresh_file(vault, PROMPT_REFRESH_LOCK).ok()?;
+    lease.try_lock_shared().ok()?;
+    matches!(fs::symlink_metadata(vault.lore_dir().join(PENDING_REFRESH)), Err(e) if e.kind() == io::ErrorKind::NotFound)
+        .then_some(lease)
 }
 
 /// Mark a locally visible interruption without delaying a hook on collection.
@@ -133,7 +156,17 @@ pub struct Observation {
 impl Observation {
     /// Fold immediately before the decision so pending hook receipts are included.
     pub fn collect(vault: &Vault, now: SystemTime) -> io::Result<Self> {
-        let refresh_idle = prompt_refresh_idle(vault);
+        Self::collect_with(vault, now, fold)
+    }
+
+    fn collect_with(
+        vault: &Vault,
+        now: SystemTime,
+        fold: impl FnOnce(&Vault, u64) -> io::Result<Connection>,
+    ) -> io::Result<Self> {
+        // Keep the shared lease through the fold. A subsequent lookup either
+        // begins after this snapshot or declares a gap before accessing the cache.
+        let lease = age_snapshot_lease(vault);
         let now = seconds(now)?;
         let db = fold(vault, now)?;
         let window = db
@@ -144,7 +177,7 @@ impl Observation {
             )
             .optional()
             .map_err(io::Error::other)?
-            .filter(|(_, through)| *through == now && refresh_idle && prompt_refresh_idle(vault));
+            .filter(|(_, through)| *through == now && lease.is_some());
         let mut query = db
             .prepare("SELECT id, last_seen FROM note_use")
             .map_err(io::Error::other)?;
@@ -499,6 +532,38 @@ mod tests {
             .unwrap()
             .window
             .is_none());
+    }
+
+    #[test]
+    fn prompt_registration_and_age_snapshots_have_one_order() {
+        let dir = TempDir::new().unwrap();
+        let vault = Vault::init(dir.path()).unwrap().0;
+        fs::create_dir_all(vault.lore_dir().join(shown::DIR)).unwrap();
+        for day in (0..=90).step_by(6) {
+            collect(&vault, at(day)).unwrap();
+        }
+        let note = NoteId::parse(H).unwrap();
+        let eligible = |observation: Observation| observation.unused_since(&note, at(1));
+        assert!(eligible(Observation::collect(&vault, at(91)).unwrap()));
+
+        // A query has registered, but has not passed the lease to a worker yet.
+        let (query, owned) = begin_prompt(&vault).unwrap();
+        assert!(owned);
+        assert!(!eligible(Observation::collect(&vault, at(91)).unwrap()));
+        drop(query);
+
+        // Start another query after the collector read the gap. It must register
+        // uncertainty before lookup and cannot complete a verified refresh inside this fold.
+        let first = Observation::collect_with(&vault, at(91), |vault, now| {
+            let db = fold(vault, now)?;
+            let (_query, owned) = begin_prompt(vault).unwrap();
+            assert!(!owned);
+            assert!(vault.lore_dir().join(GAP).is_file());
+            Ok(db)
+        })
+        .unwrap();
+        assert!(eligible(first));
+        assert!(!eligible(Observation::collect(&vault, at(91)).unwrap()));
     }
 
     #[test]

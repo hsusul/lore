@@ -124,7 +124,7 @@ const PRE_TOOL: &str = "pre-tool";
 const PROMPT: &str = "prompt";
 const REFRESH_PROMPT_INDEX: &str = "refresh-prompt-index";
 const PROMPT_REFRESH_WORKER: &str = "LORE_PROMPT_REFRESH_WORKER";
-use lore_memory::usage::{PENDING_REFRESH, PROMPT_REFRESH_LOCK};
+use lore_memory::usage::PENDING_REFRESH;
 
 /// At most this many notes before an edit, in at most this many bytes.
 const EDIT_NOTE_CAP: usize = 5;
@@ -454,6 +454,7 @@ fn write_prompt_notes(input: &HookInput) -> Option<()> {
 }
 
 fn prompt_notes_in(vault: &Vault, input: &HookInput, prompt: &str) -> Option<()> {
+    let lease = usage::begin_prompt(vault);
     let fingerprint = if vault
         .lore_dir()
         .join(lore_memory::index::INDEX_FILE)
@@ -464,8 +465,10 @@ fn prompt_notes_in(vault: &Vault, input: &HookInput, prompt: &str) -> Option<()>
         usage::record_gap(vault);
         None
     };
-    if wake_prompt_index(vault, fingerprint.as_deref()).is_none() {
-        usage::record_gap(vault);
+    if let Some((lock, owned)) = lease {
+        if wake_prompt_index(vault, fingerprint.as_deref(), lock, owned).is_none() {
+            usage::record_gap(vault);
+        }
     }
     fingerprint.map(|_| ())
 }
@@ -518,40 +521,23 @@ fn cached_prompt_notes(vault: &Vault, input: &HookInput, prompt: &str) -> Option
     clippy::zombie_processes,
     reason = "the detached worker outlives the hook"
 )]
-fn wake_prompt_index(vault: &Vault, fingerprint: Option<&str>) -> Option<()> {
-    use std::fs::{self, OpenOptions};
+fn wake_prompt_index(
+    vault: &Vault,
+    fingerprint: Option<&str>,
+    lock: std::fs::File,
+    owned: bool,
+) -> Option<()> {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
 
-    let dir = vault.lore_dir();
-    let mut options = OpenOptions::new();
-    options.create(true).truncate(false).write(true);
-    let lock = match options.open(dir.join(PROMPT_REFRESH_LOCK)) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            fs::create_dir_all(&dir).ok()?;
-            options.open(dir.join(PROMPT_REFRESH_LOCK)).ok()?
+    if !owned {
+        // The foreground already recorded uncertainty before this lookup.
+        usage::request_another_refresh(vault).ok()?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => return Some(()),
+            Err(std::fs::TryLockError::Error(_)) => return None,
         }
-        result => result.ok()?,
-    };
-    match lock.try_lock() {
-        Ok(()) => {}
-        Err(fs::TryLockError::WouldBlock) => {
-            // The current scan may have already passed an edit. Ask it to scan
-            // again, or take over if it just released the lock to exit.
-            options.open(dir.join(PENDING_REFRESH)).ok()?;
-            match lock.try_lock() {
-                Ok(()) => {}
-                Err(fs::TryLockError::WouldBlock) => {
-                    // The existing worker has a different request's fingerprint.
-                    if fingerprint.is_some() {
-                        usage::record_gap(vault);
-                    }
-                    return Some(());
-                }
-                Err(fs::TryLockError::Error(_)) => return None,
-            }
-        }
-        Err(fs::TryLockError::Error(_)) => return None,
     }
     Command::new(std::env::current_exe().ok()?)
         .args(["hook", REFRESH_PROMPT_INDEX])
@@ -751,7 +737,7 @@ mod tests {
         let (vault, _) = Vault::init(&home.path().join("vault")).unwrap();
         let dir = vault.lore_dir();
         // Hold the worker lease so each refresh request leaves a pending marker.
-        let lease = std::fs::File::create(dir.join(PROMPT_REFRESH_LOCK)).unwrap();
+        let lease = std::fs::File::create(dir.join(usage::PROMPT_REFRESH_LOCK)).unwrap();
         lease.lock().unwrap();
         let (release, wait) = std::sync::mpsc::channel::<()>();
         let (started, entered) = std::sync::mpsc::channel();
