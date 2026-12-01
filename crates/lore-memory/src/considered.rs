@@ -17,7 +17,7 @@
 //! `_inbox/*.jsonl` as proposals. Losing it is safe: the next run reads
 //! every correction again.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -97,6 +97,24 @@ pub fn read_ids(path: &Path) -> io::Result<BTreeSet<CorrectionId>> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(BTreeSet::new()),
         Err(e) => Err(e),
     }
+}
+
+/// Source attribution is available for structured pins written by current runners.
+/// Legacy bare IDs still constrain the mine but do not identify a source session.
+pub fn pin_sources(path: &Path) -> io::Result<BTreeMap<CorrectionId, String>> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(e) => return Err(e),
+    };
+    Ok(bytes
+        .split(|b| *b == b'\n')
+        .filter_map(|line| {
+            let row: Value = serde_json::from_slice(line).ok()?;
+            let id = CorrectionId::parse(row["id"].as_str()?)?;
+            Some((id, row["session"].as_str()?.to_owned()))
+        })
+        .collect())
 }
 
 /// Every correction a finished run has read, from the vault's ledger.
@@ -212,6 +230,17 @@ pub fn unconsidered(
     considered: &BTreeSet<CorrectionId>,
     replies_since_ms: i64,
 ) -> BTreeSet<CorrectionId> {
+    unconsidered_sources(turns, considered, replies_since_ms)
+        .into_keys()
+        .collect()
+}
+
+/// Keep each pinned correction tied to its archived source session.
+pub fn unconsidered_sources(
+    turns: &mine::Turns,
+    considered: &BTreeSet<CorrectionId>,
+    replies_since_ms: i64,
+) -> BTreeMap<CorrectionId, String> {
     let limits = mine::Limits::default();
     let mut lessons = mine::lessons(mine::corrections_in(turns, &limits));
     lessons.retain(|l| l.score >= 0);
@@ -222,6 +251,8 @@ pub fn unconsidered(
     )));
     mark(lessons, |id| !considered.contains(id), false)
         .iter()
-        .flat_map(|m| m.new_ids().cloned().collect::<Vec<_>>())
+        .flat_map(Marked::receipts)
+        .filter(|(_, _, fresh)| *fresh)
+        .map(|(r, id, _)| (id.clone(), r.session.clone()))
         .collect()
 }

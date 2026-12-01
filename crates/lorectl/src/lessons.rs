@@ -17,6 +17,8 @@ use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+mod settings;
+
 use crate::cli::Invocation;
 use crate::exit::{self, CliError};
 
@@ -26,9 +28,17 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub const USAGE: &str =
     "lorectl lessons run [--json]   Check for new corrections and run when due.\n\
-lorectl lessons log [--json]   Show the 50 most recent attempts and reported costs.\n";
+lorectl lessons log [--json]   Show the 50 most recent attempts and reported costs.\n\
+lorectl lessons settings [--enable|--disable] [--agent auto|claude-code|codex] [--json]\n\
+    Show or change this archive's automatic lesson settings.\n\
+lorectl lessons agents [--json]   Show installed providers and sign-in status.\n";
 
 pub fn run(invocation: &Invocation) -> std::result::Result<u8, CliError> {
+    match invocation.operand.as_deref() {
+        Some("agents") => return settings::agents(invocation.json),
+        Some("settings") => return settings::run(invocation),
+        _ => {}
+    }
     let archive = invocation.archive_dir()?;
     let result = match invocation.operand.as_deref() {
         Some("run") => schedule(
@@ -126,7 +136,7 @@ fn log(archive: &Path) -> Result<Value> {
     Ok(json!(rows))
 }
 
-fn schedule(archive: &Path, vault: &Vault, changed: bool) -> Result<Value> {
+pub(crate) fn schedule(archive: &Path, vault: &Vault, changed: bool) -> Result<Value> {
     let conn = lore_core::storage::open_read_only(&archive.join(ARCHIVE_DB_FILENAME))?;
     let Some(guard) = lore_lessons::try_guard(archive)? else {
         return Ok(json!({"status":"busy"}));
@@ -137,10 +147,12 @@ fn schedule(archive: &Path, vault: &Vault, changed: bool) -> Result<Value> {
     let original = original.to_str().ok_or("vault path must be valid UTF-8")?;
     let pinned_vault = Vault::open(Path::new(original))?;
     let vault = &pinned_vault;
-    let preferences: Value = lore_core::settings::get(&conn, "lessons.auto")?
-        .map(|raw| serde_json::from_str(&raw))
-        .transpose()?
-        .unwrap_or_default();
+    if lore_memory::policy_store::configured(vault)? {
+        let now = time::OffsetDateTime::now_utc();
+        lore_memory::policy_log::recover(vault, now)?;
+        lore_memory::policy_log::expire(vault, now)?;
+    }
+    let preferences = settings::load(&conn)?;
     if preferences["enabled"].as_bool() == Some(false) {
         return Ok(json!({"status":"disabled"}));
     }
@@ -163,7 +175,7 @@ fn schedule(archive: &Path, vault: &Vault, changed: bool) -> Result<Value> {
     if !changed && checked.is_some_and(|at| now < at.saturating_add(HOUR)) {
         return Ok(json!({"status":"no_new_corrections"}));
     }
-    let ids = lore_lessons::pending_in(&snapshot, Some(vault), now)?;
+    let ids = lore_lessons::pending_sources(&snapshot, Some(vault), now)?;
     snapshot.commit()?;
     drop(conn);
     if ids.is_empty() {
@@ -194,8 +206,12 @@ fn schedule(archive: &Path, vault: &Vault, changed: bool) -> Result<Value> {
         private_dir(&scratch)?;
         private_dir(&scratch.join("staged"))?;
         let mut pinned = File::create(scratch.join("find-lessons.candidates.txt"))?;
-        for correction in &ids {
-            writeln!(pinned, "{correction}")?;
+        for (correction, session) in &ids {
+            writeln!(
+                pinned,
+                "{}",
+                json!({"id": correction.as_str(), "session": session})
+            )?;
         }
         pinned.sync_all()?;
         let prepared = Prepared::for_batch(
@@ -412,6 +428,7 @@ fn finalize(db: &Connection, vault: &Vault, archive: &Path, id: &str) -> Result<
     considered::record(vault, ids.difference(&seen), id)?;
     File::open(vault.lore_dir().join(considered::CONSIDERED_FILE))?.sync_all()?;
     fault("considered");
+    crate::activation::apply_batch(vault, archive, id)?;
     db.execute(
         "UPDATE run SET status='finished',ended=?1 WHERE id=?2",
         params![lore_core::now_ms(), id],

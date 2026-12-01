@@ -2,6 +2,10 @@
 //! real pinned MCP child. Each test has its own archive, vault and agent home.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod common;
+#[path = "common/policy_evidence.rs"]
+mod policy_evidence;
+
 use lore_core::{paths::ARCHIVE_DB_FILENAME, settings, storage};
 use lore_memory::{considered, inbox, vault::Vault};
 use serde_json::{json, Value};
@@ -12,8 +16,12 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 const PROVIDER: &str = r#"#!/usr/bin/env python3
-import json, os, pathlib, subprocess, sys, time
+import json, os, pathlib, re, subprocess, sys, time
 root = pathlib.Path(os.environ["HOME"])
+def save_error(kind, value, frames):
+    import traceback
+    (root/"provider-error").write_text("".join(traceback.format_exception(kind, value, frames)))
+sys.excepthook = save_error
 claude = pathlib.Path(sys.argv[0]).name == "claude"
 if sys.argv[1:3] == ["auth","status"]:
     print(json.dumps({"loggedIn": not (root/"use-codex").exists()}))
@@ -23,20 +31,41 @@ if sys.argv[1:3] == ["login","status"]:
 assert "lore-lessons" in sys.stdin.read()
 with (root/"calls").open("a") as f:
     print("claude" if claude else "codex",file=f)
-if not claude:
+if claude:
+    cfg = json.load(open(sys.argv[sys.argv.index("--mcp-config")+1]))["mcpServers"]["lore"]
+    assert "--strict-mcp-config" in sys.argv and "sonnet" in sys.argv
+else:
     assert "--ignore-user-config" in sys.argv and "--strict-config" in sys.argv
-    assert any("LORE_LESSON_RUN=" in s and "LORE_VAULT_DIR=" in s for s in sys.argv)
+    props=dict(arg.split("=",1) for arg in sys.argv if arg.startswith("mcp_servers.lore."))
+    env={k:json.loads(v) for k,v in re.findall(r'(\w+)=("(?:\\.|[^"\\])*")',props["mcp_servers.lore.env"])}
+    cfg={"command":json.loads(props["mcp_servers.lore.command"]), "args":json.loads(props["mcp_servers.lore.args"]), "env":env}
+assert json.loads(pathlib.Path(cfg["env"]["LORE_CANDIDATES_FILE"]).read_text().splitlines()[0])["id"].startswith("cr-")
+def call(name,args,expected_error=None):
+    rpc = {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}}
+    o=subprocess.run([cfg["command"],*cfg["args"]],input=json.dumps(rpc)+"\n",text=True,capture_output=True,env={**os.environ,**cfg["env"]},check=True)
+    result=json.loads(o.stdout)["result"]
+    if expected_error:
+        assert result.get("isError") and result["structuredContent"]["code"] == expected_error, result
+        return
+    assert not result.get("isError"),result
+    return result["structuredContent"]
+if (root/"verbatim").exists():
+    candidates=call("mine_candidates",{})["candidates"]
+    wanted=(root/"verbatim").read_text() or "Always "
+    receipt=next(r for c in candidates for r in c["receipts"] if r["new"] and r["correction"].startswith(wanted))
+    args={"title":receipt["correction"],"body":receipt["correction"],"scope":"repo","type":"convention",
+          "session_id":receipt["session"],"receipt_ids":[receipt["correction_id"]]}
+    if (root/"wrong-source").exists():
+        call("propose_memory",{**args,"session_id":(root/"wrong-source").read_text()},"session_mismatch")
+    call("propose_memory",args)
+    if (root/"also-held").exists():
+        call("propose_memory",{**args,"title":"Document provenance for release artifacts","body":"The assistant should document why the build tool was chosen."})
+elif claude:
+    call("propose_memory",{"title":"Use pnpm to install workspace dependencies","body":"Use pnpm to install JS dependencies.",
+        "scope":"global","type":"convention","session_id":"test-session"})
+if not claude:
     pathlib.Path(sys.argv[sys.argv.index("-o")+1]).write_text("finished")
     sys.exit(0)
-cfg = json.load(open(sys.argv[sys.argv.index("--mcp-config")+1]))["mcpServers"]["lore"]
-assert "--strict-mcp-config" in sys.argv and "sonnet" in sys.argv
-assert pathlib.Path(cfg["env"]["LORE_CANDIDATES_FILE"]).read_text().startswith("cr-")
-args = {"title":"Use pnpm to install workspace dependencies","body":"Use pnpm to install JS dependencies.",
-        "scope":"global","type":"convention","session_id":"test-session"}
-rpc = {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"propose_memory","arguments":args}}
-o=subprocess.run([cfg["command"],*cfg["args"]],input=json.dumps(rpc)+"\n",text=True,capture_output=True,env={**os.environ,**cfg["env"]},check=True)
-reply=json.loads(o.stdout)["result"]
-assert not reply.get("isError"),reply
 (root/"staged").touch()
 while (root/"hold").exists():
     time.sleep(.02)
@@ -154,6 +183,94 @@ impl Fixture {
 fn parse(o: &Output) -> Value {
     assert!(o.status.success(), "{o:?}");
     serde_json::from_slice(&o.stdout).unwrap()
+}
+
+#[test]
+fn catch_up_recovers_a_withdrawal_committed_before_its_callback() {
+    let f = Fixture::new();
+    let repo = f.root().join("project");
+    fs::create_dir(&repo).unwrap();
+    for args in [
+        vec!["init", "-q"],
+        vec!["remote", "add", "origin", "https://example.invalid/scope"],
+        vec![
+            "-c",
+            "user.name=fixture",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "fixture",
+        ],
+    ] {
+        let result = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+    }
+    let (note, _) = f
+        .vault
+        .add("---\ntype: convention\ntitle: Use pnpm everywhere\n---\nRun pnpm locally.\n")
+        .unwrap();
+    let request = format!(
+        "Stop applying Lore note {} in this repository.",
+        note.id.as_str()
+    );
+    let path = f.root().join("claude/projects/-repo/withdrawal.jsonl");
+    let row = json!({"type":"user","uuid":"human-correction","sessionId":"withdrawal","cwd":repo,
+        "timestamp":"2026-11-30T08:00:00Z","message":{"role":"user","content":request}});
+    fs::write(&path, format!("{row}\n")).unwrap();
+    f.ok(&["ingest", "--file", path.to_str().unwrap(), "--json"]);
+    let in_scope = || {
+        lore_memory::recall::recall(&f.vault, "", &repo, 10)
+            .unwrap()
+            .notes
+            .len()
+    };
+    // This wake also owes a policy maintenance pass, even with lessons
+    // disabled. A dirty note blocks reconciliation and keeps that work pending.
+    use lore_memory::{policy_log, policy_store};
+    policy_store::relocate(&f.vault, &f.archive).unwrap();
+    f.ok(&["lessons", "settings", "--disable", "--json"]);
+    let old = time::OffsetDateTime::now_utc() - time::Duration::days(31);
+    let held = inbox::Proposal::from_line(&json!({
+        "id": lore_memory::note::NoteId::generate().as_str(), "agent":"codex", "session":"earlier",
+        "scope":"global", "type":"convention", "title":"An old proposal", "body":"Pending review.",
+        "proposed_at":old.format(&time::format_description::well_known::Rfc3339).unwrap()
+    }).to_string()).unwrap();
+    let held = inbox::propose(&f.vault, held).unwrap();
+    let proof = policy_log::FilingEvidence {
+        version: lore_memory::own_words::VERSION.into(),
+        receipts: vec![],
+        reason: "unverified".into(),
+    };
+    policy_log::hold(&f.vault, &held, &proof, old).unwrap();
+    let expirations = || {
+        policy_log::events(&f.vault)
+            .unwrap()
+            .iter()
+            .filter(|row| row["outcome"] == "expired" && row["proposal_id"] == held.id.as_str())
+            .count()
+    };
+    let note_path = f.vault.root().join(f.vault.find(note.id.as_str()).unwrap());
+    let original = fs::read_to_string(&note_path).unwrap();
+    fs::write(&note_path, format!("{original}\nOwner draft.\n")).unwrap();
+    f.ok(&["ingest", "--catch-up", "--json"]);
+    assert_eq!(expirations(), 0);
+    fs::write(&note_path, original).unwrap();
+
+    assert_eq!(in_scope(), 1);
+    f.ok(&["ingest", "--catch-up", "--json"]);
+    assert_eq!(in_scope(), 0);
+    assert_eq!(expirations(), 1);
+    f.ok(&["ingest", "--catch-up", "--json"]);
+    assert_eq!(in_scope(), 0);
+    assert_eq!(expirations(), 1);
+    assert_eq!(f.calls(), 0);
 }
 
 #[test]
@@ -338,93 +455,68 @@ fn due_backup_runs_after_ingest_even_when_there_are_no_candidates() {
 }
 
 #[test]
-fn catch_up_recovers_a_withdrawal_committed_before_its_callback() {
-    let f = Fixture::new();
-    let repo = f.root().join("project");
-    fs::create_dir(&repo).unwrap();
-    for args in [
-        vec!["init", "-q"],
-        vec!["remote", "add", "origin", "https://example.invalid/scope"],
-        vec![
-            "-c",
-            "user.name=fixture",
-            "-c",
-            "user.email=test@example.invalid",
-            "commit",
-            "--allow-empty",
-            "-qm",
-            "fixture",
-        ],
-    ] {
-        let result = Command::new("git")
-            .arg("-C")
-            .arg(&repo)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(result.status.success(), "{result:?}");
-    }
-    let (note, _) = f
-        .vault
-        .add("---\ntype: convention\ntitle: Use pnpm everywhere\n---\nRun pnpm locally.\n")
-        .unwrap();
-    let request = format!(
-        "Stop applying Lore note {} in this repository.",
-        note.id.as_str()
-    );
-    let path = f.root().join("claude/projects/-repo/withdrawal.jsonl");
-    let row = json!({"type":"user","uuid":"human-correction","sessionId":"withdrawal","cwd":repo,
-        "timestamp":"2026-11-30T08:00:00Z","message":{"role":"user","content":request}});
-    fs::write(&path, format!("{row}\n")).unwrap();
-    f.ok(&["ingest", "--file", path.to_str().unwrap(), "--json"]);
-    let in_scope = || {
-        lore_memory::recall::recall(&f.vault, "", &repo, 10)
-            .unwrap()
-            .notes
-            .len()
-    };
-    // This wake also owes a policy maintenance pass, even with lessons
-    // disabled. A dirty note blocks reconciliation and keeps that work pending.
-    use lore_memory::{policy_log, policy_store};
-    policy_store::relocate(&f.vault, &f.archive).unwrap();
-    let db = storage::open(&f.archive.join(ARCHIVE_DB_FILENAME)).unwrap();
-    settings::set(&db, "lessons.auto", r#"{"enabled":false}"#).unwrap();
-    drop(db);
-    let old = time::OffsetDateTime::now_utc() - time::Duration::days(31);
-    let held = inbox::Proposal::from_line(&json!({
-        "id": lore_memory::note::NoteId::generate().as_str(), "agent":"codex", "session":"earlier",
-        "scope":"global", "type":"convention", "title":"An old proposal", "body":"Pending review.",
-        "proposed_at":old.format(&time::format_description::well_known::Rfc3339).unwrap()
-    }).to_string()).unwrap();
-    let held = inbox::propose(&f.vault, held).unwrap();
-    let proof = policy_log::FilingEvidence {
-        version: lore_memory::own_words::VERSION.into(),
-        receipts: vec![],
-        reason: "unverified".into(),
-    };
-    policy_log::hold(&f.vault, &held, &proof, old).unwrap();
-    let expirations = || {
-        policy_log::events(&f.vault)
-            .unwrap()
+fn both_providers_file_a_verbatim_pinned_receipt_outside_the_note_body() {
+    let rule = "Always use pnpm to install workspace dependencies";
+    for agent in ["claude-code", "codex"] {
+        let f = Fixture::new();
+        lore_memory::policy_store::relocate(&f.vault, &f.archive).unwrap();
+        fs::write(f.root().join("verbatim"), "").unwrap();
+        let file = if agent == "claude-code" {
+            let file = f.transcript();
+            let text = fs::read_to_string(&file)
+                .unwrap()
+                .replace("No, use pnpm instead of npm.", rule);
+            fs::write(&file, text).unwrap();
+            file
+        } else {
+            let dir = f.root().join("codex/sessions/2026/11/30");
+            fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("rollout-019e0000-0000-7000-8000-000000000001.jsonl");
+            let mut lines = vec![
+                json!({"type":"session_meta","timestamp":"2026-11-30T10:00:00Z","payload":{"id":"019e0000-0000-7000-8000-000000000001","cwd":"/repo","cli_version":"0.133.0","model_provider":"openai"}}),
+            ];
+            for (i, (role, text)) in [
+                ("user", "install dependencies"),
+                ("assistant", "I will use npm"),
+                ("user", rule),
+            ]
             .iter()
-            .filter(|row| row["outcome"] == "expired" && row["proposal_id"] == held.id.as_str())
-            .count()
-    };
-    let note_path = f.vault.root().join(f.vault.find(note.id.as_str()).unwrap());
-    let original = fs::read_to_string(&note_path).unwrap();
-    fs::write(&note_path, format!("{original}\nOwner draft.\n")).unwrap();
-    f.ok(&["ingest", "--catch-up", "--json"]);
-    assert_eq!(expirations(), 0);
-    fs::write(&note_path, original).unwrap();
-
-    assert_eq!(in_scope(), 1);
-    f.ok(&["ingest", "--catch-up", "--json"]);
-    assert_eq!(in_scope(), 0);
-    assert_eq!(expirations(), 1);
-    f.ok(&["ingest", "--catch-up", "--json"]);
-    assert_eq!(in_scope(), 0);
-    assert_eq!(expirations(), 1);
-    assert_eq!(f.calls(), 0);
+            .enumerate()
+            {
+                lines.push(json!({"type":"response_item","timestamp":format!("2026-11-30T10:00:0{i}Z"),"payload":{"type":"message","role":role,"content":[{"type":if *role=="user"{"input_text"}else{"output_text"},"text":text}]}}));
+            }
+            fs::write(
+                &file,
+                lines.iter().map(|l| format!("{l}\n")).collect::<String>(),
+            )
+            .unwrap();
+            file
+        };
+        f.ok(&["ingest", "--file", file.to_str().unwrap(), "--json"]);
+        let db = storage::open(&f.archive.join(ARCHIVE_DB_FILENAME)).unwrap();
+        db.execute_batch("INSERT INTO repository(id,identity_key,display_name,created_at,updated_at) VALUES('repo','repo','example',0,0);
+            INSERT INTO repository_identity_evidence(id,repository_id,kind,value_hash,display_value,confidence,first_seen_at,last_seen_at) VALUES('remote','repo','remote','hash','https://example.test/repo','high',0,0);
+            UPDATE session_segment SET repository_id='repo',resolution_confidence='high';").unwrap();
+        settings::set(&db, "lessons.auto", &json!({"agent":agent}).to_string()).unwrap();
+        assert_eq!(f.run()["status"], "finished");
+        let (mut ps, skipped) = inbox::proposals(&f.vault).unwrap();
+        assert!(skipped.is_empty());
+        let p = ps.pop().unwrap();
+        assert_eq!(p.title, rule);
+        assert_eq!(p.body, rule);
+        assert_eq!(p.receipt_ids.len(), 1);
+        let audit = lore_memory::policy_log::events(&f.vault)
+            .unwrap()
+            .into_iter()
+            .find(|e| e["outcome"] == "shadow")
+            .unwrap();
+        assert!(
+            audit["reason"].as_str().unwrap().starts_with("accept"),
+            "{audit}"
+        );
+        assert_eq!(audit["receipts"][0], p.receipt_ids[0].as_str());
+        assert!(f.vault.notes().unwrap().is_empty());
+    }
 }
 
 #[test]
@@ -473,6 +565,209 @@ fn recovery_uses_the_original_vault_after_a_partial_destination_copy() {
     assert!(inbox::proposals(&f.vault).unwrap().0.is_empty());
     assert!(considered::considered(&f.vault).unwrap().is_empty());
     assert_eq!(considered::considered(&target).unwrap().len(), 1);
+}
+
+#[test]
+fn unbound_vault_can_receive_a_batch_without_automatic_policy_writes() {
+    let f = Fixture::new();
+    f.ingest();
+    assert_eq!(f.run()["status"], "finished");
+    assert_eq!(inbox::proposals(&f.vault).unwrap().0.len(), 1);
+    assert!(!f.vault.lore_dir().join("policy-history.db").exists());
+    assert!(!f.vault.lore_dir().join("own-words-shadow-v1.json").exists());
+}
+
+#[test]
+fn an_enabled_scope_completes_the_headless_learning_cycle() {
+    let evidence = policy_evidence::Evidence::new();
+    evidence.seed_human_evidence();
+    let mut host = Fixture::new();
+    host.archive = evidence.archive.clone();
+    host.vault = Vault::open(evidence.vault.root()).unwrap();
+    let bundle = host.root().join("replay.json");
+    fs::write(&bundle, evidence.bundle().to_string()).unwrap();
+    let bound = host
+        .cmd(&["mem", "policy-store", host.archive.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(bound.status.success(), "{bound:?}");
+    let enabled = common::on_a_terminal(
+        &mut host.cmd(&[
+            "mem",
+            "auto",
+            "enable",
+            "--scope",
+            &evidence.scope.as_str(),
+            "--replay",
+            bundle.to_str().unwrap(),
+            "--json",
+        ]),
+        "",
+    );
+    let enabled = parse(&enabled);
+    assert_eq!(enabled["mode"], "enabled");
+    let rule = &evidence.rules[67];
+    let candidate = evidence.proposal(67);
+    let decision =
+        lore_memory::own_words::predict(Some(&evidence.db), &candidate, lore_core::now_ms(), &[]);
+    let target = decision.json(&candidate)["receipts"][0]["correction_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut read =
+        lore_lessons::pending(&host.archive, Some(&host.vault), lore_core::now_ms()).unwrap();
+    let target = considered::CorrectionId::parse(&target).unwrap();
+    assert!(read.remove(&target));
+    considered::record(&host.vault, &read, "previous-finished-batch").unwrap();
+    fs::write(host.root().join("verbatim"), rule).unwrap();
+    fs::write(host.root().join("wrong-source"), &evidence.ids[66]).unwrap();
+    fs::write(host.root().join("also-held"), "").unwrap();
+    let output = host.cmd(&["lessons", "run", "--json"]).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{output:?} {}",
+        fs::read_to_string(host.root().join("provider-error")).unwrap_or_default()
+    );
+    let completed = parse(&output);
+    assert_eq!(completed["status"], "finished", "{completed}");
+    assert_eq!(host.calls(), 1);
+    let notes = host.vault.notes().unwrap();
+    let note = notes.iter().find(|(_, n)| n.title == *rule).unwrap();
+    assert_eq!(note.1.scope, evidence.scope);
+    assert!(note.1.enforce.is_empty());
+    assert_eq!(note.1.sources[0].agent.as_str(), "codex");
+    let (proposals, _) = inbox::proposals(&host.vault).unwrap();
+    let filed = proposals.iter().find(|p| p.title == *rule).unwrap();
+    assert_eq!(filed.agent.as_str(), "claude-code");
+    assert_eq!(filed.source().agent.as_str(), "codex");
+    let audit = lore_memory::policy_log::events(&host.vault).unwrap();
+    assert!(
+        audit
+            .iter()
+            .any(|e| e["outcome"] == "held" && e["receipts"][0] == target.as_str()),
+        "{audit:?}"
+    );
+    assert!(audit.iter().any(|e| e["outcome"] == "filed"
+        && e["note_id"] == note.1.id.as_str()
+        && e["receipts"][0] == target.as_str()));
+    assert_eq!(host.run()["status"], "not_due");
+    assert_eq!(host.calls(), 1);
+}
+
+#[test]
+fn headless_settings_preserve_legacy_budgets_and_control_the_next_run() {
+    let f = Fixture::new();
+    assert_eq!(
+        f.ok(&["lessons", "settings", "--json"]),
+        json!({"enabled":true,"agent":"auto"})
+    );
+    let agents = f.ok(&["lessons", "agents", "--json"]);
+    assert_eq!(agents[0]["id"], "claude-code");
+    assert_eq!(agents[1]["id"], "codex");
+    assert!(agents
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|a| a["installed"] == true && a["signed_in"] == true));
+    assert_eq!(f.calls(), 0);
+    let raw = json!({"enabled":true, "agent":"claude-code", "last_run_ms":1,
+        "consecutive_failures":2, "last_attempt_ms":1, "failing_since_ms":1, "future":{"field":42}});
+    let conn = storage::open(&f.archive.join(ARCHIVE_DB_FILENAME)).unwrap();
+    settings::set(&conn, "lessons.auto", &raw.to_string()).unwrap();
+    let before = f.ok(&["lessons", "settings", "--json"]);
+    assert_eq!(before["agent"], "claude-code");
+    let disabled = f.ok(&[
+        "lessons",
+        "settings",
+        "--disable",
+        "--agent",
+        "codex",
+        "--json",
+    ]);
+    assert_eq!(disabled, json!({"enabled":false,"agent":"codex"}));
+    let read = || {
+        serde_json::from_str::<Value>(&settings::get(&conn, "lessons.auto").unwrap().unwrap())
+            .unwrap()
+    };
+    let mut expected = raw.clone();
+    expected["enabled"] = false.into();
+    expected["agent"] = "codex".into();
+    assert_eq!(read(), expected);
+    f.ingest();
+    assert_eq!(f.run()["status"], "disabled");
+    assert_eq!(f.calls(), 0);
+    assert_eq!(
+        f.ok(&["lessons", "settings", "--enable", "--json"])["agent"],
+        "codex"
+    );
+    assert_eq!(f.run()["status"], "finished");
+    assert_eq!(f.log()[0]["agent"], "codex");
+    f.ok(&["lessons", "settings", "--agent", "auto", "--json"]);
+    assert_eq!(f.run()["status"], "not_due");
+    assert_eq!(read()["future"], raw["future"]);
+    assert_eq!(f.calls(), 1);
+}
+
+#[test]
+fn settings_refuse_invalid_data_concurrent_writes_and_an_absent_archive() {
+    let f = Fixture::new();
+    let conn = storage::open(&f.archive.join(ARCHIVE_DB_FILENAME)).unwrap();
+    let raw = r#"{"enabled":"false","consecutive_failures":3}"#;
+    settings::set(&conn, "lessons.auto", raw).unwrap();
+    assert!(!f
+        .cmd(&["lessons", "settings"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    f.ingest();
+    assert!(!f
+        .cmd(&["lessons", "run"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert_eq!(f.calls(), 0);
+    for args in [
+        &["--agent", "unknown"][..],
+        &["--disable", "--enable"],
+        &["--agent"],
+        &["--enable", "--enable"],
+    ] {
+        let mut argv = vec!["lessons", "settings"];
+        argv.extend(args);
+        assert!(!f.cmd(&argv).output().unwrap().status.success());
+        assert_eq!(
+            settings::get(&conn, "lessons.auto").unwrap().as_deref(),
+            Some(raw)
+        );
+    }
+    let lock = lore_core::lock::ScanLock::acquire(&f.archive).unwrap();
+    assert!(!f
+        .cmd(&["lessons", "settings", "--disable"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    drop(lock);
+    assert_eq!(
+        f.ok(&["lessons", "settings", "--disable", "--json"])["enabled"],
+        false
+    );
+    let missing = f.root().join("absent");
+    assert!(!f
+        .cmd(&[
+            "lessons",
+            "settings",
+            "--enable",
+            "--archive",
+            missing.to_str().unwrap()
+        ])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert!(!missing.exists());
 }
 
 #[test]

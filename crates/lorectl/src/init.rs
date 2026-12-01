@@ -35,9 +35,9 @@ const DEFAULT_SCAN_SECONDS: u64 = 60;
 
 const NEXT: &str = "\
 Next
-  Better lessons: in Claude Code, run /lore:lore-lessons, then lorectl init --review
-  Keep one:       lorectl mem mine --propose <id>, then lorectl mem accept
-  Connect agents: lorectl connect
+  Lesson runs    lorectl lessons log
+  Decisions      lorectl mem log
+  Agent setup    lorectl connect
 ";
 
 struct Args {
@@ -113,7 +113,7 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
     if args.review == Some(true) && !terminal {
         return Err(CliError::NotATerminal("init --review"));
     }
-    let review = args.review.unwrap_or(terminal);
+    let review = args.review.unwrap_or(false);
     let mut out = std::io::stdout().lock();
     let _ = writeln!(out, "Lore");
 
@@ -132,6 +132,7 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
     let deadline = started + std::time::Duration::from_secs(args.scan_seconds);
     // No compaction: `init` is a timed first look, and `lorectl scan` compacts.
     let scanned = crate::scan::scan_until(&archive_dir, Some(since), Some(deadline), false);
+    let committed = scanned.is_ok();
     let secs = started.elapsed().as_secs();
     let line = match scanned {
         Ok((_, _, summary, left, _)) => {
@@ -155,6 +156,50 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
     };
     let _ = writeln!(out, "Archive    {line}");
 
+    if committed && !review {
+        match crate::lessons::schedule(&archive_dir, &vault, true) {
+            Ok(result) if result["status"] == "finished" => {
+                let id = result["run"].as_str().unwrap_or_default();
+                let path = vault
+                    .root()
+                    .join(lore_memory::inbox::INBOX_DIR)
+                    .join(format!("lessons-{id}"));
+                let (batch, _) = lore_memory::inbox::proposals_in(&path)
+                    .map_err(lore_memory::review::ReviewError::from)?;
+                let events = lore_memory::policy_log::events(&vault)?;
+                let mut filed = 0;
+                let mut held = 0;
+                for p in batch {
+                    let latest = events
+                        .iter()
+                        .rev()
+                        .find(|e| e["proposal_id"] == p.id.as_str());
+                    match latest.and_then(|e| e["outcome"].as_str()) {
+                        Some("filed") => {
+                            filed += 1;
+                            let _ = writeln!(
+                                out,
+                                "Learned    {} ({}, undo {})",
+                                p.title,
+                                p.scope,
+                                p.id.as_str()
+                            );
+                        }
+                        Some("held") => held += 1,
+                        _ => {}
+                    }
+                }
+                let _ = writeln!(
+                    out,
+                    "Learning   {filed} filed, {held} held; see lorectl mem log for decisions"
+                );
+            }
+            Ok(_) => {}
+            Err(error) => {
+                let _ = writeln!(out, "Learning   deferred: {error}");
+            }
+        }
+    }
     let proposals = match review::inbox(&vault) {
         Ok(pending) => pending.proposals,
         Err(error) => {

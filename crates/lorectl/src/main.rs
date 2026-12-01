@@ -13,6 +13,7 @@
 //! implement is refused with a usage error, and `--help` marks it, so the
 //! listing cannot flatter the binary. Every command is implemented today.
 
+mod activation;
 mod archive;
 mod cli;
 mod connect;

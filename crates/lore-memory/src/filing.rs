@@ -102,6 +102,8 @@ pub fn proposal(lesson: &Lesson) -> Result<Proposal, InvalidValue> {
         _ => Vec::new(),
     };
     Ok(Proposal {
+        source_agent: None,
+        receipt_ids: Vec::new(),
         id: NoteId::generate(),
         agent: AgentKind::parse(&newest.agent)?,
         session: SessionId::parse(&newest.session)?,
