@@ -228,6 +228,7 @@ mod tests {
 
     fn proposal(n: u8, title: &str) -> Proposal {
         Proposal {
+            source_agent: None,
             receipt_ids: Vec::new(),
             id: NoteId::parse(&format!("01JD00000000000000000000{n:02}")).unwrap(),
             agent: AgentKind::Codex,

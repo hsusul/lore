@@ -84,7 +84,7 @@ fn receipts(db: &Connection, p: &Proposal, until: i64) -> rusqlite::Result<Vec<R
         params![
             format!("\"{}\"", p.title.replace('"', "\"\"")),
             p.title,
-            p.agent.as_str(),
+            p.source_agent.unwrap_or(p.agent).as_str(),
             p.session.as_str(),
             until
         ],

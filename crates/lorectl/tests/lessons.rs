@@ -2,6 +2,10 @@
 //! real pinned MCP child. Each test has its own archive, vault and agent home.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod common;
+#[path = "common/policy_evidence.rs"]
+mod policy_evidence;
+
 use lore_core::{paths::ARCHIVE_DB_FILENAME, settings, storage};
 use lore_memory::{considered, inbox, vault::Vault};
 use serde_json::{json, Value};
@@ -14,6 +18,10 @@ use std::time::{Duration, Instant};
 const PROVIDER: &str = r#"#!/usr/bin/env python3
 import json, os, pathlib, re, subprocess, sys, time
 root = pathlib.Path(os.environ["HOME"])
+def save_error(kind, value, frames):
+    import traceback
+    (root/"provider-error").write_text("".join(traceback.format_exception(kind, value, frames)))
+sys.excepthook = save_error
 claude = pathlib.Path(sys.argv[0]).name == "claude"
 if sys.argv[1:3] == ["auth","status"]:
     print(json.dumps({"loggedIn": not (root/"use-codex").exists()}))
@@ -31,18 +39,24 @@ else:
     props=dict(arg.split("=",1) for arg in sys.argv if arg.startswith("mcp_servers.lore."))
     env={k:json.loads(v) for k,v in re.findall(r'(\w+)=("(?:\\.|[^"\\])*")',props["mcp_servers.lore.env"])}
     cfg={"command":json.loads(props["mcp_servers.lore.command"]), "args":json.loads(props["mcp_servers.lore.args"]), "env":env}
-assert pathlib.Path(cfg["env"]["LORE_CANDIDATES_FILE"]).read_text().startswith("cr-")
-def call(name,args):
+assert json.loads(pathlib.Path(cfg["env"]["LORE_CANDIDATES_FILE"]).read_text().splitlines()[0])["id"].startswith("cr-")
+def call(name,args,expected_error=None):
     rpc = {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}}
     o=subprocess.run([cfg["command"],*cfg["args"]],input=json.dumps(rpc)+"\n",text=True,capture_output=True,env={**os.environ,**cfg["env"]},check=True)
     result=json.loads(o.stdout)["result"]
+    if expected_error:
+        assert result.get("isError") and result["structuredContent"]["code"] == expected_error, result
+        return
     assert not result.get("isError"),result
     return result["structuredContent"]
 if (root/"verbatim").exists():
     candidates=call("mine_candidates",{})["candidates"]
-    receipt=next(r for c in candidates for r in c["receipts"] if r["new"] and r["correction"].startswith("Always "))
+    wanted=(root/"verbatim").read_text() or "Always "
+    receipt=next(r for c in candidates for r in c["receipts"] if r["new"] and r["correction"].startswith(wanted))
     args={"title":receipt["correction"],"body":receipt["correction"],"scope":"repo","type":"convention",
           "session_id":receipt["session"],"receipt_ids":[receipt["correction_id"]]}
+    if (root/"wrong-source").exists():
+        call("propose_memory",{**args,"session_id":(root/"wrong-source").read_text()},"session_mismatch")
     call("propose_memory",args)
 elif claude:
     call("propose_memory",{"title":"Use pnpm to install workspace dependencies","body":"Use pnpm to install JS dependencies.",
@@ -470,4 +484,74 @@ fn unbound_vault_can_receive_a_batch_without_automatic_policy_writes() {
     assert_eq!(inbox::proposals(&f.vault).unwrap().0.len(), 1);
     assert!(!f.vault.lore_dir().join("policy-history.db").exists());
     assert!(!f.vault.lore_dir().join("own-words-shadow-v1.json").exists());
+}
+
+#[test]
+fn an_enabled_scope_completes_the_headless_learning_cycle() {
+    let evidence = policy_evidence::Evidence::new();
+    evidence.seed_human_evidence();
+    let mut host = Fixture::new();
+    host.archive = evidence.archive.clone();
+    host.vault = Vault::open(evidence.vault.root()).unwrap();
+    let bundle = host.root().join("replay.json");
+    fs::write(&bundle, evidence.bundle().to_string()).unwrap();
+    let bound = host
+        .cmd(&["mem", "policy-store", host.archive.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(bound.status.success(), "{bound:?}");
+    let enabled = common::on_a_terminal(
+        &mut host.cmd(&[
+            "mem",
+            "auto",
+            "enable",
+            "--scope",
+            &evidence.scope.as_str(),
+            "--replay",
+            bundle.to_str().unwrap(),
+            "--json",
+        ]),
+        "",
+    );
+    let enabled = parse(&enabled);
+    assert_eq!(enabled["mode"], "enabled");
+    let rule = &evidence.rules[67];
+    let candidate = evidence.proposal(67);
+    let decision =
+        lore_memory::own_words::predict(Some(&evidence.db), &candidate, lore_core::now_ms(), &[]);
+    let target = decision.json(&candidate)["receipts"][0]["correction_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut read =
+        lore_lessons::pending(&host.archive, Some(&host.vault), lore_core::now_ms()).unwrap();
+    let target = considered::CorrectionId::parse(&target).unwrap();
+    assert!(read.remove(&target));
+    considered::record(&host.vault, &read, "previous-finished-batch").unwrap();
+    fs::write(host.root().join("verbatim"), rule).unwrap();
+    fs::write(host.root().join("wrong-source"), &evidence.ids[66]).unwrap();
+    let output = host.cmd(&["lessons", "run", "--json"]).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{output:?} {}",
+        fs::read_to_string(host.root().join("provider-error")).unwrap_or_default()
+    );
+    let completed = parse(&output);
+    assert_eq!(completed["status"], "finished", "{completed}");
+    assert_eq!(host.calls(), 1);
+    let notes = host.vault.notes().unwrap();
+    let note = notes.iter().find(|(_, n)| n.title == *rule).unwrap();
+    assert_eq!(note.1.scope, evidence.scope);
+    assert!(note.1.enforce.is_empty());
+    assert_eq!(note.1.sources[0].agent.as_str(), "codex");
+    let (proposals, _) = inbox::proposals(&host.vault).unwrap();
+    let filed = proposals.iter().find(|p| p.title == *rule).unwrap();
+    assert_eq!(filed.agent.as_str(), "claude-code");
+    assert_eq!(filed.source().agent.as_str(), "codex");
+    let audit = lore_memory::policy_log::events(&host.vault).unwrap();
+    assert!(audit.iter().any(|e| e["outcome"] == "filed"
+        && e["note_id"] == note.1.id.as_str()
+        && e["receipts"][0] == target.as_str()));
+    assert_eq!(host.run()["status"], "not_due");
+    assert_eq!(host.calls(), 1);
 }

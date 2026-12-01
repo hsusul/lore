@@ -185,6 +185,7 @@ fn build(args: Args, body: String) -> Result<Proposal, CliError> {
         .map(|(kind, id)| Relation::parse(&kind, &id).map_err(|e| field("relation", e)))
         .transpose()?;
     Ok(Proposal {
+        source_agent: None,
         receipt_ids: Vec::new(),
         id: NoteId::generate(),
         agent: AgentKind::parse(&text(args.agent)).map_err(|e| field("agent", e))?,

@@ -238,7 +238,7 @@ lorectl mem auto disable --scope 'repo:<key>'
 
 Enabling requires an explicitly configured, reachable policy store. Filing waits for that store when its volume is unavailable. Enabling also requires passing historical and prospective gates for the current policy and a held-out behavioral replay. The evidence JSON contains `scope`, `policy_version` from the evaluation, `exception_cases` as a list of case IDs, and `report` as the complete JSON output of `lore-replay report --json`. Include measured `none` and `lore` arms for each case. Lore checks for a reduction in repeated mistakes on the ordinary cases, checks each exception for regressions, and rejects overlapping evaluation cases. The activation audit retains the report digest and gate counts.
 
-A fresh proposal with a verbatim standing instruction uses the complete user turn as both title and body and cites mined `receipt_ids` separately. Lore independently resolves those corrections from the archive immediately before filing. Narrative proposals remain reviewable. A policy version change returns the scope to shadow. Enabling a scope leaves earlier shadow predictions in place.
+A fresh proposal with a verbatim standing instruction uses the complete user turn as both title and body and cites mined `receipt_ids` separately. Lore independently resolves those corrections from the archive immediately before filing. A pinned batch can cite a correction from either host. The proposal retains the filing agent and the note cites the archived source agent. Narrative proposals remain reviewable. A policy version change returns the scope to shadow. Enabling a scope leaves earlier shadow predictions in place.
 
 ### The inbox and review
 

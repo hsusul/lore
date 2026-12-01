@@ -41,6 +41,8 @@ pub struct Proposal {
     pub receipt_ids: Vec<crate::considered::CorrectionId>,
     pub id: NoteId,
     pub agent: AgentKind,
+    /// The archived source when the pinned correction came from the other host.
+    pub source_agent: Option<AgentKind>,
     pub session: SessionId,
     /// Whether the session was matched against the archive when the proposal
     /// was filed. A line written before this field existed reads as false.
@@ -124,7 +126,7 @@ impl Proposal {
     #[must_use]
     pub fn source(&self) -> SourceRef {
         SourceRef {
-            agent: self.agent,
+            agent: self.source_agent.unwrap_or(self.agent),
             session: self.session.clone(),
         }
     }
@@ -256,6 +258,9 @@ impl Proposal {
             "anchors": anchors,
             "proposed_at": self.proposed_at.format(&Rfc3339).unwrap_or_default(),
         });
+        if let Some(source) = self.source_agent {
+            line["source_agent"] = json!(source.as_str());
+        }
         if !self.receipt_ids.is_empty() {
             line["receipt_ids"] = json!(self
                 .receipt_ids
@@ -357,6 +362,14 @@ impl Proposal {
         Ok(Self {
             receipt_ids,
             id: NoteId::parse(text("id")?).map_err(|e| field("id", e))?,
+            source_agent: map
+                .get("source_agent")
+                .map(|v| {
+                    v.as_str()
+                        .and_then(|s| AgentKind::parse(s).ok())
+                        .ok_or_else(|| field("source_agent", "expected a known agent"))
+                })
+                .transpose()?,
             agent: AgentKind::parse(text("agent")?).map_err(|e| field("agent", e))?,
             session: SessionId::parse(text("session")?).map_err(|e| field("session", e))?,
             source_verified: match map.get("source_verified") {

@@ -517,6 +517,7 @@ pub(crate) mod tests {
     fn agent_proposal(id: &str, session: &str, title: &str) -> lore_memory::inbox::Proposal {
         use lore_memory::note::{AgentKind, NoteId, NoteType, Scope, SessionId};
         lore_memory::inbox::Proposal {
+            source_agent: None,
             receipt_ids: Vec::new(),
             id: NoteId::parse(id).unwrap(),
             agent: AgentKind::Codex,

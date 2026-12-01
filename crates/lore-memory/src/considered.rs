@@ -17,7 +17,7 @@
 //! `_inbox/*.jsonl` as proposals. Losing it is safe: the next run reads
 //! every correction again.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -212,6 +212,17 @@ pub fn unconsidered(
     considered: &BTreeSet<CorrectionId>,
     replies_since_ms: i64,
 ) -> BTreeSet<CorrectionId> {
+    unconsidered_sources(turns, considered, replies_since_ms)
+        .into_keys()
+        .collect()
+}
+
+/// Keep each pinned correction tied to its archived source session.
+pub fn unconsidered_sources(
+    turns: &mine::Turns,
+    considered: &BTreeSet<CorrectionId>,
+    replies_since_ms: i64,
+) -> BTreeMap<CorrectionId, String> {
     let limits = mine::Limits::default();
     let mut lessons = mine::lessons(mine::corrections_in(turns, &limits));
     lessons.retain(|l| l.score >= 0);
@@ -222,6 +233,8 @@ pub fn unconsidered(
     )));
     mark(lessons, |id| !considered.contains(id), false)
         .iter()
-        .flat_map(|m| m.new_ids().cloned().collect::<Vec<_>>())
+        .flat_map(Marked::receipts)
+        .filter(|(_, _, fresh)| *fresh)
+        .map(|(r, id, _)| (id.clone(), r.session.clone()))
         .collect()
 }

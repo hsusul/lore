@@ -152,7 +152,7 @@ pub(crate) fn schedule(archive: &Path, vault: &Vault, changed: bool) -> Result<V
     if !changed && checked.is_some_and(|at| now < at.saturating_add(HOUR)) {
         return Ok(json!({"status":"no_new_corrections"}));
     }
-    let ids = lore_lessons::pending_in(&snapshot, Some(vault), now)?;
+    let ids = lore_lessons::pending_sources(&snapshot, Some(vault), now)?;
     snapshot.commit()?;
     drop(conn);
     if ids.is_empty() {
@@ -183,8 +183,12 @@ pub(crate) fn schedule(archive: &Path, vault: &Vault, changed: bool) -> Result<V
         private_dir(&scratch)?;
         private_dir(&scratch.join("staged"))?;
         let mut pinned = File::create(scratch.join("find-lessons.candidates.txt"))?;
-        for correction in &ids {
-            writeln!(pinned, "{correction}")?;
+        for (correction, session) in &ids {
+            writeln!(
+                pinned,
+                "{}",
+                json!({"id": correction.as_str(), "session": session})
+            )?;
         }
         pinned.sync_all()?;
         let prepared = Prepared::for_batch(

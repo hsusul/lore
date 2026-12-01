@@ -35,6 +35,7 @@ fn attach(conn: &Connection, session: &str, repo: &str) {
 
 fn p(session: &str, title: &str, scope: Scope) -> Proposal {
     Proposal {
+        source_agent: None,
         receipt_ids: Vec::new(),
         id: NoteId::generate(),
         agent: AgentKind::Codex,
