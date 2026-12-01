@@ -408,6 +408,37 @@ fn retention_keeps_the_newest_across_plain_and_compressed_backups() {
 }
 
 #[test]
+fn retention_leaves_manually_named_copies_and_keeps_the_new_backup() {
+    let temp = tempfile::tempdir().unwrap();
+    let (conn, _) = archive(temp.path());
+    let backups = temp.path().join("backups");
+    std::fs::create_dir_all(&backups).unwrap();
+    let before = backups.join("lore-000-before-upgrade.db");
+    let after = backups.join("lore-saved.db");
+    for path in [&before, &after] {
+        conn.execute("VACUUM INTO ?1", [path.to_str().unwrap()])
+            .unwrap();
+    }
+    let expected = std::fs::read(&before).unwrap();
+
+    let older = create_backup(&conn, &backups, 1).unwrap();
+    assert!(older.path.is_file(), "backup returned a missing archive");
+    let latest = create_backup(&conn, &backups, 1).unwrap();
+    assert!(!older.path.exists());
+    assert_eq!(
+        std::fs::metadata(&latest.path).unwrap().len(),
+        latest.size_bytes
+    );
+    assert!(latest.size_bytes > 0);
+    for path in [&before, &after] {
+        assert_eq!(std::fs::read(path).unwrap(), expected);
+        assert!(lore_core::backup::list_backups(&backups)
+            .unwrap()
+            .contains(path));
+    }
+}
+
+#[test]
 fn restore_accepts_a_plain_backup_from_an_earlier_build() {
     let dir = tempfile::tempdir().unwrap();
     let (conn, blobs) = archive(dir.path());
