@@ -489,7 +489,7 @@ fn run_prompt_refresh() -> Option<()> {
     let pending = vault.lore_dir().join(PENDING_REFRESH);
     loop {
         let _ = std::fs::remove_file(&pending);
-        let _ = vault.index();
+        let _ = vault.refresh_prompt_index();
         lock.unlock().ok()?;
         if !pending.exists() || lock.try_lock().is_err() {
             return Some(());

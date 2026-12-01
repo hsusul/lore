@@ -1457,7 +1457,10 @@ fn a_rule_blocks_nothing_when_retired_out_of_scope_or_invalid() {
         "{stderr}"
     );
     let listed = stdout(&check);
-    assert!(listed.contains("no archive to replay against"), "{listed}");
+    assert!(
+        listed.contains("Partial history across repositories"),
+        "{listed}"
+    );
     assert!(
         listed.contains("01JD0000000000000000000013  Never write planning docs"),
         "{listed}"
@@ -1466,6 +1469,58 @@ fn a_rule_blocks_nothing_when_retired_out_of_scope_or_invalid() {
         !listed.contains("01JD0000000000000000000011"),
         "retired: {listed}"
     );
+}
+
+#[test]
+fn enforce_check_counts_native_observations_and_reports_partial_history() {
+    use serde_json::json;
+    let (home, vault, repo) = memory_home();
+    add_notes(home.path(), &vault, &repo, &[NO_ATTRIBUTION]);
+    let sessions = home.path().join("codex/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let at = time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
+    let command = "Co-Authored-By: Claude";
+    let mut rows = Vec::new();
+    for (kind, payload) in [
+        (
+            "response_item",
+            json!({"type":"function_call", "name":"exec_command",
+            "call_id":"one", "arguments":{"cmd":command}}),
+        ),
+        (
+            "event_msg",
+            json!({"type":"exec_command_begin", "call_id":"one", "command":[command]}),
+        ),
+        (
+            "event_msg",
+            json!({"type":"exec_command_end", "call_id":"one", "command":[command]}),
+        ),
+    ] {
+        rows.push(json!({"type":kind, "timestamp":at, "payload":payload}).to_string());
+    }
+    rows.push("{".into());
+    std::fs::write(sessions.join("rollout-test.jsonl"), rows.join("\n")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_lorectl"))
+        .args(["mem", "enforce-check", "--vault"])
+        .arg(&vault)
+        .env("HOME", home.path())
+        .env("CLAUDE_CONFIG_DIR", home.path().join("claude"))
+        .env("CODEX_HOME", home.path().join("codex"))
+        .output()
+        .unwrap();
+    assert_eq!(code(&out), 0);
+    let text = stdout(&out);
+    assert!(
+        text.contains("matched 3 of 3 interpretable tool observations"),
+        "{text}"
+    );
+    assert!(
+        text.contains("A call may produce several observations"),
+        "{text}"
+    );
+    assert!(text.contains("unavailable or unreadable"), "{text}");
 }
 
 /// [`hook`], killed after ten seconds, with how long it took.

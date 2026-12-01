@@ -1,31 +1,13 @@
-//! `lorectl mem enforce-check`: each active `enforce` rule, and how many of the
-//! archive's recent tool calls it would have denied.
-//!
-//! A rule denies every call its pattern matches, so a person should see what
-//! it would have caught before accepting it. This replays each rule against
-//! the tool calls the archive recorded in the last [`DAYS`] days, read only,
-//! and prints the count with a few examples. It writes nothing.
-//!
-//! The replay covers every archived call, whatever repository it ran in, so a
-//! repository's rule may count calls the hook would never have seen there.
-//! Tool inputs the archive keeps in a blob are not read.
-//!
-//! A `write` rule matches the lines a call adds, as in the hook: an `Edit`'s
-//! lines of `new_string` not in `old_string`, an `apply_patch`'s `+` lines.
-//! The archive does not keep the file an archived `Write` replaced, and the
-//! file on disk today is not what it was then, so every line of a `Write`'s
-//! content counts as added: the replay may count a rewrite the hook allows,
-//! never miss one it denies.
+//! Compare active rules with recent native transcript observations, across repositories.
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
+use crate::learn::enforcement::{history, replay, Observation};
 use lexopt::prelude::*;
-use lore_core::paths::{self, ARCHIVE_DB_FILENAME};
-use lore_core::storage;
-use lore_memory::enforce::{Rule, Rules, ToolCall};
+use lore_memory::enforce::{Rule, Rules};
 use lore_memory::vault::{self, Vault};
-use serde_json::Value;
+use time::{format_description::well_known::Rfc3339, Duration, OffsetDateTime};
 
 use crate::cli::Invocation;
 use crate::exit::{self, CliError};
@@ -37,31 +19,29 @@ const EXAMPLES: usize = 3;
 /// Characters of each example shown.
 const EXAMPLE_CHARS: usize = 100;
 
-/// One archived tool call: its day, as `YYYY-MM-DD`, and its parts.
-struct Past {
-    day: String,
-    call: ToolCall,
+#[derive(Default)]
+struct Matches {
+    count: usize,
+    examples: Vec<(OffsetDateTime, String)>,
 }
-
 /// Run `lorectl mem enforce-check`.
 pub fn run(invocation: &Invocation, usage_text: &str) -> Result<u8, CliError> {
     let usage = |m: String| CliError::Usage(m);
     let mut parser = lexopt::Parser::from_args(&invocation.rest);
     let (mut vault_dir, mut cwd) = (invocation.vault.clone(), None);
-    let mut archive_dir = invocation.archive.clone();
     while let Some(arg) = parser.next().map_err(|e| usage(e.to_string()))? {
         match arg {
             Short('h') | Long("help") => {
-                print!("{usage_text}");
+                println!("{usage_text}\nFor enforce-check, --archive DIR is accepted for compatibility and ignored.");
                 return Ok(exit::OK);
             }
             Long("vault") => {
                 let value = parser.value().map_err(|e| usage(e.to_string()))?;
                 vault_dir = Some(PathBuf::from(value));
             }
+            // Older callers pass the global archive option after the subcommand.
             Long("archive") => {
-                let value = parser.value().map_err(|e| usage(e.to_string()))?;
-                archive_dir = Some(PathBuf::from(value));
+                parser.value().map_err(|e| usage(e.to_string()))?;
             }
             Long("cwd") => {
                 let value = parser.value().map_err(|e| usage(e.to_string()))?;
@@ -92,12 +72,54 @@ pub fn run(invocation: &Invocation, usage_text: &str) -> Result<u8, CliError> {
     if chosen.is_empty() {
         let _ = writeln!(out, "no active note has an enforce rule");
     } else {
-        let past = history(archive_dir.as_deref());
-        if past.is_none() {
-            let _ = writeln!(out, "no archive to replay against; listing rules only\n");
+        let mut matches: Vec<_> = chosen.iter().map(|_| Matches::default()).collect();
+        let mut total = 0usize;
+        let mut patch_gap = false;
+        let complete = history(None, |reader, now| {
+            let cutoff = now - Duration::days(DAYS);
+            replay(reader, now, &mut |event| {
+                match event {
+                    Observation::Call { at, call, .. } if at >= cutoff => {
+                        total += 1;
+                        for (rule, hits) in chosen.iter().zip(&mut matches) {
+                            if let Some(found) = rule.enforcement.check(&call) {
+                                hits.count += 1;
+                                if hits.examples.len() < EXAMPLES {
+                                    let shown = found
+                                        .chars()
+                                        .take(EXAMPLE_CHARS)
+                                        .map(|c| if c.is_control() { ' ' } else { c })
+                                        .collect();
+                                    hits.examples.push((at, shown));
+                                }
+                            }
+                        }
+                    }
+                    Observation::Patch(ts) => {
+                        let at = OffsetDateTime::parse(ts?, &Rfc3339).ok()?;
+                        if at > now {
+                            return None;
+                        }
+                        patch_gap |= at >= cutoff;
+                    }
+                    _ => {}
+                }
+                Some(())
+            })?;
+            Some(true)
+        });
+        let _ = writeln!(out, "Partial history across repositories. A call may produce several observations. Whole-file writes may include unchanged lines.");
+        if !complete {
+            let _ = writeln!(out, "Some native history was unavailable or unreadable.");
         }
-        for rule in &chosen {
-            let _ = out.write_all(report(rule, past.as_deref()).as_bytes());
+        if patch_gap {
+            let _ = writeln!(
+                out,
+                "Patch events alone cannot establish write or path effects."
+            );
+        }
+        for (rule, hits) in chosen.iter().zip(matches) {
+            let _ = out.write_all(report(rule, total, hits).as_bytes());
         }
     }
     Ok(if rules.broken.is_empty() && rules.dropped.is_empty() {
@@ -108,7 +130,7 @@ pub fn run(invocation: &Invocation, usage_text: &str) -> Result<u8, CliError> {
 }
 
 /// One rule's block: the note, the rule, and what the replay found.
-fn report(rule: &Rule, past: Option<&[Past]>) -> String {
+fn report(rule: &Rule, total: usize, hits: Matches) -> String {
     let mut text = format!(
         "{}  {}  ({}, {})\n  enforce {}\n",
         rule.id.as_str(),
@@ -117,86 +139,13 @@ fn report(rule: &Rule, past: Option<&[Past]>) -> String {
         rule.rel,
         rule.enforcement.describe()
     );
-    let Some(past) = past else {
-        return text + "\n";
-    };
-    let hits: Vec<(&str, &str)> = past
-        .iter()
-        .filter_map(|p| {
-            rule.enforcement
-                .check(&p.call)
-                .map(|found| (p.day.as_str(), found))
-        })
-        .collect();
     text.push_str(&format!(
-        "  would have denied {} of {} archived tool calls in the last {DAYS} days\n",
-        hits.len(),
-        past.len()
+        "  matched {} of {total} interpretable tool observations in the last {DAYS} days\n",
+        hits.count
     ));
-    for (day, found) in hits.iter().take(EXAMPLES) {
-        let shown: String = found
-            .chars()
-            .map(|c| if c.is_control() { ' ' } else { c })
-            .take(EXAMPLE_CHARS)
-            .collect();
-        text.push_str(&format!("    {day}  {shown}\n"));
+    for (at, found) in hits.examples {
+        let day = at.to_offset(time::UtcOffset::UTC).date();
+        text.push_str(&format!("    {day}  {found}\n"));
     }
     text + "\n"
-}
-
-/// The archive's tool calls from the last [`DAYS`] days, oldest first, or
-/// `None` when there is no readable archive.
-fn history(archive: Option<&Path>) -> Option<Vec<Past>> {
-    let dir = paths::archive_dir(archive).ok()?;
-    let conn = storage::open_read_only(&dir.join(ARCHIVE_DB_FILENAME)).ok()?;
-    let now_ms = time::OffsetDateTime::now_utc().unix_timestamp() * 1000;
-    let since = now_ms - DAYS * 86_400_000;
-    let mut stmt = conn
-        .prepare(
-            "SELECT tc.name, tc.input_json, m.ts FROM tool_call_full tc
-             JOIN message_part p ON p.id = tc.call_part_id
-             JOIN message m ON m.id = p.message_id
-             WHERE m.ts >= ?1 AND tc.input_json IS NOT NULL
-             ORDER BY m.ts",
-        )
-        .ok()?;
-    let rows = stmt
-        .query_map([since], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-            ))
-        })
-        .ok()?;
-    let mut past = Vec::new();
-    for (name, input, ts) in rows.flatten() {
-        let input = serde_json::from_str(&input).unwrap_or(Value::String(input));
-        let call = ToolCall::from_tool(&name, &input);
-        if !call.is_empty() {
-            past.push(Past { day: day(ts), call });
-        }
-    }
-    Some(past)
-}
-
-/// `ms` since the epoch as a UTC `YYYY-MM-DD`.
-fn day(ms: i64) -> String {
-    time::OffsetDateTime::from_unix_timestamp(ms.div_euclid(1000))
-        .map(|t| {
-            let d = t.date();
-            format!("{:04}-{:02}-{:02}", d.year(), u8::from(d.month()), d.day())
-        })
-        .unwrap_or_default()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn days_format_in_utc() {
-        assert_eq!(day(0), "1970-01-01");
-        assert_eq!(day(86_400_000 + 5), "1970-01-02");
-    }
 }
