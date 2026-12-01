@@ -131,7 +131,7 @@ fn candidate(value: &Value) -> Option<Candidate> {
 pub(crate) fn replay(
     reader: impl BufRead,
     now: OffsetDateTime,
-    visitor: &mut impl FnMut(Observation) -> Option<()>,
+    visitor: &mut impl FnMut(Observation<'_>) -> Option<()>,
 ) -> Option<()> {
     let mut codex_dir = None;
     for line in reader.lines() {
@@ -199,7 +199,7 @@ fn observe(
     timestamp: Option<&str>,
     cwd: Option<&str>,
     now: OffsetDateTime,
-    visitor: &mut impl FnMut(Observation) -> Option<()>,
+    visitor: &mut impl FnMut(Observation<'_>) -> Option<()>,
 ) -> Option<()> {
     if name == "multi_tool_use.parallel" {
         for child in input["tool_uses"].as_array()? {
