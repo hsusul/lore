@@ -40,6 +40,7 @@ pub mod policy_store;
 pub mod recall;
 #[cfg(feature = "recall-experiment")]
 mod recall_experiment;
+mod redact;
 pub mod repo;
 pub mod review;
 pub mod session_start;

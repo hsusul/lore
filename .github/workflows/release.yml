@@ -9,6 +9,7 @@ on:
     paths:
       - ".github/workflows/release.yml"
       - "scripts/install-cli.sh"
+      - "packaging/**"
 
 # Only tagged builds publish assets to a release.
 permissions:
@@ -38,6 +39,16 @@ jobs:
           key: lorectl-${{ matrix.target }}
       - name: Build lorectl
         run: cargo build --release --locked -p lorectl --target ${{ matrix.target }}
+      - name: Sign macOS release binary when a Developer ID is configured
+        if: runner.os == 'macOS' && startsWith(github.ref, 'refs/tags/')
+        env:
+          LORE_SIGNING_IDENTITY: ${{ vars.LORE_SIGNING_IDENTITY }}
+          LORE_CERTIFICATE_P12: ${{ secrets.LORE_CERTIFICATE_P12 }}
+          LORE_CERTIFICATE_PASSWORD: ${{ secrets.LORE_CERTIFICATE_PASSWORD }}
+        run: |
+          if [[ -n "$LORE_SIGNING_IDENTITY$LORE_CERTIFICATE_P12" ]]; then
+            bash packaging/sign-macos.sh "target/${{ matrix.target }}/release/lorectl"
+          fi
       - name: Package and checksum
         shell: bash
         run: |
@@ -49,6 +60,9 @@ jobs:
           cp "target/${{ matrix.target }}/release/lorectl" "dist/${name}/lore"
           ln -s lore "dist/${name}/lorectl"
           cp README.md LICENSE scripts/install-cli.sh scripts/migrate-bundle-launcher.py "dist/${name}/"
+          model=crates/lore-memory/assets/potion-2m
+          mkdir -p "dist/$name/licenses/potion-2m"
+          cp "$model/LICENSE" "$model/NOTICE" "dist/$name/licenses/potion-2m/"
           cd dist
           tar -czf "${name}.tar.gz" "${name}"
           if command -v sha256sum >/dev/null; then
@@ -59,6 +73,9 @@ jobs:
           cat "${name}.tar.gz.sha256"
           mkdir verify
           tar -xzf "$name.tar.gz" -C verify
+          for file in LICENSE NOTICE; do
+            cmp "../$model/$file" "verify/$name/licenses/potion-2m/$file"
+          done
           test "$(readlink "verify/$name/lorectl")" = lore
           sh "verify/$name/install-cli.sh" "verify/$name/lore" "$PWD/verify/bin"
           "verify/bin/lore" --version
@@ -79,6 +96,7 @@ jobs:
     permissions:
       contents: write # attach to the GitHub Release on a tag
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           pattern: lorectl-*
@@ -91,6 +109,17 @@ jobs:
           cat *.tar.gz.sha256 | sort -k2 > SHA256SUMS
           sha256sum -c SHA256SUMS
           cat SHA256SUMS
+      - name: Render Homebrew formula from verified archives
+        run: |
+          version="build-$GITHUB_SHA"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then version="$GITHUB_REF_NAME"; fi
+          python3 packaging/render-formula.py "$version" dist/SHA256SUMS > dist/lore.rb
+          ruby -c dist/lore.rb
+      - name: Upload Homebrew formula
+        uses: actions/upload-artifact@v4
+        with:
+          name: lore-homebrew-formula
+          path: dist/lore.rb
       - name: Upload SHA256SUMS as a workflow artifact
         uses: actions/upload-artifact@v4
         with:
@@ -105,3 +134,4 @@ jobs:
             dist/*.tar.gz
             dist/*.tar.gz.sha256
             dist/SHA256SUMS
+            dist/lore.rb

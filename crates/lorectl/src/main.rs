@@ -29,6 +29,7 @@ mod lessons;
 mod mcp;
 mod mem;
 mod mine;
+mod pause;
 mod policy_history;
 mod query;
 mod receipt;
@@ -97,6 +98,21 @@ fn run() -> Result<u8, CliError> {
             Ok(exit::OK)
         }
         Action::Run(cli::Command::Sync) => sync::run(&invocation),
+        Action::Run(command @ (cli::Command::Pause | cli::Command::Resume)) => {
+            let path = lore_memory::vault::resolve_dir(invocation.vault.as_deref())?;
+            let vault = lore_memory::vault::Vault::open(&path)?;
+            let paused = command == cli::Command::Pause;
+            pause::set(&vault, paused).map_err(CliError::Learner)?;
+            println!(
+                "{}",
+                if paused {
+                    "Learning paused."
+                } else {
+                    "Learning resumed."
+                }
+            );
+            Ok(exit::OK)
+        }
         Action::Run(cli::Command::Status) => status::run(&invocation),
         Action::Run(cli::Command::Hook) => hook::run(&invocation),
         Action::Run(cli::Command::Mcp) => mcp::run(&invocation),
