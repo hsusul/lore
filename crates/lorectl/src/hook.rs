@@ -41,10 +41,8 @@
 //! next to the request it is about rather than far back at session start.
 //! A prompt with no content words, such as "yes", prints nothing. Nor does
 //! a turn the host wrote rather than the person, such as a background task's
-//! `<task-notification>` or a usage-limit note: recall reads only the
-//! person's words, as the miner does (`lore_memory::mine::persons_words`),
-//! so a typed request with a notification block in it recalls on the typed
-//! words alone.
+//! `<task-notification>` or a usage-limit note. Recall strips host wrappers
+//! before matching notes against the person's words.
 //!
 //! `pre-edit` runs before a tool changes a file. It reads `tool_input.file_path`
 //! (or `notebook_path`) from the hook JSON, or for Codex's `apply_patch` every
@@ -101,8 +99,8 @@ use lore_core::landing;
 use lore_core::paths::ARCHIVE_DB_FILENAME;
 use lore_core::{query, storage};
 use lore_memory::enforce::{self, Rules, ToolCall};
-use lore_memory::mine;
 use lore_memory::note::{RelPath, Scope};
+use lore_memory::prompt_text::persons_words;
 use lore_memory::recall;
 use lore_memory::session_start::{self, line};
 use lore_memory::shown::Shown;
@@ -432,7 +430,7 @@ fn memory_notes(
 /// The notes that match what the person just sent and the session has not
 /// been shown, or `None` when there are none. See [`PROMPT_NOTE_CAP`].
 fn prompt_notes(input: &HookInput) -> Option<String> {
-    let prompt = mine::persons_words(input.prompt.as_deref()?)?;
+    let prompt = persons_words(input.prompt.as_deref()?)?;
     let vault = Vault::open(&vault::resolve_dir(None).ok()?).ok()?;
     prompt_notes_in(&vault, input, &prompt)
 }
@@ -529,7 +527,7 @@ fn run_prompt_refresh() -> Option<()> {
     let pending = vault.lore_dir().join(PENDING_REFRESH);
     loop {
         let _ = std::fs::remove_file(&pending);
-        let _ = vault.index();
+        let _ = vault.refresh_prompt_index();
         lock.unlock().ok()?;
         if !pending.exists() || lock.try_lock().is_err() {
             return Some(());

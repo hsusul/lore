@@ -1,6 +1,7 @@
 //! Daily maintenance runs in the detached session-start catch-up worker.
 mod merge;
 mod retire;
+mod rewrite;
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
@@ -23,7 +24,7 @@ pub(crate) fn run_due(vault: &Vault) -> Result<(), String> {
         return Ok(());
     }
     let local = retire::run_due(vault);
-    local.and(run_passes(vault, &[merge::run]))
+    local.and(run_passes(vault, &[merge::run, rewrite::run]))
 }
 
 fn run_passes(vault: &Vault, passes: &[Pass]) -> Result<(), String> {
@@ -97,11 +98,21 @@ fn scheduled(
         .truncate(false)
         .open(dir.join("consolidation.lock"))
         .map_err(|e| e.to_string())?;
-    match lock.try_lock() {
-        Ok(()) => {}
+    scheduled_with_file(dir, lock, now, cap, pass)
+}
+
+fn scheduled_with_file(
+    dir: &Path,
+    lock: File,
+    now: impl Fn() -> i64,
+    cap: usize,
+    pass: impl FnOnce(&mut Reserve<'_>) -> Result<(), String>,
+) -> Result<(), String> {
+    let _lock = match crate::file_lock::FileLock::try_acquire(lock) {
+        Ok(lock) => lock,
         Err(TryLockError::WouldBlock) => return Ok(()),
         Err(TryLockError::Error(e)) => return Err(e.to_string()),
-    }
+    };
     let mut schedule = Schedule::load(dir).map_err(|e| e.to_string())?;
     if schedule
         .completed_at
@@ -118,6 +129,30 @@ fn scheduled(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inherited_handle_allows_retry_after_failed_pass() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let owner = File::create(dir.join("consolidation.lock")).unwrap();
+        let _inherited = owner.try_clone().unwrap();
+        let first = scheduled_with_file(
+            dir,
+            owner,
+            || DAY,
+            1,
+            |reserve| {
+                reserve()?;
+                Err("provider failed".into())
+            },
+        );
+        assert_eq!(first.unwrap_err(), "provider failed");
+        let retry = scheduled(dir, || DAY, 1, |reserve| reserve());
+        assert_eq!(
+            retry.unwrap_err(),
+            "consolidation daily provider limit reached"
+        );
+    }
 
     #[test]
     fn competing_wake_skips_and_success_is_due_again_after_24_hours() {
