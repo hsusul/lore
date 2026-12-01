@@ -1129,6 +1129,81 @@ fn policy_undo_preserves_a_renamed_note_and_its_owner_edits() {
 }
 
 #[test]
+fn undo_of_a_pending_rename_leaves_no_active_copy_in_git() {
+    use lore_memory::policy_log;
+    for staged in [false, true] {
+        let (dir, vault) = new_vault();
+        let p = proposal(P1, AgentKind::Codex, "one", BODY);
+        let now = p.proposed_at;
+        inbox::propose(&vault, p).unwrap();
+        let filed =
+            policy_log::file(&vault, P1, now, |_| Ok(policy_evidence("receipt-a"))).unwrap();
+        let new = "global/my revised guidance.md";
+        if staged {
+            git(dir.path(), &["mv", &filed.rel, new]);
+        } else {
+            fs::rename(dir.path().join(&filed.rel), dir.path().join(new)).unwrap();
+        }
+        let revised = vault
+            .read(new)
+            .unwrap()
+            .replace(BODY, "My replacement wording.\n");
+        fs::write(dir.path().join(new), revised).unwrap();
+        fs::write(dir.path().join("scratch.txt"), "unrelated owner work").unwrap();
+        git(dir.path(), &["add", "scratch.txt"]);
+
+        let context = lore_memory::repo::RepoContext::NoRepo;
+        assert_eq!(policy_log::learned(&vault, &context).unwrap().len(), 1);
+        assert_eq!(
+            lore_memory::recall::recall(&vault, "replacement wording", dir.path(), 10)
+                .unwrap()
+                .notes[0]
+                .path,
+            new
+        );
+
+        let undone = policy_log::undo(&vault, Some(P1), "global", false, now).unwrap();
+        assert_eq!(undone["current_path"], new);
+        let in_head = git(
+            dir.path(),
+            &["ls-tree", "-r", "--name-only", "HEAD", "--", "global"],
+        );
+        assert_eq!(in_head, format!("{new}\n"));
+        let committed = git(dir.path(), &["show", &format!("HEAD:{new}")]);
+        assert!(
+            committed.contains("status: retired") && committed.contains("My replacement wording.")
+        );
+        assert_eq!(
+            git(dir.path(), &["diff", "--cached", "--name-only"]),
+            "scratch.txt\n"
+        );
+    }
+}
+
+#[test]
+fn undo_preserves_an_uncommitted_replacement_at_the_old_path() {
+    use lore_memory::policy_log;
+    let (dir, vault) = new_vault();
+    let p = proposal(P1, AgentKind::Codex, "one", BODY);
+    let now = p.proposed_at;
+    inbox::propose(&vault, p).unwrap();
+    let filed = policy_log::file(&vault, P1, now, |_| Ok(policy_evidence("receipt-a"))).unwrap();
+    let new = "global/moved.md";
+    fs::rename(dir.path().join(&filed.rel), dir.path().join(new)).unwrap();
+    let replacement =
+        format!("---\nid: {P2}\ntitle: Independent note\ntype: fact\n---\nOwner text.\n");
+    fs::write(dir.path().join(&filed.rel), &replacement).unwrap();
+    let before = subjects(dir.path());
+
+    assert!(
+        matches!(policy_log::undo(&vault, Some(P1), "global", false, now), Err(ReviewError::Dirty(path)) if path == filed.rel)
+    );
+    assert_eq!(vault.read(&filed.rel).unwrap(), replacement);
+    assert_eq!(subjects(dir.path()), before);
+    assert!(vault.read(new).unwrap().contains("status: active"));
+}
+
+#[test]
 fn undo_window_and_hold_expiry_use_exact_deadlines() {
     use lore_memory::policy_log;
     let (_dir, vault) = new_vault();
