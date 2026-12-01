@@ -126,7 +126,7 @@ impl Command {
     #[must_use]
     pub fn summary(self) -> &'static str {
         match self {
-            Command::Init => "First run: make the vault, scan recent sessions, show lessons",
+            Command::Init => "Create or reuse the Markdown vault",
             Command::Scan => "Ingest new agent sessions into the archive",
             Command::Ingest => "Ingest one transcript (--file) or catch up (--catch-up)",
             Command::Learn => "Learn repository notes from one completed agent transcript",
@@ -362,7 +362,7 @@ where
                     Command::from_name(&name)
                         .ok_or_else(|| CliError::Usage(format!("unknown command `{name}`")))?,
                 );
-                if matches!(command, Some(Command::Init | Command::Report)) {
+                if matches!(command, Some(Command::Report)) {
                     rest = parser
                         .raw_args()
                         .map_err(usage)?
@@ -418,13 +418,14 @@ where
                     }
                     _ => {}
                 }
-                if since.is_some()
-                    && !matches!(command, Command::Scan | Command::Init | Command::Report)
-                {
+                if since.is_some() && !matches!(command, Command::Scan | Command::Report) {
                     return Err(CliError::Usage(
-                        "--since works only with `lorectl scan`, `lorectl init`, and \
-                         `lorectl report`"
-                            .into(),
+                        "--since works only with `lorectl scan` and `lorectl report`".into(),
+                    ));
+                }
+                if archive.is_some() && command == Command::Init {
+                    return Err(CliError::Usage(
+                        "`lorectl init` does not take --archive".into(),
                     ));
                 }
                 if no_compact && command != Command::Scan {
@@ -632,10 +633,8 @@ mod tests {
     #[test]
     fn a_command_that_takes_no_operand_refuses_a_stray_one() {
         // Ignoring it would let `lorectl scan something` look like it worked.
-        // `init` and `report` parse their own flags, and refuse a stray
-        // operand there (tests/init.rs, tests/report.rs).
-        let own_flags =
-            |c: &&Command| matches!(**c, Command::Init | Command::Report | Command::Undo);
+        // `report` handles its own arguments (tests/report.rs).
+        let own_flags = |c: &&Command| matches!(**c, Command::Report | Command::Undo);
         for command in COMMANDS
             .iter()
             .filter(|c| c.operand().is_none() && !own_flags(c))
@@ -676,8 +675,7 @@ mod tests {
 
     #[test]
     fn patch_flag_refused_on_unsupported_commands() {
-        let own_rest_after =
-            |c: &Command| matches!(*c, Command::Init | Command::Report | Command::Mem);
+        let own_rest_after = |c: &Command| matches!(*c, Command::Report | Command::Mem);
         for command in COMMANDS.iter().filter(|c| **c != Command::Inspect) {
             // Flag before command always reaches cli parser
             let args_before: Vec<&str> = match command.operand() {

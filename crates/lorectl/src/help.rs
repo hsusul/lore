@@ -16,6 +16,7 @@ use crate::exit;
 #[must_use]
 pub fn usage_for(topic: Option<Command>) -> String {
     match topic {
+        Some(Command::Init) => "Usage: lorectl init [--vault DIR]\nCreate or reuse the Markdown vault. Run lorectl install to connect agents and lorectl log to see learned note changes.\n".into(),
         Some(Command::Mem) => crate::mem::USAGE.to_string(),
         Some(Command::Skills) => SKILLS_USAGE.to_string(),
         Some(Command::Mcp) => MCP_USAGE.to_string(),
@@ -189,18 +190,13 @@ Options:
                       in bounded batches. Exits 5 when another Lore process
                       holds the archive past a short wait; the queue stays.
     --since <DUR>     With `scan`: only sources modified in the last DUR,
-                      such as 30d, 12h, or 90m, newest first. With `init`:
-                      the window to scan, default 30d. With `report`: the
-                      window, or a start date; default 7d.
+                      such as 30d, 12h, or 90m, newest first. With `report`: the
+                      window or a start date, default 7d.
     --no-compact      With `scan`: skip compacting the archive afterwards.
                       Otherwise a scan that finished stores old attachment
                       and tool rows once and compresses message bodies
                       (zstd), after a backup, and runs the one-time VACUUM
                       when there is room for it.
-    --limit <N>       With `init`: lessons to show, default 5.
-    --scan-seconds <N> With `init`: stop scanning after N seconds, newest
-                      files first, and show lessons; default 60. The rest
-                      waits for the next scan.
     --vault <DIR>     Vault directory for `init`, `mem`, `learn`, `report`, `log`, `pause`, `resume`, `undo`, `sync`, and `migrate-v1`.
     -h, --help        Print this help.
     -V, --version     Print the version.
@@ -226,7 +222,7 @@ Exit codes:
     {ok}  ok
     {usage}  usage: unknown flag or command, a relative --archive, a command
        this build does not implement, or a terminal-only command run without a terminal
-    {no_archive}  no archive at that location (run `lorectl init`, or `lorectl scan`); for
+    {no_archive}  no archive at that location (run `lorectl scan`); for
        `mem`, no vault there (run `lorectl mem init`)
     {not_a_repo}  not inside a Git repository
     {unreadable}  archive present but unreadable: not a Lore archive, a schema

@@ -115,6 +115,18 @@ fn assert_topic_page(topic: &str, first_line: &str, names: &[&str]) {
 }
 
 #[test]
+fn help_init_describes_vault_setup() {
+    assert_topic_page(
+        "init",
+        "Usage: lorectl init [--vault DIR]",
+        &["Markdown vault", "lorectl install", "lorectl log"],
+    );
+    let global_help = help_text(&["--help"]);
+    assert!(!global_help.contains("--scan-seconds"));
+    assert!(!global_help.contains("lessons to show"));
+}
+
+#[test]
 fn help_log_describes_filing_order_and_storage() {
     assert_topic_page(
         "log",
@@ -354,18 +366,16 @@ fn the_readme_first_run_uses_only_commands_the_cli_lists() {
             "releases/download/",
             "install -m 755",
             "PATH",
-            "`lorectl init`",
+            "`lorectl --help`",
         ],
     );
-    for first_command in ["`lorectl search ", "`lorectl connect`"] {
-        assert_readme_step_order(released, &["`lorectl init`", first_command]);
-    }
     assert_readme_step_order(
         source,
         &[
             "cargo build --release --locked -p lorectl",
             "sh scripts/install-cli.sh",
             "export PATH=",
+            "`lorectl init`",
             "`lore install`",
             "`/hooks`",
             "`lore doctor`",
