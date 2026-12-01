@@ -1,4 +1,6 @@
 //! Daily maintenance runs in the detached session-start catch-up worker.
+mod merge;
+
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::path::Path;
@@ -16,7 +18,7 @@ type Reserve<'a> = dyn FnMut() -> Result<(), String> + 'a;
 type Pass = fn(&Vault, &mut Reserve<'_>) -> Result<(), String>;
 
 pub(crate) fn run_due(vault: &Vault) -> Result<(), String> {
-    run_passes(vault, &[])
+    run_passes(vault, &[merge::run])
 }
 
 fn run_passes(vault: &Vault, passes: &[Pass]) -> Result<(), String> {

@@ -5,6 +5,7 @@ pub(crate) mod catch_up;
 mod context;
 mod enforcement;
 mod provider;
+pub(crate) use provider::judge;
 mod remember;
 pub(crate) use remember::Remember;
 

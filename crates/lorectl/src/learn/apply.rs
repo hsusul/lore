@@ -84,12 +84,12 @@ pub(super) fn existing(
 }
 
 #[derive(Serialize, Deserialize)]
-struct Change {
-    path: String,
-    before: Option<String>,
-    after: String,
-    key: String,
-    event: Value,
+pub(crate) struct Change {
+    pub(crate) path: String,
+    pub(crate) before: Option<String>,
+    pub(crate) after: String,
+    pub(crate) key: String,
+    pub(crate) event: Value,
 }
 
 pub(crate) fn optional_file(path: &Path) -> Result<Option<String>, String> {
@@ -380,15 +380,24 @@ pub(super) fn write(
             event,
         });
     }
+    publish_changes(vault, &lock, &changes)?;
+    Ok(!changes.is_empty())
+}
+
+pub(crate) fn publish_changes(
+    vault: &Vault,
+    lock: &WriteLock,
+    changes: &[Change],
+) -> Result<(), String> {
     if !changes.is_empty() {
         replace(
             vault,
             PENDING,
-            &serde_json::to_string(&changes).map_err(err)?,
+            &serde_json::to_string(changes).map_err(err)?,
         )?;
-        finish_pending(vault, &lock)?;
+        finish_pending(vault, lock)?;
     }
-    Ok(!changes.is_empty())
+    Ok(())
 }
 
 #[cfg(test)]
