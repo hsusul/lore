@@ -301,7 +301,8 @@ fn the_plugin_mcp_server_files_proposals_as_its_own_agent() {
                 "recall_memory",
                 "read_note",
                 "mine_candidates",
-                "propose_memory"
+                "propose_memory",
+                "remember"
             ],
             "{dir}"
         );
