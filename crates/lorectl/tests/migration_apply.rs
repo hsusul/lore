@@ -4,7 +4,12 @@
 #[path = "../src/migration/apply.rs"]
 mod apply;
 
-use lore_memory::{inbox::Proposal, note::NoteDate, review, vault::Vault};
+use lore_memory::{
+    inbox::Proposal,
+    note::{NoteDate, NoteId},
+    review,
+    vault::Vault,
+};
 use serde_json::{json, Value};
 use std::{fs, path::Path, process::Command};
 
@@ -228,21 +233,52 @@ fn migrated_receipts_require_eligible_words_from_the_cited_source() {
         let note = p.note(p.id.clone(), NoteDate::today());
         let path = note.rel_path();
         vault.add(&note.render()).unwrap();
-        let mut pending = proposal(DUP, "Package manager", archived);
+        // Captured from the v1 CLI's synthetic inbox. Substitute only the
+        // fields that tie the archived proposal to this matrix case.
+        let mut pending: Value =
+            serde_json::from_str(include_str!("fixtures/migration/v1-pending.jsonl")).unwrap();
+        pending["id"] = json!(DUP);
         pending["session"] = json!(session);
-        lore_memory::inbox::propose(&vault, Proposal::from_line(&pending.to_string()).unwrap())
-            .unwrap();
+        pending["title"] = json!("Package manager");
+        pending["body"] = json!(archived);
+        pending["proposed_at"] = json!("2026-10-01T00:00:00Z");
+        let inbox = vault.root().join("_inbox");
+        fs::create_dir_all(&inbox).unwrap();
+        let pending_path = inbox.join(format!("claude-code-{session}.jsonl"));
+        let pending_bytes = format!("{pending}\n");
+        fs::write(&pending_path, &pending_bytes).unwrap();
         let before = vault.read(&path).unwrap();
         let head = git(vault.root(), &["rev-parse", "HEAD"]);
         let preview =
             legacy::preview(vault.root(), &archive, &claude, &codex, vault.root()).unwrap();
-        assert_eq!(preview["pending"][0]["proposal"]["id"], DUP);
+        let pending_preview = &preview["pending"][0];
+        assert_eq!(pending_preview["proposal"], pending);
+        if expected == Some("native_owner_span") {
+            assert_eq!(pending_preview["has_native_receipt"], true);
+            assert_eq!(
+                pending_preview["receipts"][0]["provenance"],
+                "native_owner_span"
+            );
+            assert_eq!(pending_preview["receipts"][0]["quote"], WORDS);
+        } else if expected == Some("archive_user_projection") {
+            assert_eq!(pending_preview["has_native_receipt"], false);
+            assert_eq!(pending_preview["receipts"], json!([]));
+        }
         let item = &preview["active"][0];
         if let Some(provenance) = expected {
             assert_eq!(item["receipts"][0]["provenance"], provenance);
             assert_eq!(item["receipts"][0]["quote"], WORDS);
             apply::apply(&vault, &preview).unwrap();
             assert!(vault.read(&path).unwrap().starts_with(&before));
+            assert_eq!(
+                review::decisions(&vault)
+                    .unwrap()
+                    .get(&NoteId::parse(DUP).unwrap()),
+                Some(&review::Decision::Accepted {
+                    note: path.clone(),
+                    id: note.id.clone()
+                })
+            );
         } else {
             assert_eq!(item["receipts"], json!([]), "{archived}");
             assert_eq!(
@@ -254,5 +290,6 @@ fn migrated_receipts_require_eligible_words_from_the_cited_source() {
             assert_eq!(vault.read(&path).unwrap(), before);
             assert_eq!(git(vault.root(), &["rev-parse", "HEAD"]), head);
         }
+        assert_eq!(fs::read(pending_path).unwrap(), pending_bytes.as_bytes());
     }
 }
