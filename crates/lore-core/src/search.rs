@@ -714,16 +714,35 @@ pub fn session_documents_page(
     after_id: Option<i64>,
     limit: i64,
 ) -> Result<Vec<RedactedDocument>> {
+    with_session_documents(conn, session_id, after_id, limit, |rows| rows.collect())
+}
+
+/// Consume a page of redacted documents as SQLite yields them. A reader with
+/// a character budget can finish without loading the rest of the page.
+pub fn with_session_documents<T>(
+    conn: &Connection,
+    session_id: &str,
+    after_id: Option<i64>,
+    limit: i64,
+    read: impl FnOnce(
+        &mut dyn Iterator<Item = rusqlite::Result<RedactedDocument>>,
+    ) -> rusqlite::Result<T>,
+) -> Result<T> {
+    // The session index covers the IDs. Sort those before fetching text so
+    // SQLite's temporary sort never has to hold a page of transcript bodies.
     let mut stmt = conn.prepare(
         "SELECT sd.id, COALESCE(m.role, sd.field), sd.redacted_text, p.kind
          FROM search_document sd
          LEFT JOIN message_part p ON sd.source_kind = 'message_part' AND p.id = sd.source_id
          LEFT JOIN message m ON m.id = p.message_id
-         WHERE sd.session_id = ?1 AND sd.id > ?2
-         ORDER BY sd.id
-         LIMIT ?3",
+         WHERE sd.id IN (
+             SELECT id FROM search_document
+             WHERE session_id = ?1 AND id > ?2
+             ORDER BY id LIMIT ?3
+         )
+         ORDER BY sd.id",
     )?;
-    let rows = stmt.query_map(
+    let mut rows = stmt.query_map(
         rusqlite::params![session_id, after_id.unwrap_or(0), limit.clamp(1, MAX_LIMIT)],
         |row| {
             Ok(RedactedDocument {
@@ -734,7 +753,7 @@ pub fn session_documents_page(
             })
         },
     )?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    Ok(read(&mut rows)?)
 }
 
 /// Build the outer keyset predicate (with a leading ` WHERE `) and its bound

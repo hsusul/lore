@@ -8,7 +8,7 @@
 //!
 //! Whatever a tool returns is sent on to the agent's model provider, so every
 //! tool reads from the redacted search projection and nothing else. That is
-//! why `read_session` is built on [`search::session_documents_page`] rather
+//! why `read_session` is built on [`search::with_session_documents`] rather
 //! than `query::get_session`, which returns cleartext for the local UI, and why
 //! no tool returns a session title: `agent_session.title` is cleartext too (a
 //! fallback title echoes the first user message), while the redacted copy of a
@@ -593,7 +593,7 @@ fn read_session(ctx: &Ctx, arguments: &Value) -> Result<Value, Value> {
     let session_id = string_arg(arguments, "session_id").ok_or("`session_id` is required")?;
     // `<id>` resumes after document `id`; `<id>:<chars>` resumes inside it,
     // after the characters the last page already returned.
-    let (after_id, mut skip) = match string_arg(arguments, "cursor") {
+    let (after_id, skip) = match string_arg(arguments, "cursor") {
         Some(cursor) => parse_read_cursor(cursor).ok_or("`cursor` is not valid")?,
         None => (None, 0),
     };
@@ -604,39 +604,14 @@ fn read_session(ctx: &Ctx, arguments: &Value) -> Result<Value, Value> {
     let (summary, _) = query::session_summary(&conn, &owner.archive_id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("no session `{session_id}` in the archive"))?;
-    let documents =
-        search::session_documents_page(&conn, &owner.archive_id, after_id, READ_PAGE_DOCUMENTS)
-            .map_err(|e| e.to_string())?;
-
-    let full_page = documents.len() == usize::try_from(READ_PAGE_DOCUMENTS).unwrap_or(usize::MAX);
-    let mut budget = READ_PAGE_CHARS;
-    let mut entries = Vec::new();
-    let mut last_id = None;
-    let mut cut = None;
-    for document in &documents {
-        if budget == 0 {
-            break;
-        }
-        let mut rest = document.text.chars().skip(skip);
-        let text: String = rest.by_ref().take(budget).collect();
-        let taken = text.chars().count();
-        budget -= taken;
-        last_id = Some(document.id);
-        let mut entry = json!({ "label": document.label, "text": text });
-        if rest.next().is_some() {
-            entry["truncated"] = json!(true);
-            cut = Some((document.id, skip + taken));
-        }
-        skip = 0;
-        entries.push(entry);
-    }
-    let next_cursor = match cut {
-        Some((id, chars)) => Some(format!("{id}:{chars}")),
-        None => {
-            let more = entries.len() < documents.len() || full_page;
-            last_id.filter(|_| more).map(|id| id.to_string())
-        }
-    };
+    let (entries, next_cursor) = search::with_session_documents(
+        &conn,
+        &owner.archive_id,
+        after_id,
+        READ_PAGE_DOCUMENTS + 1,
+        |rows| read_session_entries(rows, skip),
+    )
+    .map_err(|e| e.to_string())?;
 
     Ok(json!({
         "archived_text": ARCHIVED_TEXT,
@@ -646,6 +621,33 @@ fn read_session(ctx: &Ctx, arguments: &Value) -> Result<Value, Value> {
         "entries": entries,
         "next_cursor": next_cursor,
     }))
+}
+
+fn read_session_entries(
+    rows: &mut dyn Iterator<Item = rusqlite::Result<search::RedactedDocument>>,
+    mut skip: usize,
+) -> rusqlite::Result<(Vec<Value>, Option<String>)> {
+    let mut entries = Vec::new();
+    let mut budget = READ_PAGE_CHARS;
+    while let Some(document) = rows.next().transpose()? {
+        let mut rest = document.text.chars().skip(skip);
+        let text: String = rest.by_ref().take(budget).collect();
+        let taken = text.chars().count();
+        budget -= taken;
+        let mut entry = json!({ "label": document.label, "text": text });
+        if rest.next().is_some() {
+            entry["truncated"] = json!(true);
+            entries.push(entry);
+            return Ok((entries, Some(format!("{}:{}", document.id, skip + taken))));
+        }
+        entries.push(entry);
+        if budget == 0 || entries.len() == READ_PAGE_DOCUMENTS as usize {
+            let next = rows.next().transpose()?.map(|_| document.id.to_string());
+            return Ok((entries, next));
+        }
+        skip = 0;
+    }
+    Ok((entries, None))
 }
 
 /// Split a `read_session` cursor into the document id to read after and how
