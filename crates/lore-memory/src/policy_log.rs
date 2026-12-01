@@ -155,7 +155,21 @@ pub(crate) fn claimed(vault: &Vault, id: &str) -> Result<bool> {
     }))
 }
 
-/// A receipt set and scope preserve the first hold across retries and renamed proposals.
+fn hold_group(id: &str, receipts: &[String]) -> String {
+    let mut receipts = receipts.to_vec();
+    receipts.sort();
+    receipts.dedup();
+    let identity = if receipts.is_empty() {
+        json!([id])
+    } else {
+        json!(receipts)
+    };
+    blake3::hash(identity.to_string().as_bytes())
+        .to_hex()
+        .to_string()
+}
+
+/// Stable receipt IDs preserve the first hold across retries and renamed proposals.
 pub fn hold(
     vault: &Vault,
     proposal: &Proposal,
@@ -165,17 +179,7 @@ pub fn hold(
     let _lock = vault.lock()?;
     let scope = proposal.scope.as_str();
     let id = proposal.id.as_str();
-    let mut receipts = evidence.receipts.clone();
-    receipts.sort();
-    receipts.dedup();
-    let identity = if receipts.is_empty() {
-        json!([scope.as_ref(), id])
-    } else {
-        json!([scope.as_ref(), receipts])
-    };
-    let group = blake3::hash(identity.to_string().as_bytes())
-        .to_hex()
-        .to_string();
+    let group = hold_group(id, &evidence.receipts);
     let history = events(vault)?;
     let earlier = history
         .iter()

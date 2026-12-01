@@ -104,6 +104,15 @@ pub fn file(
     if proof.receipts.is_empty() || proof.version.trim().is_empty() {
         return Err(error("verified receipt IDs and policy version required"));
     }
+    let group = super::hold_group(proposal_id, &proof.receipts);
+    if history
+        .iter()
+        .any(|e| e["outcome"] == "expired" && e["group"] == group)
+    {
+        return Err(error(
+            "the same held receipts already expired; new evidence is required",
+        ));
+    }
     if let Some(reason) = suppression(vault, &p, &proof)? {
         return Err(error(reason));
     }

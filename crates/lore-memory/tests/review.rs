@@ -1188,3 +1188,44 @@ fn learned_lines_read_current_contests_and_the_log_traces_human_decisions() {
         .any(|e| e["outcome"] == "rejected" && e["actor"] == "owner" && e["decision_id"] == P2));
     assert_eq!(review::decisions(&vault).unwrap().len(), 1);
 }
+
+#[test]
+fn renamed_proposals_and_scope_changes_cannot_restart_an_expired_receipt_set() {
+    use lore_memory::policy_log;
+    let (_dir, vault) = new_vault();
+    let mut old = proposal(P1, AgentKind::Codex, "one", BODY);
+    old.scope = Scope::parse("repo:0123456789abcdef").unwrap();
+    let now = old.proposed_at;
+    inbox::propose(&vault, old.clone()).unwrap();
+    policy_log::hold(&vault, &old, &policy_evidence("same-receipt"), now).unwrap();
+    policy_log::expire(&vault, now + time::Duration::days(30)).unwrap();
+    let mut alias = proposal(P2, AgentKind::Codex, "second", BODY);
+    alias.title = "A new title for an old receipt".into();
+    inbox::propose(&vault, alias).unwrap();
+    assert!(
+        policy_log::file(&vault, P2, now + time::Duration::days(31), |_| Ok(
+            policy_evidence("same-receipt")
+        ))
+        .is_err()
+    );
+}
+
+#[test]
+fn a_repository_undo_also_suppresses_a_broader_global_paraphrase() {
+    use lore_memory::policy_log;
+    let (_dir, vault) = new_vault();
+    let mut p = proposal(P1, AgentKind::Codex, "one", BODY);
+    p.scope = Scope::parse("repo:0123456789abcdef").unwrap();
+    let now = p.proposed_at;
+    inbox::propose(&vault, p.clone()).unwrap();
+    policy_log::file(&vault, P1, now, |_| Ok(policy_evidence("receipt-one"))).unwrap();
+    policy_log::undo(&vault, Some(P1), &p.scope.as_str(), false, now).unwrap();
+    p.id = NoteId::parse(P2).unwrap();
+    p.scope = Scope::Global;
+    p.title = "One fetch updates every checkout".into();
+    assert!(
+        policy_log::suppression(&vault, &p, &policy_evidence("different-receipt"))
+            .unwrap()
+            .is_some()
+    );
+}
