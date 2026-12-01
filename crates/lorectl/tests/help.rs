@@ -191,15 +191,21 @@ fn the_cli_reports_its_workspace_version() {
     assert_eq!(help_text(&["--version"]), format!("lorectl {version}\n"));
 }
 
-fn assert_readme_commands_listed(section: &str) {
+fn assert_readme_commands_listed(section: &str, binaries: &[&str]) {
     let commands: Vec<_> = section
         .lines()
         .flat_map(|line| std::iter::once(line).chain(line.split('`').skip(1).step_by(2)))
         .map(str::trim)
         .filter_map(|example| {
-            example
-                .strip_prefix("lore ")
-                .or_else(|| example.strip_prefix("lorectl "))
+            let (binary, command) = example.split_once(char::is_whitespace)?;
+            if !matches!(binary, "lore" | "lorectl") {
+                return None;
+            }
+            assert!(
+                binaries.contains(&binary),
+                "first-run instructions do not install `{binary}` for `{example}`"
+            );
+            Some(command)
         })
         .collect();
     assert!(!commands.is_empty(), "no Lore commands in:\n{section}");
@@ -258,10 +264,12 @@ fn assert_readme_commands_listed(section: &str) {
 
 fn assert_readme_step_order(mut section: &str, steps: &[&str]) {
     for step in steps {
-        section = section
-            .split_once(step)
-            .unwrap_or_else(|| panic!("missing or out-of-order first-run step: `{step}`"))
-            .1;
+        let remaining = section.split_once(step);
+        assert!(
+            remaining.is_some(),
+            "missing or out-of-order first-run step: `{step}`"
+        );
+        section = remaining.unwrap().1;
     }
 }
 
@@ -281,8 +289,8 @@ fn the_readme_first_run_uses_only_commands_the_cli_lists() {
         .expect("Get started documents building the current session learner");
     let source = source.split("\n### ").next().unwrap();
 
-    assert_readme_commands_listed(released);
-    assert_readme_commands_listed(source);
+    assert_readme_commands_listed(released, &["lorectl"]);
+    assert_readme_commands_listed(source, &["lore", "lorectl"]);
     assert_readme_step_order(
         released,
         &[
