@@ -357,6 +357,29 @@ mod tests {
     }
 
     #[test]
+    fn retry_finishes_an_interrupted_retirement_inverse_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (v, _) = Vault::init(dir.path()).unwrap();
+        let (rel, id, active) = changed(&v);
+        let retired = active.replace("status: active", "status: retired");
+        assert_ne!(active, retired);
+        let lock = v.lock().unwrap();
+        learner_write::publish(&v, &lock, &rel, Some(&active), &retired, "retire").unwrap();
+        let head = v.git(&["rev-parse", "HEAD"]).unwrap();
+        let busy = dir.path().join(".git/index.lock");
+        fs::write(&busy, "").unwrap();
+        assert!(undo(&v, &lock, &id, "retire").is_err());
+        assert_eq!(v.git(&["rev-parse", "HEAD"]).unwrap(), head);
+        fs::remove_file(busy).unwrap();
+        let done = undo(&v, &lock, &id, "retire").unwrap();
+        assert!(matches!(done, Outcome::AlreadyReverted(_)));
+        assert_eq!(undo(&v, &lock, &id, "retire").unwrap(), done);
+        assert_eq!(v.git(&["rev-parse", "HEAD^"]).unwrap(), head);
+        assert_eq!(v.read(&rel).unwrap(), active);
+        assert!(v.git(&["status", "--porcelain"]).unwrap().is_empty());
+    }
+
+    #[test]
     fn overlap_preserves_all_state_and_pristine_addition_can_be_removed() {
         let dir = tempfile::tempdir().unwrap();
         let (v, _) = Vault::init(dir.path()).unwrap();
