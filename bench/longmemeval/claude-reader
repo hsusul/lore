@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+"""Answer the benchmark reader request with text-only Claude in a fresh session."""
+import json
+import os
+import subprocess
+import sys
+
+request = json.load(sys.stdin)
+prompt = ("Answer the question using only the recalled notes and question date. "
+          "If there is insufficient evidence, say so.\n" + json.dumps(request))
+command = ["claude", "-p", "--model", os.environ["LONGMEMEVAL_READER_MODEL"],
+           "--no-session-persistence", "--setting-sources", "", "--tools", "",
+           "--settings", '{"disableAllHooks":true,"autoMemoryEnabled":false}',
+           "--output-format", "json"]
+result = json.loads(subprocess.check_output(command, input=prompt, text=True, timeout=180))
+if result.get("is_error") or not result.get("result"):
+    raise SystemExit("reader failed")
+print(result["result"])

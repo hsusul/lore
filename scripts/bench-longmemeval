@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""Run LongMemEval through a disposable Lore learner and score its predictions."""
+import argparse
+from datetime import datetime
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+
+def load_corpus(path):
+    data = path.read_bytes()
+    digest = sha256(data).hexdigest()
+    questions = json.loads(data)
+    ids = [q["question_id"] for q in questions]
+    if not ids or len(set(ids)) != len(ids):
+        raise ValueError("empty corpus or repeated question ID")
+    for q in questions:
+        sessions, dates, sources = (q[key] for key in (
+            "haystack_sessions", "haystack_dates", "haystack_session_ids"))
+        if not len(sessions) == len(dates) == len(sources):
+            raise ValueError(f"unequal parallel arrays in {q['question_id']}")
+        gold = set(q["answer_session_ids"])
+        if not q["question_id"].endswith("_abs") and (not gold or gold.difference(sources)):
+            raise ValueError(f"missing evidence in {q['question_id']}")
+    return questions, digest
+
+
+def transcript(path, session, date, turns, repo):
+    stamp = datetime.strptime(date, "%Y/%m/%d (%a) %H:%M").isoformat() + "Z"
+    with path.open("x", encoding="utf-8") as f:
+        for turn in turns:
+            role, content = turn["role"], turn["content"]
+            if role not in ("user", "assistant") or not isinstance(content, str):
+                raise ValueError("invalid conversation turn")
+            row = dict(type=role, userType="external", sessionId=session, cwd=str(repo),
+                       timestamp=stamp, message=dict(role=role, content=content))
+            print(json.dumps(row), file=f)
+
+
+def run_case(args, root, q):
+    repo, home, vault = (root / name for name in ("repo", "home", "vault"))
+    for path in (repo, home, root / "bin", root / "reader"):
+        path.mkdir()
+    (root / "bin" / args.provider).symlink_to(args.learner)
+    env = dict(PATH=os.pathsep.join([str(root / "bin"), "/usr/bin", "/bin"]),
+               HOME=str(home), TMPDIR=str(root), CLAUDE_CONFIG_DIR=str(home / "claude"),
+               CODEX_HOME=str(home / "codex"), LORE_VAULT_DIR=str(vault),
+               LORE_ARCHIVE_DIR=str(root / "archive"), LORE_LEARN_PROVIDER=args.provider,
+               LORE_LEARN_MODEL=args.learner_model, LORE_LEARN_DAILY_LIMIT=str(args.budget),
+               LONGMEMEVAL_READER_MODEL=args.reader_model,
+               GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", PYTHONDONTWRITEBYTECODE="1")
+    for key in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+        if key in os.environ:
+            env[key] = os.environ[key]
+
+    def run(argv, cwd=repo, stdin=None):
+        return subprocess.run(argv, cwd=cwd, env=env, input=stdin, text=True,
+                              stdout=subprocess.PIPE, check=True, timeout=1200).stdout
+
+    run(["git", "init", "-q"])
+    run(["git", "remote", "add", "origin", "https://fixtures.invalid/longmemeval/project.git"])
+    run([args.lore, "mem", "init"])
+    source = {}
+    for i, (date, turns, upstream) in enumerate(zip(q["haystack_dates"], q["haystack_sessions"],
+                                                    q["haystack_session_ids"])):
+        session = f"session-{i:04}"
+        source[session] = upstream
+        path = root / (session + ".jsonl")
+        transcript(path, session, date, turns, repo)
+        run([args.lore, "learn", path])
+
+    reply = json.loads(run([args.lore, "mem", "recall", q["question"], "--cwd", repo,
+                            "--json", "--limit", str(args.k)]))
+    if reply["skipped"]:
+        raise ValueError("recall skipped malformed notes")
+    notes = reply["notes"]
+    events = vault / ".lore" / "log.jsonl"
+    sources_by_note = {}
+    if events.exists():
+        for line in events.read_text().splitlines():
+            event = json.loads(line)
+            if event.get("op") in ("add", "update"):
+                sources_by_note.setdefault(event["id"], []).append(source[event["session"]])
+    ranked = list(dict.fromkeys(source_id for note in notes
+                                for source_id in reversed(sources_by_note[note["id"]])))[:args.k]
+    prompt = dict(question=q["question"], question_date=q["question_date"],
+                  notes=[dict(title=n["title"], excerpt=n["excerpt"]) for n in notes])
+    hypothesis = run([args.reader], root / "reader", json.dumps(prompt)).strip()
+    if not hypothesis:
+        raise ValueError("empty reader response")
+    return dict(question_id=q["question_id"], hypothesis=hypothesis,
+                note_ids=[n["id"] for n in notes], source_sessions=ranked)
+
+
+def run_benchmark(args):
+    questions, digest = load_corpus(args.dataset)
+    args.output = args.output.resolve()
+    args.output.mkdir()
+    for attr in ("reader", "learner", "lore"):
+        setattr(args, attr, getattr(args, attr).resolve(strict=True))
+    manifest = dict(dataset_sha256=digest, question_count=len(questions), k=args.k,
+                    learner_model=args.learner_model, reader_model=args.reader_model,
+                    provider=args.provider, daily_call_budget=args.budget,
+                    binaries={name: sha256(getattr(args, name).read_bytes()).hexdigest()
+                              for name in ("reader", "learner", "lore")})
+    (args.output / "run.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    with (args.output / "predictions.jsonl").open("x") as out:
+        for q in questions:
+            with tempfile.TemporaryDirectory(dir=args.output) as tmp:
+                row = run_case(args, Path(tmp), q)
+            print(json.dumps(row), file=out, flush=True)
+
+
+def rows_by_id(path):
+    rows = {}
+    for line in path.read_text().splitlines():
+        row = json.loads(line)
+        key = row["question_id"]
+        if key in rows:
+            raise ValueError(f"duplicate row for {key}")
+        rows[key] = row
+    return rows
+
+
+def score(args):
+    questions, digest = load_corpus(args.dataset)
+    manifest = json.loads((args.output / "run.json").read_text())
+    if manifest["dataset_sha256"] != digest:
+        raise ValueError("dataset differs from run")
+    preds = rows_by_id(args.output / "predictions.jsonl")
+    labels = rows_by_id(args.judgments) if args.judgments else {}
+    ids = {q["question_id"] for q in questions}
+    if preds.keys() - ids or labels.keys() - preds.keys():
+        raise ValueError("unknown prediction or judgment")
+    any_hits = all_hits = correct = abstain_correct = answerable = 0
+    judges = set()
+    for q in questions:
+        key = q["question_id"]
+        prediction = preds.get(key)
+        abstain = key.endswith("_abs")
+        if not abstain:
+            answerable += 1
+            ranked = prediction["source_sessions"] if prediction else []
+            gold = set(q["answer_session_ids"])
+            hits = set(ranked[:manifest["k"]]) & gold
+            any_hits += bool(hits)
+            all_hits += hits == gold
+        if key in labels:
+            row = labels[key]
+            verdict = row["autoeval_label"]
+            if row["hypothesis"] != prediction["hypothesis"] or type(verdict["label"]) is not bool:
+                raise ValueError(f"invalid judgment for {key}")
+            judges.add(verdict["model"])
+            correct += verdict["label"]
+            abstain_correct += abstain and verdict["label"]
+    if len(judges) > 1:
+        raise ValueError("mixed judges")
+    total = len(questions)
+    retrieval_complete = len(preds) == total
+    qa_complete = len(labels) == total
+    print(json.dumps(dict(k=manifest["k"], predicted=len(preds), scheduled=total,
+                          retrieval_complete=retrieval_complete, any_hits=any_hits,
+                          any_at_k=any_hits / answerable if retrieval_complete and answerable else None,
+                          all_at_k=all_hits / answerable if retrieval_complete and answerable else None,
+                          all_hits=all_hits, retrieval_denominator=answerable,
+                          judge=next(iter(judges), None), missing_judgments=total-len(labels),
+                          qa_correct=correct if labels else None, qa_denominator=total,
+                          qa_accuracy=correct / total if qa_complete else None,
+                          abstention_correct=abstain_correct if labels else None,
+                          abstention_denominator=total-answerable), indent=2))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    run = sub.add_parser("run")
+    evaluate = sub.add_parser("score")
+    for p in (run, evaluate):
+        p.add_argument("dataset", type=Path)
+        p.add_argument("output", type=Path)
+    for name in ("lore", "learner", "reader"):
+        run.add_argument("--" + name, type=Path, required=True)
+    run.add_argument("--provider", choices=["claude", "codex"], required=True)
+    run.add_argument("--learner-model", required=True)
+    run.add_argument("--reader-model", required=True)
+    run.add_argument("--budget", type=int, required=True, help="maximum learner calls per question per day")
+    run.add_argument("-k", type=int, default=3)
+    evaluate.add_argument("--judgments", type=Path)
+    args = parser.parse_args()
+    if args.command == "run":
+        if min(args.k, args.budget) < 1:
+            parser.error("k and budget must be positive")
+        run_benchmark(args)
+    else:
+        score(args)
