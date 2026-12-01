@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use lore_core::hash::det_id;
+use lore_transcripts::hash::det_id;
 use lore_transcripts::{discovery, owner_blocks, Agent as SourceAgent, OwnerBlock};
 use serde_json::Value;
 
@@ -184,7 +184,7 @@ fn extract_session(file: &Path, rows: &[Value], out: &mut Extraction, seen: &mut
         .first()
         .and_then(|r| r.pointer("/payload/git/repository_url"))
         .and_then(Value::as_str)
-        .and_then(lore_core::git::normalize_remote_url)
+        .and_then(lore_transcripts::git::normalize_remote_url)
         .and_then(|url| url.rsplit_once('/').map(|(_, name)| name.to_owned()));
     let blocks = owner_blocks(source, rows);
     let mut previous = None;
