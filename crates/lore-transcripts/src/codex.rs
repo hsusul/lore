@@ -45,7 +45,7 @@ fn input_text(block: &Value) -> Option<&str> {
 }
 
 // Known machine deliveries can also use a user-role wrapper.
-fn machine_delivery(text: &str) -> bool {
+pub(super) fn machine_delivery(text: &str) -> bool {
     let lead = text.trim_start();
     [
         "<heartbeat>",
