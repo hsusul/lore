@@ -39,16 +39,13 @@ jobs:
           key: lorectl-${{ matrix.target }}
       - name: Build lorectl
         run: cargo build --release --locked -p lorectl --target ${{ matrix.target }}
-      - name: Sign macOS release binary when a Developer ID is configured
-        if: runner.os == 'macOS' && startsWith(github.ref, 'refs/tags/')
+      - name: Sign tagged macOS release binary
+        if: runner.os == 'macOS' && github.ref_type == 'tag'
         env:
           LORE_SIGNING_IDENTITY: ${{ vars.LORE_SIGNING_IDENTITY }}
           LORE_CERTIFICATE_P12: ${{ secrets.LORE_CERTIFICATE_P12 }}
           LORE_CERTIFICATE_PASSWORD: ${{ secrets.LORE_CERTIFICATE_PASSWORD }}
-        run: |
-          if [[ -n "$LORE_SIGNING_IDENTITY$LORE_CERTIFICATE_P12" ]]; then
-            bash packaging/sign-macos.sh "target/${{ matrix.target }}/release/lorectl"
-          fi
+        run: bash packaging/sign-macos.sh "target/${{ matrix.target }}/release/lorectl"
       - name: Package and checksum
         shell: bash
         run: |
@@ -80,6 +77,21 @@ jobs:
           sh "verify/$name/install-cli.sh" "verify/$name/lore" "$PWD/verify/bin"
           "verify/bin/lore" --version
           "verify/bin/lorectl" --version
+      - name: Exercise macOS notarization gate with offline fixtures
+        if: runner.os == 'macOS' && matrix.target == 'aarch64-apple-darwin' && github.ref_type != 'tag'
+        run: bash packaging/test-notarize-macos.sh
+      - name: Notarize tagged macOS release archive payload
+        if: runner.os == 'macOS' && github.ref_type == 'tag'
+        timeout-minutes: 40
+        env:
+          TARGET: ${{ matrix.target }}
+          LORE_SIGNING_TEAM_ID: ${{ vars.LORE_SIGNING_TEAM_ID }}
+          LORE_NOTARY_KEY_ID: ${{ vars.LORE_NOTARY_KEY_ID }}
+          LORE_NOTARY_ISSUER_ID: ${{ vars.LORE_NOTARY_ISSUER_ID }}
+          LORE_NOTARY_KEY_P8: ${{ secrets.LORE_NOTARY_KEY_P8 }}
+        run: |
+          bash packaging/notarize-macos.sh "$TARGET" "target/$TARGET/release/lorectl" \
+            "dist/lorectl-$GITHUB_REF_NAME-$TARGET.tar.gz"
       - name: Upload as a workflow artifact
         uses: actions/upload-artifact@v4
         with:
