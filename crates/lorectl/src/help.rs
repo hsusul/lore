@@ -26,6 +26,7 @@ pub fn usage_for(topic: Option<Command>) -> String {
         Some(Command::Pause) => "Usage: lorectl pause [--vault DIR]\nPause learning for this vault. Recall remains available.\n".into(),
         Some(Command::Resume) => "Usage: lorectl resume [--vault DIR]\nResume learning. Turns recorded during the pause stay excluded.\n".into(),
         Some(Command::Connect) => CONNECT_USAGE.to_string(),
+        Some(Command::Log) => crate::log::USAGE.to_string(),
         Some(Command::Report) => crate::report::USAGE.to_string(),
         _ => usage(),
     }
@@ -212,7 +213,7 @@ Options:
     --review          With `init`: offer each lesson to keep, skip, or edit.
                       Opt in at a terminal with `--review`. `--no-review`
                       turns it off. Refused without a terminal.
-    --vault <DIR>     With `init`, `mem`, `learn`, `pause`, `resume`, `sync`, and `report`: the vault directory.
+    --vault <DIR>     Vault directory for `init`, `mem`, `learn`, `report`, `log`, `pause`, `resume`, and `sync`.
     -h, --help        Print this help.
     -V, --version     Print the version.
 
