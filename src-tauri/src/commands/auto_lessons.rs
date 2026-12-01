@@ -1,16 +1,7 @@
-//! Find lessons on its own: soon after the person corrects their agent, the
-//! app runs the same pinned Find lessons run the button starts, at most once a
-//! day and only when there are corrections no earlier run has read. Only a run
-//! that finished counts toward the day: one that failed, timed out, or could
-//! not start is tried again an hour later, up to [`MAX_FAILURES`] times a day.
-//!
-//! Ingest events and a [`DueTimer`] tick ([`check`]) only look at one setting
-//! row. Mining and the run happen on a thread of their own, so neither waits
-//! on either. The timer is what starts a run that becomes due after the last
-//! session was ingested. One [`LessonsLock`] is held by whichever run is
-//! going, manual or automatic, so two never overlap.
+//! Desktop wake-ups use the same archive-backed automatic scheduler as the
+//! standalone hooks. The app timer throttles inexpensive checks and reports
+//! outcomes to Settings. The CLI owns provider execution, cost and recovery.
 
-use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -18,14 +9,11 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use lore_ipc::AutoLessonsDto;
-use lore_memory::considered::CorrectionId;
-use lore_memory::review;
-use lore_memory::vault::Vault;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use super::lessons::{self, Agent, Prepared};
+use super::lessons::{self, Agent};
 use crate::state::AppState;
 
 /// The setting that holds [`AutoLessons`], as JSON.
@@ -42,9 +30,6 @@ pub(crate) const HOUR_MS: i64 = 60 * 60 * 1000;
 /// day after the first of them, so a lasting failure does not spend usage
 /// every hour.
 pub(crate) const MAX_FAILURES: u32 = 3;
-/// An automatic Claude Code run uses Sonnet, not the person's default model,
-/// to keep a run they did not ask for cheap. Codex keeps its own default.
-const CLAUDE_MODEL: &str = "sonnet";
 /// An outcome is one line in Settings; a longer error is cut.
 const OUTCOME_CHARS: usize = 200;
 /// How long after launch the [`DueTimer`] first checks.
@@ -73,6 +58,9 @@ pub(crate) struct AutoLessons {
     pub last_check_ms: Option<i64>,
     /// What that look led to, in a short sentence.
     pub last_outcome: Option<String>,
+    /// Presentation timestamps from the shared scheduler. Only the CLI spends its budget.
+    display_run_ms: Option<i64>,
+    display_next_ms: Option<i64>,
     /// The agent the person last ran Find lessons with, as `find_lessons` takes it.
     pub agent: Option<String>,
     /// When an automatic run last started an agent, as stored before runs that
@@ -92,13 +80,15 @@ impl Default for AutoLessons {
             failing_since_ms: None,
             last_check_ms: None,
             last_outcome: None,
+            display_run_ms: None,
+            display_next_ms: None,
             agent: None,
             legacy_last_run_ms: None,
         }
     }
 }
 
-/// Whether `outcome` is what [`work`] stores for a run that finished.
+/// Recognize completed runs stored by older desktop versions.
 fn finished_outcome(outcome: &str) -> bool {
     outcome.contains(" new correction") && outcome.contains(" and filed ")
 }
@@ -134,33 +124,6 @@ impl AutoLessons {
         self
     }
 
-    /// An automatic run starts at `now_ms`. It counts as a failure until it
-    /// finishes; a day after the first failure in a row, the count starts over.
-    fn begin_attempt(&mut self, now_ms: i64) {
-        let window_over = self
-            .failing_since_ms
-            .is_none_or(|t| now_ms >= t.saturating_add(DAY_MS));
-        if self.consecutive_failures == 0 || window_over {
-            self.consecutive_failures = 1;
-            self.failing_since_ms = Some(now_ms);
-        } else {
-            self.consecutive_failures = self.consecutive_failures.saturating_add(1);
-        }
-        self.last_attempt_ms = Some(now_ms);
-    }
-
-    /// The run that started last finished at `now_ms`.
-    fn finish_attempt(&mut self, now_ms: i64) {
-        self.last_finished_ms = Some(now_ms);
-        self.consecutive_failures = 0;
-        self.failing_since_ms = None;
-    }
-
-    /// The run that started last failed at `now_ms`; the hour counts from here.
-    fn fail_attempt(&mut self, now_ms: i64) {
-        self.last_attempt_ms = Some(now_ms);
-    }
-
     fn save(&self, conn: &Connection) -> Result<(), String> {
         let json = serde_json::to_string(self).map_err(|e| e.to_string())?;
         lore_core::settings::set(conn, KEY, &json).map_err(|e| e.to_string())
@@ -174,10 +137,13 @@ impl AutoLessons {
         AutoLessonsDto {
             enabled: self.enabled,
             running,
-            last_run_ms: self.last_finished_ms.max(self.last_attempt_ms),
+            last_run_ms: self
+                .last_finished_ms
+                .max(self.last_attempt_ms)
+                .max(self.display_run_ms),
             last_check_ms: self.last_check_ms,
             last_outcome: self.last_outcome.clone(),
-            next_ms,
+            next_ms: next_ms.max(self.display_next_ms.filter(|t| *t > now_ms)),
         }
     }
 }
@@ -289,7 +255,7 @@ impl LessonsLock {
 
 /// On an ingest event at `now_ms`: decide whether a look is [`due`], and when
 /// it is, take the lock, stamp `last_check_ms`, and hand the lock to `spawn`,
-/// which starts [`work`] on a thread of its own. Mines nothing itself.
+/// which starts the scheduler on a thread of its own. Mines nothing itself.
 pub(crate) fn poke(
     db: &Mutex<Connection>,
     lock: &LessonsLock,
@@ -316,111 +282,6 @@ pub(crate) fn poke(
     drop(conn);
     spawn(guard);
     due
-}
-
-/// How a look ended, for the run counts in [`AutoLessons`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum End {
-    /// No run was started: mining failed or found nothing new.
-    Looked,
-    /// There was something new, but no agent could start.
-    NotStarted,
-    /// The run finished.
-    Finished,
-    /// The run failed or timed out.
-    Failed,
-}
-
-/// One automatic look, on its own thread: mine with `pending`; when anything
-/// is new, `choose` an agent from the one last used, count an attempt, and
-/// `run` it, which returns how many lessons it filed. A run that returns `Ok`
-/// finished; any other end, or no agent to choose, is a failed attempt. Every
-/// end is stored as `last_outcome`. `notify` hears the setting when a run
-/// starts (`true`) and when the look ends (`false`).
-pub(crate) fn work(
-    db: &Mutex<Connection>,
-    now_ms: impl Fn() -> i64,
-    pending: impl FnOnce() -> Result<BTreeSet<CorrectionId>, String>,
-    choose: impl FnOnce(Option<Agent>) -> Option<Agent>,
-    run: impl FnOnce(Agent, &BTreeSet<CorrectionId>) -> Result<usize, String>,
-    notify: impl Fn(&AutoLessons, bool),
-) -> Result<AutoLessons, String> {
-    let finish = |outcome: String, end: End| {
-        let outcome: String = outcome.chars().take(OUTCOME_CHARS).collect();
-        let settings = update(db, |s| {
-            let t = now_ms();
-            match end {
-                End::Looked => {}
-                End::NotStarted => s.begin_attempt(t),
-                End::Finished => s.finish_attempt(t),
-                End::Failed => s.fail_attempt(t),
-            }
-            s.last_outcome = Some(outcome);
-        })?;
-        notify(&settings, false);
-        Ok(settings)
-    };
-    let pending = match pending() {
-        Ok(pending) => pending,
-        Err(e) => {
-            return finish(format!("Could not read your corrections: {e}"), End::Looked);
-        }
-    };
-    if pending.is_empty() {
-        return finish("No new corrections.".to_owned(), End::Looked);
-    }
-    let last = {
-        let conn = db.lock().map_err(|_| "state lock poisoned")?;
-        AutoLessons::load(&conn)
-            .agent
-            .as_deref()
-            .and_then(Agent::parse)
-    };
-    let Some(agent) = choose(last) else {
-        return finish(
-            "Not run: sign in to Claude Code or Codex.".to_owned(),
-            End::NotStarted,
-        );
-    };
-    let started = update(db, |s| s.begin_attempt(now_ms()))?;
-    notify(&started, true);
-    let label = agent.label();
-    match run(agent, &pending) {
-        Ok(filed) => {
-            let n = pending.len();
-            let corrections = if n == 1 { "correction" } else { "corrections" };
-            let lessons = if filed == 1 { "lesson" } else { "lessons" };
-            finish(
-                format!("{label} read {n} new {corrections} and filed {filed} {lessons}."),
-                End::Finished,
-            )
-        }
-        Err(e) => finish(format!("{label} failed: {e}"), End::Failed),
-    }
-}
-
-/// How many proposals wait in `vault`'s inbox.
-fn waiting(vault: Option<&Vault>) -> usize {
-    vault
-        .and_then(|v| review::inbox(v).ok())
-        .map_or(0, |inbox| inbox.proposals.len())
-}
-
-/// The automatic run of `agent` on `pending`: built by `prepare` with Sonnet
-/// for Claude Code, recorded in `vault`'s ledger as `run_id`. Returns how many
-/// lessons it filed.
-pub(crate) fn run_auto(
-    agent: Agent,
-    pending: &BTreeSet<CorrectionId>,
-    vault: Option<&Vault>,
-    run_id: &str,
-    prepare: impl FnOnce(Agent, Option<&str>) -> Result<Prepared, String>,
-) -> Result<usize, String> {
-    let model = (agent == Agent::Claude).then_some(CLAUDE_MODEL);
-    let prepared = prepare(agent, model)?;
-    let before = waiting(vault);
-    prepared.run_on(pending, vault, run_id)?;
-    Ok(waiting(vault).saturating_sub(before))
 }
 
 /// Handle to the thread that runs [`check`] on a timer, so a run that becomes
@@ -524,26 +385,54 @@ pub(crate) fn check(app: &AppHandle) {
 /// One automatic look in the running app.
 fn look(app: &AppHandle) -> Result<AutoLessons, String> {
     let state = app.state::<AppState>();
-    let archive = state.archive_dir.clone();
-    let vault = lessons::open_vault();
-    let cross_process = lessons::try_guard(&archive)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| lessons::BUSY.to_owned())?;
-    work(
-        &state.db,
-        lore_core::now_ms,
-        || lessons::pending(&archive, vault.as_ref(), lore_core::now_ms()),
-        |last| lessons::pick(last, lessons::ready),
-        |agent, pending| {
-            let run_id = lessons::run_id(agent, lore_core::now_ms());
-            run_auto(agent, pending, vault.as_ref(), &run_id, |agent, model| {
-                Prepared::locate(agent, &archive, model)?.with_guard(Some(&cross_process))
-            })
-        },
-        |settings, running| {
-            let _ = app.emit(EVENT, settings.dto(running, lore_core::now_ms()));
-        },
-    )
+    let vault = lessons::open_vault().ok_or("no memory vault configured")?;
+    let cli = lessons::installed_cli()?;
+    let settings = {
+        let conn = state.db.lock().map_err(|_| "state lock poisoned")?;
+        AutoLessons::load(&conn)
+    };
+    let _ = app.emit(EVENT, settings.dto(true, lore_core::now_ms()));
+    let result = lessons::automatic_command(&cli, &state.archive_dir, &vault).output();
+    let now = lore_core::now_ms();
+    let mut ran = false;
+    let mut next = None;
+    let outcome = match result {
+        Ok(output) if output.status.success() => {
+            let response: serde_json::Value =
+                serde_json::from_slice(&output.stdout).unwrap_or_default();
+            next = response["next_ms"].as_i64();
+            match response["status"].as_str() {
+                Some("finished") => {
+                    ran = true;
+                    next = Some(now.saturating_add(DAY_MS));
+                    format!(
+                        "Finished a lesson run on {} new corrections.",
+                        response["candidates"]
+                    )
+                }
+                Some("no_new_corrections") => "No new corrections.".to_owned(),
+                Some("not_due") => "The next lesson run is not due yet.".to_owned(),
+                Some("busy") => "A lesson run is already in progress.".to_owned(),
+                Some("disabled") => "Automatic lessons are disabled.".to_owned(),
+                _ => "Unexpected response from lorectl lessons run.".to_owned(),
+            }
+        }
+        Ok(output) => String::from_utf8_lossy(&output.stderr)
+            .trim()
+            .chars()
+            .take(OUTCOME_CHARS)
+            .collect(),
+        Err(error) => format!("Could not run lorectl: {error}"),
+    };
+    let settings = update(&state.db, |s| {
+        s.last_outcome = Some(outcome);
+        s.display_next_ms = next;
+        if ran {
+            s.display_run_ms = Some(now);
+        }
+    })?;
+    let _ = app.emit(EVENT, settings.dto(false, lore_core::now_ms()));
+    Ok(settings)
 }
 
 /// The automatic run's setting and what it last did.
@@ -566,10 +455,7 @@ pub fn set_auto_lessons(
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
-    use std::path::{Path, PathBuf};
     use std::sync::atomic::AtomicUsize;
-
-    use lore_memory::considered;
 
     use super::*;
 
@@ -671,52 +557,6 @@ mod tests {
             Due::NotYet {
                 next_ms: first + DAY_MS - MINUTE + HOUR_MS
             }
-        );
-    }
-
-    #[test]
-    fn attempts_count_failures_in_a_day_and_a_finish_clears_them() {
-        let mut s = AutoLessons::default();
-        let mut t = NOW;
-        for n in 1..=MAX_FAILURES {
-            s.begin_attempt(t);
-            s.fail_attempt(t + MINUTE);
-            assert_eq!(s.consecutive_failures, n);
-            assert_eq!(s.failing_since_ms, Some(NOW));
-            assert_eq!(s.last_attempt_ms, Some(t + MINUTE));
-            t += HOUR_MS + MINUTE;
-        }
-        s.last_check_ms = Some(t - HOUR_MS);
-        assert_eq!(
-            due(&s, t, false),
-            Due::NotYet {
-                next_ms: NOW + DAY_MS
-            }
-        );
-        // A day after the first, the count starts over: an hour's retry again.
-        let next_day = NOW + DAY_MS;
-        assert_eq!(due(&s, next_day, false), Due::CheckForNew);
-        s.begin_attempt(next_day);
-        assert_eq!(s.consecutive_failures, 1);
-        assert_eq!(s.failing_since_ms, Some(next_day));
-        s.fail_attempt(next_day);
-        s.last_check_ms = Some(next_day);
-        assert_eq!(due(&s, next_day + HOUR_MS, false), Due::CheckForNew);
-        // A finished run clears the count and holds the next for a day.
-        s.begin_attempt(next_day + HOUR_MS);
-        s.finish_attempt(next_day + 2 * HOUR_MS);
-        s.last_check_ms = Some(next_day + HOUR_MS);
-        assert_eq!(s.consecutive_failures, 0);
-        assert_eq!(s.failing_since_ms, None);
-        assert_eq!(
-            due(&s, next_day + 3 * HOUR_MS, false),
-            Due::NotYet {
-                next_ms: next_day + 2 * HOUR_MS + DAY_MS
-            }
-        );
-        assert_eq!(
-            due(&s, next_day + 2 * HOUR_MS + DAY_MS, false),
-            Due::CheckForNew
         );
     }
 
@@ -850,313 +690,6 @@ mod tests {
 
     /// A fake `claude` that appends its arguments and a `--` line to `argv`
     /// and reports success.
-    fn fake_claude(dir: &Path) -> (PathBuf, PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
-        let bin = dir.join("claude");
-        let argv = dir.join("argv.txt");
-        std::fs::write(
-            &bin,
-            format!(
-                "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$@\" >> '{}'\necho -- >> '{}'\n\
-                 printf '%s' '{{\"result\":\"Filed: 0 rules\",\"is_error\":false}}'\n",
-                argv.display(),
-                argv.display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        (bin, argv)
-    }
-
-    fn ids(texts: &[&str]) -> BTreeSet<CorrectionId> {
-        texts
-            .iter()
-            .map(|t| CorrectionId::parse(t).unwrap())
-            .collect()
-    }
-
-    /// A Lore app's pieces: settings, the lock, a vault, a fake `claude`.
-    struct World {
-        dir: tempfile::TempDir,
-        db: Mutex<Connection>,
-        lock: LessonsLock,
-        vault: Vault,
-        bin: PathBuf,
-        argv: PathBuf,
-        mined: AtomicUsize,
-    }
-
-    impl World {
-        fn new() -> Self {
-            let dir = tempfile::tempdir().unwrap();
-            let (vault, _) = Vault::init(&dir.path().join("vault")).unwrap();
-            let (bin, argv) = fake_claude(dir.path());
-            Self {
-                db: Mutex::new(lore_core::storage::open_in_memory().unwrap()),
-                lock: LessonsLock::default(),
-                vault,
-                bin,
-                argv,
-                mined: AtomicUsize::new(0),
-                dir,
-            }
-        }
-
-        fn settings(&self) -> AutoLessons {
-            AutoLessons::load(&self.db.lock().unwrap())
-        }
-
-        /// The runs the fake agent saw, each as its argument list.
-        fn runs(&self) -> Vec<Vec<String>> {
-            let text = std::fs::read_to_string(&self.argv).unwrap_or_default();
-            let mut runs = vec![];
-            let mut run = vec![];
-            for line in text.lines() {
-                if line == "--" {
-                    runs.push(std::mem::take(&mut run));
-                } else {
-                    run.push(line.to_owned());
-                }
-            }
-            runs
-        }
-
-        /// An ingest event at `now`, with the look run right here instead of
-        /// on a thread. `new` is what mining finds, less what the ledger holds.
-        fn event(&self, now: i64, new: &BTreeSet<CorrectionId>) -> Due {
-            self.event_with(now, new, |_| {})
-        }
-
-        fn event_with(
-            &self,
-            now: i64,
-            new: &BTreeSet<CorrectionId>,
-            during_run: impl Fn(&LessonsLock),
-        ) -> Due {
-            poke(&self.db, &self.lock, now, |guard| {
-                let _guard = guard;
-                work(
-                    &self.db,
-                    || now,
-                    || {
-                        self.mined.fetch_add(1, Ordering::SeqCst);
-                        let seen = considered::considered(&self.vault).unwrap();
-                        Ok(new.difference(&seen).cloned().collect())
-                    },
-                    |last| lessons::pick(last, |_| true),
-                    |agent, pending| {
-                        during_run(&self.lock);
-                        run_auto(
-                            agent,
-                            pending,
-                            Some(&self.vault),
-                            "auto-1",
-                            |agent, model| {
-                                Prepared::new(
-                                    agent,
-                                    self.bin.clone(),
-                                    self.dir.path().to_owned(),
-                                    "/usr/bin:/bin".into(),
-                                    Path::new("/b/lorectl"),
-                                    self.dir.path(),
-                                    self.dir.path(),
-                                    model,
-                                )
-                            },
-                        )
-                    },
-                    |_, _| {},
-                )
-                .unwrap();
-            })
-        }
-    }
-
-    #[test]
-    fn new_corrections_start_exactly_one_sonnet_run() {
-        let world = World::new();
-        let new = ids(&["cr-0123456789abcdef", "cr-aaaaaaaaaaaaaaaa"]);
-        assert_eq!(world.event(NOW, &new), Due::CheckForNew);
-        let runs = world.runs();
-        assert_eq!(runs.len(), 1, "{runs:?}");
-        let model = runs[0].iter().position(|a| a == "--model").unwrap();
-        assert_eq!(runs[0][model + 1], "sonnet");
-        assert_eq!(runs[0][0], "-p");
-        let settings = world.settings();
-        assert_eq!(settings.last_finished_ms, Some(NOW));
-        assert_eq!(settings.consecutive_failures, 0);
-        assert_eq!(settings.last_check_ms, Some(NOW));
-        assert_eq!(
-            settings.last_outcome.as_deref(),
-            Some("Claude Code read 2 new corrections and filed 0 lessons.")
-        );
-        assert_eq!(considered::considered(&world.vault).unwrap(), new);
-        assert!(!world.lock.held());
-
-        // More events the same day start nothing, and mine nothing.
-        let more = ids(&["cr-bbbbbbbbbbbbbbbb"]);
-        for later in [NOW + MINUTE, NOW + 2 * HOUR_MS, NOW + 23 * HOUR_MS] {
-            assert!(matches!(world.event(later, &more), Due::NotYet { .. }));
-        }
-        assert_eq!(world.mined.load(Ordering::SeqCst), 1);
-        assert_eq!(world.runs().len(), 1);
-        // A day later, the new one is read.
-        assert_eq!(world.event(NOW + DAY_MS, &more), Due::CheckForNew);
-        assert_eq!(world.runs().len(), 2);
-    }
-
-    #[test]
-    fn with_nothing_new_no_agent_starts_and_the_look_waits_an_hour() {
-        let world = World::new();
-        let none = BTreeSet::new();
-        assert_eq!(world.event(NOW, &none), Due::CheckForNew);
-        assert!(world.runs().is_empty());
-        let settings = world.settings();
-        assert_eq!(settings.last_check_ms, Some(NOW));
-        assert_eq!(settings.last_finished_ms, None);
-        assert_eq!(settings.last_attempt_ms, None);
-        assert_eq!(settings.consecutive_failures, 0);
-        assert_eq!(
-            settings.last_outcome.as_deref(),
-            Some("No new corrections.")
-        );
-        assert_eq!(world.mined.load(Ordering::SeqCst), 1);
-
-        // A stream of watcher events within the hour does not mine again.
-        for later in [NOW + 1, NOW + 10 * MINUTE, NOW + 59 * MINUTE] {
-            assert_eq!(
-                world.event(later, &none),
-                Due::NotYet {
-                    next_ms: NOW + HOUR_MS
-                }
-            );
-        }
-        assert_eq!(world.mined.load(Ordering::SeqCst), 1);
-        assert_eq!(world.event(NOW + HOUR_MS, &none), Due::CheckForNew);
-        assert_eq!(world.mined.load(Ordering::SeqCst), 2);
-    }
-
-    #[test]
-    fn a_turned_off_run_never_looks() {
-        let world = World::new();
-        update(&world.db, |s| s.enabled = false).unwrap();
-        assert_eq!(
-            world.event(NOW, &ids(&["cr-0123456789abcdef"])),
-            Due::Disabled
-        );
-        assert_eq!(world.mined.load(Ordering::SeqCst), 0);
-        assert!(world.runs().is_empty());
-    }
-
-    #[test]
-    fn manual_and_automatic_runs_never_overlap() {
-        let world = World::new();
-        let new = ids(&["cr-0123456789abcdef"]);
-        // A manual run is going: an automatic one does not even look.
-        let manual = world.lock.try_take(Runner::Manual).unwrap();
-        assert_eq!(world.event(NOW, &new), Due::Busy);
-        assert_eq!(world.mined.load(Ordering::SeqCst), 0);
-        assert_eq!(world.settings().last_check_ms, None);
-        drop(manual);
-
-        // An automatic run is going: the button is refused.
-        let refused = AtomicUsize::new(0);
-        world.event_with(NOW, &new, |lock| {
-            assert!(lock.auto_running());
-            if lock.try_take(Runner::Manual).is_none() {
-                refused.fetch_add(1, Ordering::SeqCst);
-            }
-        });
-        assert_eq!(refused.load(Ordering::SeqCst), 1);
-        assert_eq!(world.runs().len(), 1);
-        // Once it ends, the button works again.
-        assert!(world.lock.try_take(Runner::Manual).is_some());
-    }
-
-    /// Run `n` ticks of a [`DueTimer`] on `world`, the `i`th at `NOW + i *
-    /// TICK`, with nothing ingested; return `world` and what each decided.
-    fn ticks(world: World, n: usize, new: &BTreeSet<CorrectionId>) -> (World, Vec<Due>) {
-        let (tx, rx) = mpsc::channel();
-        let world = Arc::new(Mutex::new(world));
-        let (w, new) = (Arc::clone(&world), new.clone());
-        let mut i = 0_i64;
-        let tick_ms = i64::try_from(TICK.as_millis()).unwrap();
-        let timer = DueTimer::spawn(
-            Duration::from_millis(1),
-            Duration::from_millis(1),
-            move || {
-                let _ = tx.send(w.lock().unwrap().event(NOW + i * tick_ms, &new));
-                i += 1;
-            },
-        )
-        .unwrap();
-        let seen = (0..n)
-            .map(|_| rx.recv_timeout(Duration::from_secs(10)).unwrap())
-            .collect();
-        timer.shutdown();
-        let world = Arc::try_unwrap(world).ok().unwrap().into_inner().unwrap();
-        (world, seen)
-    }
-
-    #[test]
-    fn a_due_run_starts_on_a_timer_tick_with_nothing_ingested() {
-        let world = World::new();
-        // The last run was a day ago; the corrections since are waiting.
-        update(&world.db, |s| s.last_finished_ms = Some(NOW - DAY_MS)).unwrap();
-        let new = ids(&["cr-0123456789abcdef", "cr-aaaaaaaaaaaaaaaa"]);
-        let (world, seen) = ticks(world, 6, &new);
-        assert_eq!(seen[0], Due::CheckForNew);
-        assert!(
-            seen[1..].iter().all(|d| matches!(d, Due::NotYet { .. })),
-            "{seen:?}"
-        );
-        assert_eq!(world.runs().len(), 1);
-        assert_eq!(world.mined.load(Ordering::SeqCst), 1);
-        assert_eq!(world.settings().last_finished_ms, Some(NOW));
-        assert_eq!(considered::considered(&world.vault).unwrap(), new);
-        assert!(!world.lock.held());
-    }
-
-    #[test]
-    fn ticks_that_are_not_due_mine_nothing() {
-        let world = World::new();
-        update(&world.db, |s| s.last_finished_ms = Some(NOW - HOUR_MS)).unwrap();
-        let (world, seen) = ticks(world, 5, &ids(&["cr-0123456789abcdef"]));
-        assert!(
-            seen.iter().all(|d| matches!(d, Due::NotYet { .. })),
-            "{seen:?}"
-        );
-        assert_eq!(world.mined.load(Ordering::SeqCst), 0);
-        assert!(world.runs().is_empty());
-
-        // Turned off: a due tick still never looks.
-        update(&world.db, |s| {
-            s.enabled = false;
-            s.last_finished_ms = None;
-        })
-        .unwrap();
-        let (world, seen) = ticks(world, 2, &BTreeSet::new());
-        assert_eq!(seen, [Due::Disabled; 2]);
-        assert_eq!(world.mined.load(Ordering::SeqCst), 0);
-    }
-
-    #[test]
-    fn a_tick_during_a_manual_run_starts_nothing() {
-        let world = World::new();
-        let new = ids(&["cr-0123456789abcdef"]);
-        let manual = world.lock.try_take(Runner::Manual).unwrap();
-        let (world, seen) = ticks(world, 3, &new);
-        assert_eq!(seen, [Due::Busy; 3]);
-        assert_eq!(world.mined.load(Ordering::SeqCst), 0);
-        assert!(world.runs().is_empty());
-        assert_eq!(world.settings().last_check_ms, None);
-        drop(manual);
-        // Once it ends, the next tick runs.
-        let (world, seen) = ticks(world, 1, &new);
-        assert_eq!(seen, [Due::CheckForNew]);
-        assert_eq!(world.runs().len(), 1);
-    }
-
     #[test]
     fn the_timer_stops_promptly_and_waits_for_its_first_tick() {
         let ticked = Arc::new(AtomicUsize::new(0));
@@ -1174,100 +707,31 @@ mod tests {
     }
 
     #[test]
-    fn the_button_remembers_its_agent_for_the_automatic_run() {
-        let world = World::new();
-        remember_agent(&world.db, Agent::Codex).unwrap();
-        let chose = Mutex::new(None);
-        work(
-            &world.db,
-            || NOW,
-            || Ok(ids(&["cr-0123456789abcdef"])),
-            |last| {
-                *chose.lock().unwrap() = Some(last);
-                None
-            },
-            |_, _| panic!("no agent was ready"),
-            |_, _| {},
-        )
-        .unwrap();
-        assert_eq!(*chose.lock().unwrap(), Some(Some(Agent::Codex)));
-        let settings = world.settings();
-        assert_eq!(settings.last_finished_ms, None);
+    fn desktop_wakes_preserve_preferences_and_exclude_a_manual_worker() {
+        let db = Mutex::new(lore_core::storage::open_in_memory().unwrap());
+        let lock = LessonsLock::default();
+        remember_agent(&db, Agent::Codex).unwrap();
+        let manual = lock.try_take(Runner::Manual).unwrap();
         assert_eq!(
-            settings.last_outcome.as_deref(),
-            Some("Not run: sign in to Claude Code or Codex.")
+            poke(&db, &lock, NOW, |_| panic!("manual already running")),
+            Due::Busy
         );
-        // Not starting is a failed attempt: tried again in an hour.
-        assert_eq!(settings.last_attempt_ms, Some(NOW));
-        assert_eq!(settings.consecutive_failures, 1);
-    }
-
-    /// One automatic look at `now` on `world` whose run ends with `result`.
-    fn look_at(world: &World, now: i64, result: Result<usize, String>) -> Due {
-        let result = Mutex::new(Some(result));
-        poke(&world.db, &world.lock, now, |guard| {
-            let _guard = guard;
-            work(
-                &world.db,
-                || now,
-                || Ok(ids(&["cr-0123456789abcdef"])),
-                |_| Some(Agent::Claude),
-                |_, _| result.lock().unwrap().take().unwrap(),
-                |_, _| {},
-            )
-            .unwrap();
-        })
-    }
-
-    #[test]
-    fn a_failed_run_does_not_use_up_the_day() {
-        let world = World::new();
-        let fail = || Err("timed out after 20 minutes".to_owned());
-        assert_eq!(look_at(&world, NOW, fail()), Due::CheckForNew);
-        let s = world.settings();
-        assert_eq!(s.last_finished_ms, None);
-        assert_eq!((s.last_attempt_ms, s.consecutive_failures), (Some(NOW), 1));
+        drop(manual);
         assert_eq!(
-            s.last_outcome.as_deref(),
-            Some("Claude Code failed: timed out after 20 minutes")
+            poke(&db, &lock, NOW, |_| {
+                assert!(lock.auto_running());
+                assert!(lock.try_take(Runner::Manual).is_none());
+            }),
+            Due::CheckForNew
         );
-        // Not within the hour; an hour later, tried again.
-        assert!(matches!(
-            look_at(&world, NOW + 59 * MINUTE, fail()),
-            Due::NotYet { .. }
-        ));
-        assert_eq!(look_at(&world, NOW + HOUR_MS, fail()), Due::CheckForNew);
-        assert_eq!(look_at(&world, NOW + 2 * HOUR_MS, fail()), Due::CheckForNew);
-        assert_eq!(world.settings().consecutive_failures, MAX_FAILURES);
-        // Three in a row: none until a day after the first.
-        for later in [3, 10, 23] {
-            assert_eq!(
-                look_at(&world, NOW + later * HOUR_MS, fail()),
-                Due::NotYet {
-                    next_ms: NOW + DAY_MS
-                }
-            );
-        }
-        // A manual run does not touch the count.
-        remember_agent(&world.db, Agent::Codex).unwrap();
-        assert_eq!(world.settings().consecutive_failures, MAX_FAILURES);
-        assert!(matches!(
-            due(&world.settings(), NOW + 23 * HOUR_MS, false),
-            Due::NotYet { .. }
-        ));
-        // The next day it runs, finishes, and holds the next for a day.
-        assert_eq!(look_at(&world, NOW + DAY_MS, Ok(1)), Due::CheckForNew);
-        let s = world.settings();
-        assert_eq!(s.last_finished_ms, Some(NOW + DAY_MS));
-        assert_eq!((s.consecutive_failures, s.failing_since_ms), (0, None));
         assert_eq!(
-            s.dto(false, NOW + DAY_MS + HOUR_MS).next_ms,
-            Some(NOW + 2 * DAY_MS)
+            AutoLessons::load(&db.lock().unwrap()).agent.as_deref(),
+            Some(Agent::Codex.id())
         );
-        assert!(matches!(
-            look_at(&world, NOW + 2 * DAY_MS - 1, Ok(1)),
-            Due::NotYet { .. }
-        ));
-        assert_eq!(look_at(&world, NOW + 2 * DAY_MS, Ok(1)), Due::CheckForNew);
+        update(&db, |s| s.enabled = false).unwrap();
+        assert_eq!(
+            poke(&db, &lock, NOW + DAY_MS, |_| panic!("disabled")),
+            Due::Disabled
+        );
     }
 }
