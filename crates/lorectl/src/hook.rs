@@ -87,9 +87,8 @@
 //!
 //! `session-end` detaches the learner when the hook supplies an absolute
 //! `transcript_path`. The learner reads that file directly and writes to the vault.
-//! With an archive database, the hook also queues the path and wakes detached
-//! archive catch-up (`crate::ingest`). `session-start` wakes learner and archive catch-up
-//! after its output to pick up sessions that ended while the archive was absent.
+//! After printing its notes, session start wakes the learner to catch up on
+//! native transcripts whose end hook was missed.
 //!
 //! No hook scans in the foreground. A scan is unbounded — it can walk hundreds
 //! of megabytes — and taking that time inside a hook would make Lore the reason
@@ -222,7 +221,6 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
         let _ = stdout.flush();
         drop(stdout);
         wake_learner(None, None, input.session_id.as_deref());
-        crate::ingest::wake(invocation, None);
     } else if event == SESSION_END {
         let json = stdin_json().unwrap_or_default();
         let transcript = json
@@ -237,7 +235,6 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
                 None,
             );
         }
-        crate::ingest::wake(invocation, transcript.as_deref());
     } else if event == PRE_EDIT {
         if let Some(text) = anchored_notes(&hook_input()) {
             reply("PreToolUse", &text);

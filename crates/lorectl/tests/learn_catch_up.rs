@@ -128,7 +128,7 @@ impl Fixture {
             )
             .env("CLAUDE_CONFIG_DIR", dir.join("claude"))
             .env("CODEX_HOME", dir.join("codex"))
-            .env("LORE_ARCHIVE_DIR", dir.join("absent-archive"))
+            .env("LORE_ARCHIVE_DIR", dir.join("archive"))
             .env("LORE_VAULT_DIR", self.vault.root());
         cmd
     }
@@ -140,8 +140,7 @@ impl Fixture {
             .unwrap()
     }
 
-    fn start(&self, codex: bool, active: &std::path::Path) {
-        let cwd = self.root.path().join("starter");
+    fn start(&self, codex: bool, active: &std::path::Path, cwd: &std::path::Path) -> String {
         let mut event = json!({"hook_event_name":"SessionStart","session_id":ACTIVE,"cwd":cwd,"source":"startup"});
         if !codex {
             event["transcript_path"] = json!(active);
@@ -157,12 +156,14 @@ impl Fixture {
             .spawn()
             .unwrap();
         write!(child.stdin.take().unwrap(), "{event}").unwrap();
-        ok(child.wait_with_output().unwrap());
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
         eprintln!(
             "session-start host={} elapsed_us={}",
             if codex { "codex" } else { "claude" },
             start.elapsed().as_micros()
         );
+        String::from_utf8(output.stdout).unwrap()
     }
 
     fn check_result(&self) {
@@ -185,6 +186,11 @@ impl Fixture {
 fn session_start_recovers_missed_end_once_after_busy_learner_unlocks() {
     for codex in [false, true] {
         let f = Fixture::new();
+        let archive = f.root.path().join("archive");
+        fs::create_dir(&archive).unwrap();
+        let db = archive.join(lore_core::paths::ARCHIVE_DB_FILENAME);
+        drop(lore_core::storage::open(&db).unwrap());
+        let original = fs::read(&db).unwrap();
         f.write_session(codex, SESSION);
         let active = f.write_session(codex, ACTIVE);
         let lock = File::create(f.vault.lore_dir().join("learner.lock")).unwrap();
@@ -196,8 +202,9 @@ fn session_start_recovers_missed_end_once_after_busy_learner_unlocks() {
             drop(lock);
             result
         });
-        f.start(codex, &active);
-        f.start(codex, &active);
+        let starter = f.root.path().join("starter");
+        f.start(codex, &active, &starter);
+        f.start(codex, &active, &starter);
         assert!(!f.root.path().join("home/calls").exists());
         release.send(()).unwrap();
         guard.join().unwrap().unwrap();
@@ -216,9 +223,17 @@ fn session_start_recovers_missed_end_once_after_busy_learner_unlocks() {
             if codex { "codex" } else { "claude" },
             released.elapsed().as_micros()
         );
-        fs::remove_file(active).unwrap();
+        fs::remove_file(&active).unwrap();
         ok(f.catch_up());
         f.check_result();
+        let context = f.start(codex, &active, &f.source);
+        assert!(
+            context.contains("Lore learned: Release report retention"),
+            "{context}"
+        );
+        assert_eq!(fs::read(&db).unwrap(), original);
+        assert!(!archive.join("ingest-status.json").exists());
+        assert!(!archive.join("ingest-queue").exists());
     }
 }
 

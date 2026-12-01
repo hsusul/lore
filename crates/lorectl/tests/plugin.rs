@@ -116,7 +116,7 @@ fn each_plugin_runs_the_session_start_hook() {
 }
 
 #[test]
-fn each_plugin_queues_the_ended_session() {
+fn each_plugin_registers_the_session_end_hook() {
     // Codex hashes a SessionEnd hook's timeout as at most 3, so its plugin
     // asks for 3, and the trust lorectl connect computes matches Codex's.
     for (dir, timeout) in [("plugins/claude-code", 5), ("plugins/codex", 3)] {
