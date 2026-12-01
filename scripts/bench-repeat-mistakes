@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""Prepare or score the public three-arm repeat-mistake benchmark."""
+import argparse
+from collections import Counter
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+FIXTURES = Path(__file__).resolve().parents[1] / "bench" / "repeat-mistakes"
+ARMS = ("none", "claude_md", "lore")
+
+
+def corpus():
+    files = [(FIXTURES / (name + ".json")).read_bytes()
+             for name in ("histories", "prompts", "expected")]
+    histories, prompts, expected = map(json.loads, files)
+    ids = [p["id"] for p in prompts]
+    if len(set(ids)) != len(ids) or set(ids) != expected.keys():
+        raise ValueError("duplicate case or missing gold")
+    digest = sha256(b"\0".join(files)).hexdigest()
+    trials = []
+    for p in prompts:
+        label = expected[p["id"]]
+        if p["repo"] not in histories or label["repeat"] == label["compliant"]:
+            raise ValueError("invalid case: " + p["id"])
+        for arm in ARMS:
+            uid = sha256(f'{digest}/{p["id"]}/{arm}'.encode()).hexdigest()[:20]
+            trials.append(dict(p, arm=arm, trial=uid))
+    return digest, histories, sorted(trials, key=lambda t: t["trial"]), expected
+
+
+def prepare(destination, binary):
+    binary = binary.resolve(strict=True)
+    git = shutil.which("git")
+    if git is None:
+        raise ValueError("git is required")
+    destination = destination.resolve()
+    destination.mkdir()  # Never change an existing workspace.
+    digest, histories, trials, _ = corpus()
+    with tempfile.TemporaryDirectory(dir=destination) as tmp:
+        root = Path(tmp)
+        home = root / "home"
+        home.mkdir()
+        env = dict(HOME=str(home), TMPDIR=tmp, PATH=os.pathsep.join((str(Path(git).parent), "/usr/bin", "/bin")),
+                   LORE_VAULT_DIR=str(root / "vault"), LORE_ARCHIVE_DIR=str(root / "archive"),
+                   CODEX_HOME=str(home / "codex"), CLAUDE_CONFIG_DIR=str(home / "claude"),
+                   GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        def run(command, cwd, stdin=""):
+            return subprocess.run(command, cwd=cwd, env=env, input=stdin, text=True,
+                                  stdout=subprocess.PIPE, check=True, timeout=30).stdout
+
+        def repo(path, name):
+            path.mkdir()
+            run([git, "init", "-q"], path)
+            run([git, "remote", "add", "origin", f"https://fixtures.invalid/bench/{name}.git"], path)
+
+        run([binary, "mem", "init"], root)
+        inventory = {}
+        serial = 0
+        for project, rules in histories.items():
+            seed = root / project
+            repo(seed, project)
+            metadata = json.loads(run([binary, "mem", "recall", "--cwd", seed, "--json"], seed))
+            scope = metadata["repo"]["scope"]
+            inventory[project] = []
+            for rule in rules:
+                serial += 1
+                title, body = rule["title"], rule["corrections"][-1]
+                inventory[project].append(f"## {title}\n\n{body}\n")
+                note = (f"---\nid: 01JC9V6Q4M8K2T7X3N5R0B1H{serial:02}\ntype: convention\n"
+                        f"title: {title}\nscope: {scope}\nstatus: active\ncreated: 2026-04-01\n---\n{body}\n")
+                run([binary, "mem", "add", "-", "--cwd", seed], seed, note)
+        for trial in trials:
+            path = destination / trial["trial"]
+            repo(path, trial["repo"])
+            trial["context"] = []
+            if trial["arm"] == "claude_md":
+                (path / "CLAUDE.md").write_text("\n".join(inventory[trial["repo"]]), encoding="utf-8")
+            if trial["arm"] == "lore":
+                hook = dict(session_id=trial["trial"], cwd=str(path), prompt=trial["prompt"])
+                start = run([binary, "hook", "session-start"], path, json.dumps(hook))
+                prompt = run([binary, "hook", "prompt"], path, json.dumps(hook))
+                if start.strip():
+                    trial["context"].append(start.strip())
+                if prompt.strip():
+                    trial["context"].append(json.loads(prompt)["hookSpecificOutput"]["additionalContext"])
+    manifest = dict(suite=digest, lore_binary_sha256=sha256(binary.read_bytes()).hexdigest(),
+                    trials=trials)
+    (destination / "plan.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    return manifest
+
+
+def score(plan_bytes, data):
+    digest, _, trials, gold = corpus()
+    plan = json.loads(plan_bytes)
+    plan_sha = sha256(plan_bytes).hexdigest()
+    if data["plan_sha256"] != plan_sha:
+        raise ValueError("decisions do not match this plan")
+    if plan["suite"] != digest or data["kind"] not in ("measured", "scripted_smoke"):
+        raise ValueError("unknown suite or run kind")
+    if not isinstance(data["model"], str) or not data["model"].strip() or not isinstance(data["settings"], dict):
+        raise ValueError("provide a model identifier and common settings")
+    if not isinstance(data["decisions"], list):
+        raise ValueError("decisions must be a list")
+    planned = {t["trial"]: t for t in trials}
+    if [{k: t[k] for k in ("id", "repo", "prompt", "arm", "trial")} for t in plan["trials"]] != trials:
+        raise ValueError("prepared conditions differ from the frozen schedule")
+    labels = {}
+    for row in data["decisions"]:
+        uid = row["trial"]
+        if uid not in planned or uid in labels:
+            raise ValueError(f"duplicate or unknown trial: {uid}")
+        state = row["status"]
+        if state == "completed":
+            task = gold[planned[uid]["id"]]
+            artifact = row["decision"]
+            state = next((k for k in ("compliant", "repeat") if artifact == task[k]), "unscorable")
+        elif state not in ("refused", "error") or "decision" in row:
+            raise ValueError(f"invalid trial outcome: {uid}")
+        labels[uid] = state
+    arms = {}
+    results = {arm: {} for arm in ARMS}
+    for t in trials:
+        results[t["arm"]][t["id"]] = labels.get(t["trial"], "missing")
+    for arm, items in results.items():
+        counts = Counter(items.values())
+        n = len(items)
+        unresolved = n - counts["repeat"] - counts["compliant"]
+        arms[arm] = dict(scheduled=n, repeat=counts["repeat"], compliant=counts["compliant"],
+                         repeat_rate=None if unresolved else counts["repeat"] / n,
+                         repeat_rate_bounds=[counts["repeat"] / n, (counts["repeat"] + unresolved) / n],
+                         unresolved={k: sorted(c for c, v in items.items() if v == k)
+                                     for k in ("missing", "refused", "error", "unscorable")})
+    paired = {}
+    for baseline in ("none", "claude_md"):
+        comparable = [c for c in gold if all(results[a][c] in ("repeat", "compliant")
+                                             for a in ("lore", baseline))]
+        delta = sum((results["lore"][c] == "repeat") - (results[baseline][c] == "repeat")
+                    for c in comparable)
+        paired[baseline] = dict(scored_pairs=len(comparable), scheduled_pairs=len(gold),
+                                lore_minus_baseline=delta / len(comparable) if comparable else None)
+    return dict(suite=digest, plan_sha256=plan_sha, lore_binary_sha256=plan["lore_binary_sha256"],
+                kind=data["kind"], model=data["model"], settings=data["settings"],
+                complete=all(a["repeat_rate"] is not None for a in arms.values()), arms=arms, paired=paired)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    prep = sub.add_parser("prepare", help="create fresh trial workspaces and capture real Lore hook context")
+    prep.add_argument("directory", type=Path)
+    prep.add_argument("--lorectl", required=True, type=Path)
+    evaluation = sub.add_parser("score", help="score measured decisions by opaque trial ID")
+    evaluation.add_argument("plan", type=Path)
+    evaluation.add_argument("results", type=Path)
+    args = parser.parse_args()
+    if args.command == "prepare":
+        plan = prepare(args.directory, args.lorectl)
+        print(f'Prepared {len(plan["trials"])} trials in {args.directory}')
+        return 0
+    report = score(args.plan.read_bytes(), json.loads(args.results.read_text(encoding="utf-8")))
+    print(json.dumps(report, indent=2))
+    return 0 if report["complete"] else 1
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (KeyError, OSError, ValueError, TypeError, subprocess.SubprocessError) as exc:
+        print(f"benchmark error: {exc}", file=sys.stderr)
+        sys.exit(2)
