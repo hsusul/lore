@@ -8,7 +8,7 @@
 //!
 //! Every section names where its counts come from:
 //! - Activity: user turns with text in the archive's messages.
-//! - Corrections: the same miner as `lorectl mem mine`, run over only the
+//! - Corrections: correction rules run over the
 //!   sessions with a message in the window (each session whole), and the
 //!   vault's `.lore/considered.jsonl` ledger of corrections a finished Find
 //!   lessons run read.
@@ -67,7 +67,7 @@ Report (lorectl report [--since <7d|30d|YYYY-MM-DD>] [--cwd DIR | --all-repos] [
     whether the lessons were shown to agents, and which mistakes were
     corrected again after a note about them was accepted.
     Activity          Sessions and user turns by agent, top repositories
-    Corrections       What `lorectl mem mine` finds in the window, and how
+    Corrections       Corrections found in archived sessions, and how
                       many a finished Find lessons run already read
     Lessons           Proposals filed, accepted, and rejected in the window,
                       pending now, and active notes
@@ -676,9 +676,7 @@ impl Report {
         }
 
         let c = &self.corrections;
-        o.push_str(
-            "\nCorrections, from the `lorectl mem mine` miner over sessions active in the window\n",
-        );
+        o.push_str("\nCorrections, from correction rules over sessions active in the window\n");
         let signals: Vec<String> = c
             .by_signal
             .iter()
@@ -822,7 +820,7 @@ impl Report {
                 })).collect::<Vec<_>>(),
             },
             "corrections": {
-                "source": "lorectl mem mine miner over sessions active in the window; vault .lore/considered.jsonl",
+                "source": "correction rules over sessions active in the window; vault .lore/considered.jsonl",
                 "flagged": c.flagged,
                 "by_signal": c.by_signal,
                 "replies": c.replies,

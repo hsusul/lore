@@ -152,7 +152,7 @@ fn init_creates_the_vault_scans_and_shows_the_lesson_then_reuses_both() {
         "I told you, docs are never tracked in git",
     );
     // A one-off task order, mined as a lesson but with a rule score below 0
-    // for the branch it names, so init and `mem mine` leave it out.
+    // for the branch it names, so init leaves it out.
     for (n, day) in [(3, "2026-10-25"), (4, "2026-10-26")] {
         claude_session(
             home,
@@ -192,12 +192,6 @@ fn init_creates_the_vault_scans_and_shows_the_lesson_then_reuses_both() {
         )
     );
     assert!(vault.join(".git").exists(), "init made no vault");
-    let mined = String::from_utf8(lorectl(home, &["mem", "mine"]).stdout).unwrap();
-    assert!(
-        mined.starts_with("1 lesson from 4 corrections, 1 more scored as one-off orders"),
-        "{mined}"
-    );
-
     let second = masked(&lorectl(home, &["init", "--since", "7d", "--limit", "1"]));
     assert_eq!(
         second,
@@ -741,26 +735,18 @@ fn review_says_a_lesson_was_rejected_or_is_waiting_instead_of_kept() {
     two_lessons(home);
     let listed = masked(&lorectl(home, &["init", "--no-review"]));
     let [docs, fmt] = <[String; 2]>::try_from(ids(&listed)).unwrap();
-    for id in [&docs, &fmt] {
-        let out = lorectl(home, &["mem", "mine", "--propose", id]);
-        assert_eq!(
-            out.status.code(),
-            Some(0),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-    let inbox: serde_json::Value =
-        serde_json::from_slice(&lorectl(home, &["mem", "inbox", "--json"]).stdout).unwrap();
-    let docs_proposal = inbox
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|p| p["body"].as_str().unwrap().contains(&docs))
-        .unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let docs_proposal = propose(
+        home,
+        &archived_id(home, 2),
+        DOCS,
+        &format!("{DOCS} (lesson {docs})"),
+    );
+    propose(
+        home,
+        &archived_id(home, 4),
+        FMT,
+        &format!("{FMT} (lesson {fmt})"),
+    );
     let out = lorectl(
         home,
         &["mem", "reject", &docs_proposal, "--reason", "not mine"],
@@ -870,7 +856,7 @@ fn vault_flag_is_refused_for_commands_that_do_not_take_it() {
     assert_eq!(o.status.code(), Some(1));
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(
-        err.contains("--vault works only with `lorectl init`, `lorectl mem`, `lorectl learn`, `lorectl pause`, `lorectl resume`, and `lorectl report`"),
+        err.contains("--vault works only with `lorectl init`, `lorectl mem`, `lorectl learn`, `lorectl pause`, `lorectl resume`, `lorectl sync`, and `lorectl report`"),
         "{err}"
     );
 }

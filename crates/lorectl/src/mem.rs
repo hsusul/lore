@@ -57,22 +57,6 @@ Memory (lorectl mem <SUBCOMMAND> [--vault <DIR>]):
     resolve-contest <NOTE>  Resume it in that scope; both commands need a terminal
     retire <NOTE>     Mark a note retired --reason <TEXT>, one commit; needs
                       a terminal on stdin
-    mine              Lessons from corrections and rules you gave agents,
-                      most conversations first, each with its receipts;
-                      writes nothing
-                      [--limit N, default 20] [--json]. Reads the archive.
-                      --propose ID... files those lessons into the inbox.
-                      --min-overlap PERCENT (default 50): the share of
-                      words two corrections need to be one lesson.
-                      --max-chars N (default 300): longer turns are skipped
-                      --all: also list lessons scored below zero, which
-                      read as one-off orders
-                      --new: only lessons with a correction no Find
-                      lessons run has read yet
-                      --replies: also list ordinary replies from the
-                      last 48 hours that no rule flagged, one each
-                      --reply-days N: replies from the last N days
-                      instead (implies --replies)
     eval              Score a policy for accepting proposals without you
                       against your own accepts and rejects; writes nothing
                       [--policy never|starting-bar|own-words, default never] [--json]
@@ -204,9 +188,6 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
     }
     if sub == "auto" {
         return crate::activation::command(invocation);
-    }
-    if sub == "mine" {
-        return crate::mine::run(invocation, USAGE);
     }
     if sub == "eval" {
         return crate::eval::run(invocation, USAGE);

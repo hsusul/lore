@@ -52,6 +52,8 @@ pub enum Command {
     /// Whether Claude Code and Codex are connected to Lore, and how to.
     Connect,
     Install,
+    /// Synchronize committed notes with an explicitly configured Git remote.
+    Sync,
 }
 
 /// Every command, in the order `--help` lists them.
@@ -72,6 +74,7 @@ pub const COMMANDS: &[Command] = &[
     Command::Mem,
     Command::Connect,
     Command::Install,
+    Command::Sync,
     Command::Report,
 ];
 
@@ -95,6 +98,7 @@ impl Command {
             Command::Mcp => "mcp",
             Command::Skills => "skills",
             Command::Mem => "mem",
+            Command::Sync => "sync",
             Command::Connect => "connect",
             Command::Install => "install",
         }
@@ -120,6 +124,7 @@ impl Command {
             Command::Skills => "`ls` every agent skill folder, or `doctor` to report problems",
             Command::Mem => "Memory notes in a git vault; see Memory below",
             Command::Install => "Connect installed agents to Lore hooks and MCP",
+            Command::Sync => "Sync vault notes with a Git remote (configure with --remote URL)",
             Command::Connect => "Show whether Claude Code and Codex use Lore, and how to connect",
         }
     }
@@ -144,6 +149,7 @@ impl Command {
             | Command::Skills
             | Command::Mem
             | Command::Install
+            | Command::Sync
             | Command::Connect
             | Command::Report => true,
         }
@@ -172,6 +178,7 @@ impl Command {
             | Command::Report
             | Command::Mcp
             | Command::Install
+            | Command::Sync
             | Command::Connect => None,
         }
     }
@@ -216,7 +223,7 @@ pub struct Invocation {
     pub no_compact: bool,
     /// `--file <PATH>`. Only `ingest` takes it: the transcript to queue.
     pub file: Option<PathBuf>,
-    /// `--catch-up`. Only `ingest` takes it: drain the queue and reconcile.
+    /// `--catch-up`. Discover missed sessions for `learn` or drain the archive queue for `ingest`.
     pub catch_up: bool,
     /// Apply missing Codex config entries, only for `connect`.
     pub apply: bool,
@@ -287,6 +294,15 @@ where
                 );
             }
             Short('V') | Long("version") => version = true,
+            Long("remote") if command == Some(Command::Sync) && rest.is_empty() => {
+                rest.push(
+                    parser
+                        .value()
+                        .map_err(usage)?
+                        .into_string()
+                        .map_err(|_| CliError::Usage("remote must be UTF-8".into()))?,
+                );
+            }
             Long("json") => json = true,
             Long("patch") => patch = true,
             Long("no-compact") => no_compact = true,
@@ -357,7 +373,12 @@ where
             Some(command) => {
                 // Checked here, before anything opens an archive, so "you forgot
                 // the query" is not reported as an archive problem.
-                match (command.operand(), operand.is_some()) {
+                let required = if command == Command::Learn && catch_up {
+                    None
+                } else {
+                    command.operand()
+                };
+                match (required, operand.is_some()) {
                     (Some(name), false) => {
                         return Err(CliError::Usage(format!(
                             "`lorectl {}` needs a {name}",
@@ -391,6 +412,7 @@ where
                         command,
                         Command::Init
                             | Command::Mem
+                            | Command::Sync
                             | Command::Learn
                             | Command::Pause
                             | Command::Resume
@@ -398,14 +420,16 @@ where
                     )
                 {
                     return Err(CliError::Usage(
-                        "--vault works only with `lorectl init`, `lorectl mem`, `lorectl learn`, `lorectl pause`, `lorectl resume`, and \
+                        "--vault works only with `lorectl init`, `lorectl mem`, `lorectl learn`, `lorectl pause`, `lorectl resume`, `lorectl sync`, and \
                          `lorectl report`"
                             .into(),
                     ));
                 }
-                if (file.is_some() || catch_up) && command != Command::Ingest {
+                if file.is_some() && command != Command::Ingest
+                    || catch_up && !matches!(command, Command::Ingest | Command::Learn)
+                {
                     return Err(CliError::Usage(
-                        "--file and --catch-up work only with `lorectl ingest`".into(),
+                        "--file requires ingest; --catch-up requires ingest or learn".into(),
                     ));
                 }
                 if dry_run && (command != Command::Connect || apply)
@@ -529,7 +553,7 @@ mod tests {
             implemented,
             [
                 "archive", "init", "scan", "ingest", "learn", "pause", "resume", "status",
-                "inspect", "search", "hook", "mcp", "skills", "mem", "connect", "install",
+                "inspect", "search", "hook", "mcp", "skills", "mem", "connect", "install", "sync",
                 "report"
             ]
         );
@@ -673,7 +697,7 @@ mod tests {
         assert_eq!(exit::exit_code(&err), USAGE);
         assert_eq!(
             err.to_string(),
-            "--vault works only with `lorectl init`, `lorectl mem`, `lorectl learn`, `lorectl pause`, `lorectl resume`, and `lorectl report`"
+            "--vault works only with `lorectl init`, `lorectl mem`, `lorectl learn`, `lorectl pause`, `lorectl resume`, `lorectl sync`, and `lorectl report`"
         );
     }
 
