@@ -65,6 +65,17 @@ pub(super) fn ask(
     prompt: &str,
     usage: &mut super::budget::Usage,
 ) -> Result<Vec<Operation>, String> {
+    dispatch(prompt, usage)
+}
+
+pub(crate) fn judge<T: serde::de::DeserializeOwned>(prompt: &str) -> Result<T, String> {
+    dispatch(prompt, &mut super::budget::Usage::default())
+}
+
+fn dispatch<T: serde::de::DeserializeOwned>(
+    prompt: &str,
+    usage: &mut super::budget::Usage,
+) -> Result<T, String> {
     let agent = match std::env::var("LORE_LEARN_PROVIDER").as_deref() {
         Ok("codex") => Agent::Codex,
         Err(_) | Ok("claude" | "claude-code") => Agent::Claude,
