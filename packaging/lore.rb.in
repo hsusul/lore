@@ -2,7 +2,7 @@ class Lore < Formula
   desc "Learn and recall project notes for coding agents"
   homepage "https://github.com/hsusul/lore"
   version "@VERSION@"
-  license "Apache-2.0"
+  license all_of: ["Apache-2.0", "MIT"]
 
   on_macos do
     on_arm do
@@ -22,6 +22,7 @@ class Lore < Formula
   end
 
   def install
+    pkgshare.install "licenses"
     bin.install "lore"
     bin.install_symlink "lore" => "lorectl"
   end
