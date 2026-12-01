@@ -25,7 +25,7 @@ pub(super) fn owner_blocks(entries: &[Value]) -> Vec<OwnerBlock<'_>> {
         if !ordinary(row) || row.get("userType").is_some_and(|v| v != "external") {
             continue;
         }
-        let (content, id) = match row["type"].as_str() {
+        let (content, id, turn_id) = match row["type"].as_str() {
             Some("user") => {
                 let message = &row["message"];
                 if message["role"] != "user"
@@ -35,7 +35,11 @@ pub(super) fn owner_blocks(entries: &[Value]) -> Vec<OwnerBlock<'_>> {
                 {
                     continue;
                 }
-                (&message["content"], row["uuid"].as_str())
+                (
+                    &message["content"],
+                    row["uuid"].as_str(),
+                    row["uuid"].as_str(),
+                )
             }
             Some("attachment") => {
                 let a = &row["attachment"];
@@ -50,7 +54,7 @@ pub(super) fn owner_blocks(entries: &[Value]) -> Vec<OwnerBlock<'_>> {
                     .as_str()
                     .or_else(|| a["source_uuid"].as_str())
                     .or_else(|| row["uuid"].as_str());
-                (&a["prompt"], id)
+                (&a["prompt"], id, a["source_uuid"].as_str())
             }
             _ => continue,
         };
@@ -64,7 +68,13 @@ pub(super) fn owner_blocks(entries: &[Value]) -> Vec<OwnerBlock<'_>> {
         }
         let mut take = |block, text| {
             if plain(text) {
-                result.push(OwnerBlock { line, block, text });
+                result.push(OwnerBlock {
+                    line,
+                    block,
+                    text,
+                    turn_id,
+                    record_id: id,
+                });
             }
         };
         if let Some(text) = content.as_str() {
@@ -148,6 +158,16 @@ mod tests {
             .into_iter()
             .map(|b| (b.line, b.block, b.text))
             .collect()
+    }
+
+    #[test]
+    fn queued_source_turn_and_delivery_have_separate_ids() {
+        let mut row = queued(json!("Use release tags."), "delivery");
+        row["attachment"]["source_uuid"] = json!("owner-turn");
+        let rows = [row];
+        let blocks = owner_blocks(&rows);
+        assert_eq!(blocks[0].turn_id, Some("owner-turn"));
+        assert_eq!(blocks[0].record_id, Some("delivery"));
     }
 
     #[test]
