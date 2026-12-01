@@ -1272,8 +1272,7 @@ pub fn ingest_file(
         // rollout still yields its earliest messages rather than nothing; the
         // session is marked partial and the note says how much was left out (F6).
         let content = read_bounded_content(path, MAX_SOURCE_BYTES).map_err(|_| StorageError::Io)?;
-        let prefix_slice = &content.as_bytes()[..content.len().min(PREFIX_BYTES)];
-        let snap = oversized_source_snapshot(path, &meta, prefix_slice);
+        let snap = oversized_source_snapshot(path, &meta, content.as_bytes());
         let note = oversized_note(&meta, content.len());
         (content, snap, Some(note))
     } else {
@@ -1936,15 +1935,20 @@ fn oversized_note(meta: &std::fs::Metadata, indexed_bytes: usize) -> String {
 fn oversized_source_snapshot(
     path: &Path,
     meta: &std::fs::Metadata,
-    prefix_bytes: &[u8],
+    indexed_bytes: &[u8],
 ) -> SourceSnapshot {
-    let prefix_hash = fnv1a_hex(prefix_bytes);
+    let (prefix, rest) = indexed_bytes.split_at(indexed_bytes.len().min(PREFIX_BYTES));
+    let mut hash = crate::hash::Fnv1a64::new();
+    hash.update(prefix);
+    let prefix_hash = hash.finish_hex();
+    // The first 4 KiB alone cannot prove the indexed records are unchanged.
+    hash.update(rest);
     let full_hash = fnv1a_hex(
         format!(
             "{}:{}:{}",
             meta.len(),
             mtime_ms(meta).unwrap_or(0),
-            prefix_hash
+            hash.finish_hex()
         )
         .as_bytes(),
     );

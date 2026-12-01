@@ -333,6 +333,51 @@ fn oversized_source_degrades_gracefully_to_partial() {
 }
 
 #[test]
+fn oversized_replacement_checks_all_indexed_records() {
+    use std::io::{Seek, SeekFrom, Write};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("giant.jsonl");
+    let conn = lore_core::storage::open_in_memory().unwrap();
+
+    // The changed turn is inside the parse cap but beyond the 4 KiB prefix hash.
+    let header = format!("{}\n", " ".repeat(8192));
+    let mut file = fs::File::create(&path).unwrap();
+    file.write_all(header.as_bytes()).unwrap();
+    file.write_all(USER_LINE.as_bytes()).unwrap();
+    file.set_len(lore_core::ingest::MAX_SOURCE_BYTES + 1)
+        .unwrap();
+    let modified = file.metadata().unwrap().modified().unwrap();
+    assert!(matches!(
+        ingest(&conn, &path),
+        IngestOutcome::Ingested { .. }
+    ));
+
+    file.seek(SeekFrom::Start(header.len() as u64)).unwrap();
+    file.write_all(USER_LINE.replace("first", "other").as_bytes())
+        .unwrap();
+    file.set_modified(modified).unwrap();
+    assert!(matches!(
+        ingest(&conn, &path),
+        IngestOutcome::Ingested {
+            change: ChangeClass::Rewritten,
+            ..
+        }
+    ));
+    let text: String = conn
+        .query_row("SELECT text FROM message_part WHERE kind='text'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(text, "other");
+
+    // Invisible bytes past the cap have no effect on the indexed partial session.
+    file.seek(SeekFrom::End(-1)).unwrap();
+    file.write_all(b"x").unwrap();
+    file.set_modified(modified).unwrap();
+    assert_eq!(ingest(&conn, &path), IngestOutcome::Skipped);
+}
+
+#[test]
 fn an_oversized_single_line_source_is_partial_not_a_utf8_error() {
     // One JSONL line longer than the cap: there is no complete line inside the
     // 64 MiB prefix. Cutting at the raw byte length could split a multi-byte
