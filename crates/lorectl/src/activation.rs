@@ -365,6 +365,12 @@ pub fn apply_batch(vault: &Vault, archive: &Path, id: &str) -> Result<()> {
     if proposals.is_empty() {
         return Ok(());
     }
+    let pins = lore_memory::considered::pin_sources(
+        &archive
+            .join("lesson-runs")
+            .join(id)
+            .join("find-lessons.candidates.txt"),
+    )?;
     let conn = lore_core::storage::open_read_only(&archive.join(ARCHIVE_DB_FILENAME))?;
     for p in proposals {
         let lock = vault.lock()?;
@@ -372,7 +378,21 @@ pub fn apply_batch(vault: &Vault, archive: &Path, id: &str) -> Result<()> {
             continue;
         }
         let db = conn.unchecked_transaction()?;
-        let (verdict, proof, raw) = prediction(vault, &db, &p)?;
+        let (verdict, mut proof, raw) = prediction(vault, &db, &p)?;
+        // A narrative or enforcement proposal can be held before the policy
+        // checks its wording. Preserve the verified source of that hold so a
+        // new title cannot restart the expiration clock for the same receipts.
+        if verdict == "hold" && proof.receipts.is_empty() && p.source_verified {
+            proof.receipts = p
+                .receipt_ids
+                .iter()
+                .filter(|id| {
+                    pins.get(id)
+                        .is_some_and(|session| session == p.session.as_str())
+                })
+                .map(|id| id.as_str().to_owned())
+                .collect();
+        }
         let mut observations = shadow::Shadow::read(vault)?;
         let now = OffsetDateTime::now_utc();
         if observations.observe(&p, raw, now) {

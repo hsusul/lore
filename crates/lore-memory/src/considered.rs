@@ -99,6 +99,24 @@ pub fn read_ids(path: &Path) -> io::Result<BTreeSet<CorrectionId>> {
     }
 }
 
+/// Source attribution is available for structured pins written by current runners.
+/// Legacy bare IDs still constrain the mine but do not identify a source session.
+pub fn pin_sources(path: &Path) -> io::Result<BTreeMap<CorrectionId, String>> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(e) => return Err(e),
+    };
+    Ok(bytes
+        .split(|b| *b == b'\n')
+        .filter_map(|line| {
+            let row: Value = serde_json::from_slice(line).ok()?;
+            let id = CorrectionId::parse(row["id"].as_str()?)?;
+            Some((id, row["session"].as_str()?.to_owned()))
+        })
+        .collect())
+}
+
 /// Every correction a finished run has read, from the vault's ledger.
 pub fn considered(vault: &Vault) -> Result<BTreeSet<CorrectionId>, VaultError> {
     let path = vault.lore_dir().join(CONSIDERED_FILE);
