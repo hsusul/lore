@@ -142,7 +142,6 @@ fn add_existing_receipts(vault: &Vault, lock: &WriteLock, active: &[Active]) -> 
 fn resolve(
     vault: &Vault,
     lock: &WriteLock,
-    active: &[Active],
     notes: &mut Vec<(String, Note)>,
     row: Pending,
     p: &Proposal,
@@ -157,17 +156,14 @@ fn resolve(
         .iter()
         .filter(|(_, n)| n.id != p.id && n.status == Status::Active && n.scope == p.scope)
     {
-        let same_statement = lore_memory::duplicates::agrees_with_note(note, &p.body);
-        let same_archived_words = active.iter().any(|a| {
-            a.id == note.id.as_str()
-                && a.receipts.iter().any(|r| {
-                    r.agent == original.agent.as_str()
-                        && r.session == original.session.as_str()
-                        && r.scope == p.scope.as_str()
-                        && r.quote.trim() == p.body.trim()
-                })
-        });
-        if note.title == p.title && (same_statement || same_archived_words) {
+        let (original_body, _) = note
+            .body
+            .split_once("\n\n## Learner receipts\n")
+            .unwrap_or((&note.body, ""));
+        let (statement, _) = lore_memory::index::split_timeline(original_body);
+        let same_statement =
+            lore_memory::index::without_receipts(statement).trim() == p.body.trim();
+        if note.title == p.title && same_statement {
             return Ok((
                 "duplicate",
                 Decision::Accepted {
@@ -251,7 +247,7 @@ pub fn apply(vault: &Vault, preview: &Value) -> Result<()> {
         if decisions.contains_key(&p.id) {
             continue;
         }
-        let (outcome, decision) = resolve(vault, &lock, &preview.active, &mut notes, row, &p)?;
+        let (outcome, decision) = resolve(vault, &lock, &mut notes, row, &p)?;
         let reason = match &decision {
             Decision::Accepted { note, .. } => format!("{outcome}: {note}"),
             Decision::Rejected { reason } => format!("{outcome}: {reason}"),

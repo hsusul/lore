@@ -35,7 +35,10 @@ fn git(root: &Path, args: &[&str]) -> Vec<u8> {
 fn materializes_and_reports_each_outcome_once_without_staging_owner_changes() {
     let dir = tempfile::tempdir().unwrap();
     let (vault, _) = Vault::init(&dir.path().join("vault")).unwrap();
-    let p = Proposal::from_line(&proposal(NOTE, "Headings", "Use headings.").to_string()).unwrap();
+    let p = Proposal::from_line(
+        &proposal(NOTE, "Headings", "Always use numbered headings.").to_string(),
+    )
+    .unwrap();
     let note = p.note(p.id.clone(), NoteDate::today());
     let path = note.rel_path();
     vault.add(&note.render()).unwrap();
@@ -155,6 +158,15 @@ fn migrated_receipts_require_eligible_words_from_the_cited_source() {
         (NOTICE, NOTICE, "cli", false, None),
         ("This is bad advice: Use pnpm.", WORDS, "cli", true, None),
         (WORDS, WORDS, "sdk-cli", false, None),
+        ("Use npm.", WORDS, "cli", false, None),
+        ("Use npm.", WORDS, "cli", true, None),
+        (
+            "Always use numbered headings for fixture reports.",
+            "Use numbered headings.",
+            "cli",
+            false,
+            None,
+        ),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("repo");
@@ -216,10 +228,21 @@ fn migrated_receipts_require_eligible_words_from_the_cited_source() {
         let note = p.note(p.id.clone(), NoteDate::today());
         let path = note.rel_path();
         vault.add(&note.render()).unwrap();
+        let mut pending = proposal(DUP, "Package manager", archived);
+        pending["session"] = json!(session);
+        fs::write(
+            vault
+                .root()
+                .join("_inbox")
+                .join(format!("claude-code-{session}.jsonl")),
+            format!("{pending}\n"),
+        )
+        .unwrap();
         let before = vault.read(&path).unwrap();
         let head = git(vault.root(), &["rev-parse", "HEAD"]);
         let preview =
             legacy::preview(vault.root(), &archive, &claude, &codex, vault.root()).unwrap();
+        assert_eq!(preview["pending"][0]["proposal"]["id"], DUP);
         let item = &preview["active"][0];
         if let Some(provenance) = expected {
             assert_eq!(item["receipts"][0]["provenance"], provenance);
@@ -233,6 +256,7 @@ fn migrated_receipts_require_eligible_words_from_the_cited_source() {
                 json!([format!("claude-code:{session}")])
             );
             assert!(apply::apply(&vault, &preview).is_err());
+            assert!(review::decisions(&vault).unwrap().is_empty());
             assert_eq!(vault.read(&path).unwrap(), before);
             assert_eq!(git(vault.root(), &["rev-parse", "HEAD"]), head);
         }

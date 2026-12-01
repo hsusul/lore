@@ -195,7 +195,7 @@ impl Evidence<'_> {
         source: &SourceRef,
         scope: &Scope,
         body: &str,
-        accepted_statements: Option<&BTreeSet<&str>>,
+        accepted: bool,
     ) -> Result<Vec<Value>> {
         let mut stmt=self.conn.prepare("SELECT a.native_session_id,sa.current_path,m.source_offset,m.ts,sd.redacted_text,p.ordinal,e.display_value,sa.full_hash,sa.size,
             (m.event_kind='message' AND m.metadata_json IS NULL AND p.metadata_json IS NULL AND
@@ -245,14 +245,11 @@ impl Evidence<'_> {
                 AgentKind::Codex => Agent::Codex,
             };
             let quote = archived.trim();
-            if quote != body.trim()
-                && !accepted_statements.is_some_and(|s| s.len() == 1 && s.contains(quote))
-            {
+            if quote != body.trim() {
                 continue;
             }
-            let archive_match = ordinary
-                && accepted_statements.is_some()
-                && lore_transcripts::eligible_archive_prose(agent, &archived);
+            let archive_match =
+                ordinary && accepted && lore_transcripts::eligible_archive_prose(agent, &archived);
             let records = match (fingerprint, size) {
                 (Some(hash), Some(size)) => self.sources.records(&path, &hash, size)?,
                 _ => None,
@@ -321,7 +318,6 @@ pub fn preview(
         conn: &conn,
         sources,
     };
-    let (proposals, batches) = pending(&vault, archive, original)?;
     let mut active = Vec::new();
     for (path, note) in vault.notes()? {
         if note.status != Status::Active {
@@ -332,17 +328,7 @@ pub fn preview(
         let mut receipts = Vec::new();
         let mut unresolved_sources = Vec::new();
         for source in &note.sources {
-            let statements: BTreeSet<_> = proposals
-                .iter()
-                .filter(|p| {
-                    p.source() == *source
-                        && p.scope == note.scope
-                        && p.title == note.title
-                        && p.note_type == note.note_type
-                })
-                .map(|p| p.body.trim())
-                .collect();
-            let found = evidence.receipts(source, &note.scope, statement, Some(&statements))?;
+            let found = evidence.receipts(source, &note.scope, statement, true)?;
             if found.is_empty() {
                 unresolved_sources.push(source.to_string());
             }
@@ -350,9 +336,10 @@ pub fn preview(
         }
         active.push(json!({"path":path,"id":note.id.as_str(),"title":note.title,"scope":note.scope.to_string(),"receipts":receipts,"unresolved_sources":unresolved_sources}));
     }
+    let (proposals, batches) = pending(&vault, archive, original)?;
     let mut pending = Vec::new();
     for p in proposals {
-        let receipts = evidence.receipts(&p.source(), &p.scope, &p.body, None)?;
+        let receipts = evidence.receipts(&p.source(), &p.scope, &p.body, false)?;
         let verified = !receipts.is_empty();
         let input: Value = serde_json::from_str(&p.to_line())?;
         pending.push(json!({"proposal":input,"has_native_receipt":verified,"receipts":receipts}));
