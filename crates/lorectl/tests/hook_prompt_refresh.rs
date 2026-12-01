@@ -72,6 +72,10 @@ fn missing_then_edited_index_converges_after_the_prompt_exits() {
     await_cached(&vault, "retry migrations");
     assert!(prompt(&vault, home.path(), "shown", "retry migrations").contains("Retry migrations"));
 
+    let reader = rusqlite::Connection::open(vault.lore_dir().join(INDEX_FILE)).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM files")
+        .unwrap();
     let lock = vault.lock().unwrap();
     let path = vault.root().join(note.rel_path());
     let text = fs::read_to_string(&path)
@@ -83,11 +87,14 @@ fn missing_then_edited_index_converges_after_the_prompt_exits() {
     assert!(gap.is_file());
     assert!(prompt(&vault, home.path(), "waiting", "vacuum checkpoints").is_empty());
     drop(lock);
+    // Keep the original snapshot open until the worker publishes the new
+    // cache. An in-place rollback-journal commit cannot finish under this read.
     await_cached(&vault, "vacuum checkpoints");
     assert!(
         prompt(&vault, home.path(), "waiting", "vacuum checkpoints").contains("Vacuum checkpoints")
     );
     assert!(prompt(&vault, home.path(), "shown", "vacuum checkpoints").is_empty());
+    reader.execute_batch("ROLLBACK").unwrap();
 }
 
 #[test]

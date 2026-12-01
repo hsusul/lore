@@ -60,16 +60,11 @@ MCP server (lorectl mcp [--archive <DIR>]):
     read_session      One archived session's text in order, paged
     recall_memory     Accepted notes for a repository, each with its freshness
     read_note         One note in full
-    mine_candidates   Corrections and rules the person gave agents, newest
-                      first, with receipts, for the agent to group and propose
-    propose_memory    File a proposal for review in the vault's inbox
     remember          File a repository note with an exact quote from the
                       person's current Claude Code or Codex session
     forget            Undo a learned change by ID and suppress its receipt
     Environment:
     LORE_VAULT_DIR    Vault directory (absolute); otherwise ~/Lore
-    LORE_AGENT        claude-code or codex; names the agent behind a proposal
-                      ahead of the name the client sends
     LORE_ARCHIVE_DIR  Archive directory (absolute) when --archive is absent
 ";
 
@@ -84,8 +79,8 @@ Hooks (lorectl hook <EVENT> [--archive <DIR>]):
                       least 4 for global notes when there are that many.
                       Of two notes with near-identical titles, only one
                       is shown. Then `Lore session: <ID>` when the archive
-                      holds the hook JSON's `session_id`; pass that ID to
-                      propose_memory. Prints nothing when there is none.
+                      holds the hook JSON's `session_id`. Prints nothing
+                      when there is none.
     prompt            When a person sends `prompt`, up to 3 accepted notes
                       that share at least two of its content words (or its
                       only one), each with its freshness label, as

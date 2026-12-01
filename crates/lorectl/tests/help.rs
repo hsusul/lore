@@ -111,15 +111,15 @@ fn help_mcp_prints_the_mcp_page() {
             "    read_session ",
             "    recall_memory ",
             "    read_note ",
-            "    mine_candidates ",
-            "    propose_memory ",
             "    remember ",
             "    forget ",
             "LORE_VAULT_DIR",
-            "LORE_AGENT",
             "LORE_ARCHIVE_DIR",
         ],
     );
+    let help = help_text(&["help", "mcp"]);
+    assert!(!help.contains("mine_candidates"));
+    assert!(!help.contains("propose_memory"));
 }
 
 #[test]
@@ -151,8 +151,8 @@ Hooks (lorectl hook <EVENT> [--archive <DIR>]):
                       least 4 for global notes when there are that many.
                       Of two notes with near-identical titles, only one
                       is shown. Then `Lore session: <ID>` when the archive
-                      holds the hook JSON's `session_id`; pass that ID to
-                      propose_memory. Prints nothing when there is none.
+                      holds the hook JSON's `session_id`. Prints nothing
+                      when there is none.
     prompt            When a person sends `prompt`, up to 3 accepted notes
                       that share at least two of its content words (or its
                       only one), each with its freshness label, as
