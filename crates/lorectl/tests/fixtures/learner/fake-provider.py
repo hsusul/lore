@@ -4,12 +4,15 @@ import json
 import os
 from pathlib import Path
 import sys
+import subprocess
 import time
 
 root = Path(os.environ["LORE_TEST_MODEL_DIR"])
 prompt = sys.stdin.read()
 if "INPUT" not in prompt:
     sys.exit("missing learner input")
+if undo := os.environ.get("LORE_TEST_UNDO"):
+    subprocess.run([os.environ["LORE_TEST_EXE"], "undo", undo], check=True, stdout=subprocess.DEVNULL)
 deadline = time.monotonic() + 5
 while (root / "hold").exists():
     if time.monotonic() > deadline:

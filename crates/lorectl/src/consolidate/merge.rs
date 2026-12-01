@@ -29,7 +29,7 @@ struct Candidate {
     words: HashSet<String>,
 }
 
-fn verified_key(event: &Value) -> Option<&str> {
+pub(super) fn verified_key(event: &Value) -> Option<&str> {
     let key = event["key"].as_str()?;
     let (repo, agent, session) = (
         event["repo"].as_str()?,

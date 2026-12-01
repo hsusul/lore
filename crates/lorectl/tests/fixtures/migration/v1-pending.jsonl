@@ -1,0 +1,1 @@
+{"agent":"claude-code","anchors":[],"body":"Always store the synthetic changelog under docs.\n","id":"01M8SQDBDRNDNPDB1TWVJ2206J","proposed_at":"2026-12-01T21:15:45.464902Z","scope":"repo:29b3d3f9779857d7","session":"cccccccc-0000-4000-8000-000000000002","source_verified":false,"title":"Place fixture changelog under docs","type":"convention"}
