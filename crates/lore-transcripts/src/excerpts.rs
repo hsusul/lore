@@ -2,7 +2,15 @@ use std::ops::Range;
 
 /// Return a byte range in one uninterrupted stretch of unquoted prose.
 pub(super) fn exact_range(text: &str, quote: &str) -> Option<Range<usize>> {
-    if quote.trim().is_empty() || !text.contains(quote) {
+    exact_range_in(text, quote, 0..text.len())
+}
+
+pub(super) fn exact_range_in(
+    text: &str,
+    quote: &str,
+    window: Range<usize>,
+) -> Option<Range<usize>> {
+    if quote.trim().is_empty() || !text.get(window.clone())?.contains(quote) {
         return None;
     }
     let mut masked = wrappers(text)?;
@@ -17,7 +25,8 @@ pub(super) fn exact_range(text: &str, quote: &str) -> Option<Range<usize>> {
     {
         if start < blocked.start {
             let prose = &text[start..blocked.start];
-            if let Some(offset) = unquoted_match(prose, quote, &mut delimiter) {
+            let allowed = window.start.saturating_sub(start)..window.end.saturating_sub(start);
+            if let Some(offset) = unquoted_match(prose, quote, allowed, &mut delimiter) {
                 return Some(start + offset..start + offset + quote.len());
             }
         }
@@ -191,7 +200,18 @@ enum Delimiter {
     Backticks(usize),
 }
 
-fn unquoted_match(text: &str, needle: &str, state: &mut Option<Delimiter>) -> Option<usize> {
+fn unquoted_match(
+    text: &str,
+    needle: &str,
+    allowed: Range<usize>,
+    state: &mut Option<Delimiter>,
+) -> Option<usize> {
+    let find = |start: usize, end: usize| {
+        let start = start.max(allowed.start);
+        text.get(start..end.min(allowed.end))?
+            .find(needle)
+            .map(|at| start + at)
+    };
     let mut chars = text.char_indices().peekable();
     let mut plain = 0;
     while let Some((i, c)) = chars.next() {
@@ -219,8 +239,8 @@ fn unquoted_match(text: &str, needle: &str, state: &mut Option<Delimiter>) -> Op
         };
         match *state {
             None if close.is_some() || ticks > 0 => {
-                if let Some(found) = text[plain..i].find(needle) {
-                    return Some(plain + found);
+                if let Some(found) = find(plain, i) {
+                    return Some(found);
                 }
                 *state = close
                     .map(|end| Delimiter::Quotation(end, 1))
@@ -252,16 +272,29 @@ fn unquoted_match(text: &str, needle: &str, state: &mut Option<Delimiter>) -> Op
             _ => {}
         }
     }
-    state
-        .is_none()
-        .then(|| text[plain..].find(needle))
-        .flatten()
-        .map(|found| plain + found)
+    state.is_none().then(|| find(plain, text.len())).flatten()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::exact_range;
+    use super::{exact_range, exact_range_in};
+
+    #[test]
+    fn search_windows_preserve_native_offsets_and_original_quote_boundaries() {
+        let text = "Use café. They said “Use café.” Use café.";
+        let quote = "Use café.";
+        let quoted = text.find('“').unwrap() + '“'.len_utf8();
+        let last = text.rfind(quote).unwrap();
+        assert_eq!(
+            exact_range_in(text, quote, quoted..quoted + quote.len()),
+            None
+        );
+        assert_eq!(
+            exact_range_in(text, quote, quoted..text.len()),
+            Some(last..text.len())
+        );
+        assert_eq!(exact_range_in(text, quote, last..text.len() - 1), None);
+    }
 
     #[test]
     fn selects_the_later_unquoted_utf8_occurrence() {

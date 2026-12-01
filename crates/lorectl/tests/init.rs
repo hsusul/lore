@@ -129,7 +129,6 @@ fn archived_id(home: &Path, n: u32) -> String {
 
 const NEXT: &str = "\
 Next
-  Lesson runs    lorectl lessons log
   Decisions      lorectl mem log
   Agent setup    lorectl connect
 ";
@@ -188,7 +187,6 @@ fn init_creates_the_vault_scans_and_shows_the_lesson_then_reuses_both() {
             "Lore\n\
              Vault      created {vault}\n\
              Archive    scanned 4 new sessions from the last 30d in N s\n\
-             Learning   deferred: no signed-in lesson provider\n\
              {lessons}{NEXT}",
             vault = vault.display()
         )
@@ -860,7 +858,7 @@ fn vault_flag_is_refused_for_commands_that_do_not_take_it() {
     assert_eq!(o.status.code(), Some(1));
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(
-        err.contains("--vault works only with `lorectl init`, `lorectl mem`, `lorectl learn`, `lorectl lessons`, `lorectl report`, `lorectl log`, `lorectl pause`, `lorectl resume`, `lorectl sync`"),
+        err.contains("--vault works only with `lorectl init`, `lorectl mem`, `lorectl learn`, `lorectl report`, `lorectl log`, `lorectl pause`, `lorectl resume`, `lorectl sync`"),
         "{err}"
     );
 }

@@ -25,7 +25,6 @@ mod hook;
 mod ingest;
 mod init;
 mod learn;
-mod lessons;
 mod log;
 mod mcp;
 mod mem;
@@ -83,7 +82,6 @@ fn run() -> Result<u8, CliError> {
             Err(CliError::NotImplemented(command.name()))
         }
         Action::Run(cli::Command::Archive) => archive::run(&invocation),
-        Action::Run(cli::Command::Lessons) => lessons::run(&invocation),
         Action::Run(cli::Command::Init) => init::run(&invocation),
         Action::Run(cli::Command::Scan) => scan::run(&invocation),
         Action::Run(cli::Command::Ingest) => ingest::run(&invocation),
