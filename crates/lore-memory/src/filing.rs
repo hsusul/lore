@@ -206,8 +206,31 @@ fn anchors(lesson: &Lesson, root: &Path) -> Vec<Anchor> {
 
 /// The files inside `root` that `text` names, in order.
 fn named_paths<'a>(text: &'a str, root: &'a Path) -> impl Iterator<Item = RelPath> + 'a {
-    text.split(|c: char| c.is_whitespace() || "`'\"()[]{}<>,;".contains(c))
-        .filter_map(|word| named_path(word, root))
+    text.split(|c: char| c.is_control() || "`'\"()[]{}<>,;".contains(c))
+        .flat_map(move |phrase| {
+            let mut paths = Vec::new();
+            let mut words = phrase.split_whitespace();
+            while let Some(word) = words.next() {
+                if let Some(path) = named_path(word, root) {
+                    paths.push(path);
+                } else if Path::new(word).is_absolute() {
+                    // An unquoted volume or file name may contain spaces. Keep the
+                    // original whitespace and stop at the first existing file.
+                    let start = word.as_ptr() as usize - phrase.as_ptr() as usize;
+                    let mut lookahead = words.clone();
+                    for end_word in lookahead.by_ref().take(16) {
+                        let end =
+                            end_word.as_ptr() as usize - phrase.as_ptr() as usize + end_word.len();
+                        if let Some(path) = named_path(&phrase[start..end], root) {
+                            paths.push(path);
+                            words = lookahead;
+                            break;
+                        }
+                    }
+                }
+            }
+            paths
+        })
 }
 
 /// `word` as a file inside the canonical `root`, when it reads like a path: it
