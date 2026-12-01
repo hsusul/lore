@@ -42,5 +42,5 @@ regex = "1"
 tokenizers = { version = "=0.23.2", default-features = false, features = ["fancy-regex"] }
 sha2 = "0.10"
 
-[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
 tempfile = "3"
