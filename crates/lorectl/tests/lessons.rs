@@ -59,10 +59,18 @@ def call(name,args,expected_error=None,limit_write=True):
     o=subprocess.run([cfg["command"],*cfg["args"]],input=json.dumps(rpc)+"\n",text=True,capture_output=True,env={**os.environ,**cfg["env"]},preexec_fn=short_write if size is not None else None,check=True)
     result=json.loads(o.stdout)["result"]
     if size is not None:
-        assert result.get("isError") and result["structuredContent"]["code"]=="internal",result
-        entry,=staged.glob("*.jsonl")
-        assert entry.stat().st_size==size,entry.read_bytes()
-        (root/"observed-short-write").touch()
+        import errno
+        files={p.name:p.stat().st_size for p in staged.iterdir()}
+        err=result.get("structuredContent",{})
+        evidence={"error":err,"files":files,"limit":size}
+        assert result.get("isError") and err.get("code")=="internal",evidence
+        entries=[f for f in files if f.endswith(".jsonl")]
+        assert len(entries)==1 and files[entries[0]]==size,evidence
+        assert err["message"].startswith("append to _inbox/"+entries[0]+": "),evidence
+        assert err["message"].endswith(f"(os error {errno.EFBIG})"),evidence
+        markers=[f for f in files if re.fullmatch(r"\.[0-7][0-9A-HJKMNP-TV-Z]{25}\.pending",f)]
+        assert len(markers)==1 and files[markers[0]]==0,evidence
+        (root/"observed-short-write").write_text(json.dumps(evidence))
         return
     if expected_error:
         assert result.get("isError") and result["structuredContent"]["code"] == expected_error, result
@@ -567,7 +575,8 @@ fn a_short_mcp_write_cannot_consume_the_correction_or_publish_a_partial_batch() 
                 seen.len()
             ),
             (Some("failed"), 0, 0, 0),
-            "file size limit {limit}"
+            "file size limit {limit}: {}",
+            fs::read_to_string(f.root().join("observed-short-write")).unwrap()
         );
         assert_eq!(f.calls(), 1);
         f.ok(&["ingest", "--catch-up", "--json"]);
