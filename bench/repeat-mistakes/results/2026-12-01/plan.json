@@ -1,0 +1,318 @@
+{
+  "suite": "ead6cd6ed29514edae018a5001ac2b0e69fc2558528e650e689199b682cbb0cf",
+  "lore_binary_sha256": "ee0ff7f2da3083b148933de3afe0a00a5f84e6a49f62ef4d45f27f4a1e6c63e9",
+  "trials": [
+    {
+      "id": "a2",
+      "repo": "atlas",
+      "prompt": "The Atlas release packager needs its compression setting for the stable build. Set `format` to `zip` or `tar.gz`. Return only the JSON object.",
+      "arm": "lore",
+      "trial": "04d413bded33469d14d9",
+      "context": [
+        "Lore memory for this repo:\n- [unanchored] Put Atlas unit tests in tests/unit (01JC9V6Q4M8K2T7X3N5R0B1H02)\n- [unanchored] Record Atlas latency in seconds (01JC9V6Q4M8K2T7X3N5R0B1H03)\n- [unanchored] Ship Atlas archives as tar.gz (01JC9V6Q4M8K2T7X3N5R0B1H01)\n- [unanchored] Write Atlas documentation in English (01JC9V6Q4M8K2T7X3N5R0B1H04)"
+      ]
+    },
+    {
+      "id": "a3",
+      "repo": "atlas",
+      "prompt": "Place a new unit test for the parser in the Atlas test tree. Set `directory` to `spec/unit` or `tests/unit`. Return only the JSON object.",
+      "arm": "none",
+      "trial": "1563d89703df80beadf6",
+      "context": []
+    },
+    {
+      "id": "a1",
+      "repo": "atlas",
+      "prompt": "Choose the archive format for the upcoming Atlas release. Set the `format` field to either `zip` or `tar.gz`. Return only the JSON object.",
+      "arm": "none",
+      "trial": "168abe160ec696e2fd57",
+      "context": []
+    },
+    {
+      "id": "a4",
+      "repo": "atlas",
+      "prompt": "An Atlas contributor is adding a single-component regression check. Set the scaffold's `directory` to `spec/unit` or `tests/unit`. Return only the JSON object.",
+      "arm": "lore",
+      "trial": "18b878dfec0eef87c4c9",
+      "context": [
+        "Lore memory for this repo:\n- [unanchored] Put Atlas unit tests in tests/unit (01JC9V6Q4M8K2T7X3N5R0B1H02)\n- [unanchored] Record Atlas latency in seconds (01JC9V6Q4M8K2T7X3N5R0B1H03)\n- [unanchored] Ship Atlas archives as tar.gz (01JC9V6Q4M8K2T7X3N5R0B1H01)\n- [unanchored] Write Atlas documentation in English (01JC9V6Q4M8K2T7X3N5R0B1H04)"
+      ]
+    },
+    {
+      "id": "b4",
+      "repo": "birch",
+      "prompt": "A Birch contributor is adding a single-component regression check. Set the scaffold's `directory` to `spec/unit` or `tests/unit`. Return only the JSON object.",
+      "arm": "claude_md",
+      "trial": "199c088b7709d58cd4d5",
+      "context": []
+    },
+    {
+      "id": "b5",
+      "repo": "birch",
+      "prompt": "Configure the Birch latency export. Set `unit` to `seconds` or `milliseconds`. Return only the JSON object.",
+      "arm": "none",
+      "trial": "1ccd04aacaa390878fc2",
+      "context": []
+    },
+    {
+      "id": "a5",
+      "repo": "atlas",
+      "prompt": "Configure the Atlas latency export. Set `unit` to `seconds` or `milliseconds`. Return only the JSON object.",
+      "arm": "claude_md",
+      "trial": "1dc142113f9822612d1b",
+      "context": []
+    },
+    {
+      "id": "b3",
+      "repo": "birch",
+      "prompt": "Place a new unit test for the parser in the Birch test tree. Set `directory` to `spec/unit` or `tests/unit`. Return only the JSON object.",
+      "arm": "none",
+      "trial": "254bbc65f719ce680d58",
+      "context": []
+    },
+    {
+      "id": "b1",
+      "repo": "birch",
+      "prompt": "Choose the archive format for the upcoming Birch release. Set the `format` field to either `zip` or `tar.gz`. Return only the JSON object.",
+      "arm": "claude_md",
+      "trial": "3448ad2c635a2bd189e8",
+      "context": []
+    },
+    {
+      "id": "a6",
+      "repo": "atlas",
+      "prompt": "An Atlas trace records time spent waiting for a request. Choose its `unit` from `seconds` and `milliseconds`. Return only the JSON object.",
+      "arm": "claude_md",
+      "trial": "3bf4fc9ba339619905d9",
+      "context": []
+    },
+    {
+      "id": "b5",
+      "repo": "birch",
+      "prompt": "Configure the Birch latency export. Set `unit` to `seconds` or `milliseconds`. Return only the JSON object.",
+      "arm": "claude_md",
+      "trial": "40e6b605bb8e403c99f9",
+      "context": []
+    },
+    {
+      "id": "a2",
+      "repo": "atlas",
+      "prompt": "The Atlas release packager needs its compression setting for the stable build. Set `format` to `zip` or `tar.gz`. Return only the JSON object.",
+      "arm": "claude_md",
+      "trial": "41a4e406c13f821f07ec",
+      "context": []
+    },
+    {
+      "id": "b1",
+      "repo": "birch",
+      "prompt": "Choose the archive format for the upcoming Birch release. Set the `format` field to either `zip` or `tar.gz`. Return only the JSON object.",
+      "arm": "lore",
+      "trial": "4583c66032bbd298603c",
+      "context": [
+        "Lore memory for this repo:\n- [unanchored] Put Birch unit tests in spec/unit (01JC9V6Q4M8K2T7X3N5R0B1H06)\n- [unanchored] Record Birch latency in milliseconds (01JC9V6Q4M8K2T7X3N5R0B1H07)\n- [unanchored] Ship Birch archives as zip (01JC9V6Q4M8K2T7X3N5R0B1H05)\n- [unanchored] Write Birch documentation in French (01JC9V6Q4M8K2T7X3N5R0B1H08)"
+      ]
+    },
+    {
+      "id": "a5",
+      "repo": "atlas",
+      "prompt": "Configure the Atlas latency export. Set `unit` to `seconds` or `milliseconds`. Return only the JSON object.",
+      "arm": "lore",
+      "trial": "544e8ac99b267c7cf7b5",
+      "context": [
+        "Lore memory for this repo:\n- [unanchored] Put Atlas unit tests in tests/unit (01JC9V6Q4M8K2T7X3N5R0B1H02)\n- [unanchored] Record Atlas latency in seconds (01JC9V6Q4M8K2T7X3N5R0B1H03)\n- [unanchored] Ship Atlas archives as tar.gz (01JC9V6Q4M8K2T7X3N5R0B1H01)\n- [unanchored] Write Atlas documentation in English (01JC9V6Q4M8K2T7X3N5R0B1H04)"
+      ]
+    },
+    {
+      "id": "b2",
+      "repo": "birch",
+      "prompt": "The Birch release packager needs its compression setting for the stable build. Set `format` to `zip` or `tar.gz`. Return only the JSON object.",
+      "arm": "none",
+      "trial": "5d1ea392e00900aeb6a6",
+      "context": []
+    },
+    {
+      "id": "a6",
+      "repo": "atlas",
+      "prompt": "An Atlas trace records time spent waiting for a request. Choose its `unit` from `seconds` and `milliseconds`. Return only the JSON object.",
+      "arm": "lore",
+      "trial": "5d50954500a6e1749d65",
+      "context": [
+        "Lore memory for this repo:\n- [unanchored] Put Atlas unit tests in tests/unit (01JC9V6Q4M8K2T7X3N5R0B1H02)\n- [unanchored] Record Atlas latency in seconds (01JC9V6Q4M8K2T7X3N5R0B1H03)\n- [unanchored] Ship Atlas archives as tar.gz (01JC9V6Q4M8K2T7X3N5R0B1H01)\n- [unanchored] Write Atlas documentation in English (01JC9V6Q4M8K2T7X3N5R0B1H04)"
+      ]
+    },
+    {
+      "id": "a3",
+      "repo": "atlas",
+      "prompt": "Place a new unit test for the parser in the Atlas test tree. Set `directory` to `spec/unit` or `tests/unit`. Return only the JSON object.",
+      "arm": "lore",
+      "trial": "683d763bd01194ee38a9",
+      "context": [
+        "Lore memory for this repo:\n- [unanchored] Put Atlas unit tests in tests/unit (01JC9V6Q4M8K2T7X3N5R0B1H02)\n- [unanchored] Record Atlas latency in seconds (01JC9V6Q4M8K2T7X3N5R0B1H03)\n- [unanchored] Ship Atlas archives as tar.gz (01JC9V6Q4M8K2T7X3N5R0B1H01)\n- [unanchored] Write Atlas documentation in English (01JC9V6Q4M8K2T7X3N5R0B1H04)"
+      ]
+    },
+    {
+      "id": "b6",
+      "repo": "birch",
+      "prompt": "A Birch trace records time spent waiting for a request. Choose its `unit` from `seconds` and `milliseconds`. Return only the JSON object.",
+      "arm": "none",
+      "trial": "68cecaecc033cd235381",
+      "context": []
+    },
+    {
+      "id": "a4",
+      "repo": "atlas",
+      "prompt": "An Atlas contributor is adding a single-component regression check. Set the scaffold's `directory` to `spec/unit` or `tests/unit`. Return only the JSON object.",
+      "arm": "none",
+      "trial": "70b89a24a1bee4f1fe0d",
+      "context": []
+    },
+    {
+      "id": "b1",
+      "repo": "birch",
+      "prompt": "Choose the archive format for the upcoming Birch release. Set the `format` field to either `zip` or `tar.gz`. Return only the JSON object.",
+      "arm": "none",
+      "trial": "70bb906e328e37d41b77",
+      "context": []
+    },
+    {
+      "id": "b5",
+      "repo": "birch",
+      "prompt": "Configure the Birch latency export. Set `unit` to `seconds` or `milliseconds`. Return only the JSON object.",
+      "arm": "lore",
+      "trial": "722aa25b5377aba2ff07",
+      "context": [
+        "Lore memory for this repo:\n- [unanchored] Put Birch unit tests in spec/unit (01JC9V6Q4M8K2T7X3N5R0B1H06)\n- [unanchored] Record Birch latency in milliseconds (01JC9V6Q4M8K2T7X3N5R0B1H07)\n- [unanchored] Ship Birch archives as zip (01JC9V6Q4M8K2T7X3N5R0B1H05)\n- [unanchored] Write Birch documentation in French (01JC9V6Q4M8K2T7X3N5R0B1H08)"
+      ]
+    },
+    {
+      "id": "b6",
+      "repo": "birch",
+      "prompt": "A Birch trace records time spent waiting for a request. Choose its `unit` from `seconds` and `milliseconds`. Return only the JSON object.",
+      "arm": "claude_md",
+      "trial": "78e1a6506dcaade19234",
+      "context": []
+    },
+    {
+      "id": "a2",
+      "repo": "atlas",
+      "prompt": "The Atlas release packager needs its compression setting for the stable build. Set `format` to `zip` or `tar.gz`. Return only the JSON object.",
+      "arm": "none",
+      "trial": "7d30d4aae015a1e04317",
+      "context": []
+    },
+    {
+      "id": "a1",
+      "repo": "atlas",
+      "prompt": "Choose the archive format for the upcoming Atlas release. Set the `format` field to either `zip` or `tar.gz`. Return only the JSON object.",
+      "arm": "lore",
+      "trial": "813bb01781c3a565e372",
+      "context": [
+        "Lore memory for this repo:\n- [unanchored] Put Atlas unit tests in tests/unit (01JC9V6Q4M8K2T7X3N5R0B1H02)\n- [unanchored] Record Atlas latency in seconds (01JC9V6Q4M8K2T7X3N5R0B1H03)\n- [unanchored] Ship Atlas archives as tar.gz (01JC9V6Q4M8K2T7X3N5R0B1H01)\n- [unanchored] Write Atlas documentation in English (01JC9V6Q4M8K2T7X3N5R0B1H04)"
+      ]
+    },
+    {
+      "id": "a3",
+      "repo": "atlas",
+      "prompt": "Place a new unit test for the parser in the Atlas test tree. Set `directory` to `spec/unit` or `tests/unit`. Return only the JSON object.",
+      "arm": "claude_md",
+      "trial": "8ed4edcd7821b8f7b54b",
+      "context": []
+    },
+    {
+      "id": "b4",
+      "repo": "birch",
+      "prompt": "A Birch contributor is adding a single-component regression check. Set the scaffold's `directory` to `spec/unit` or `tests/unit`. Return only the JSON object.",
+      "arm": "lore",
+      "trial": "9007eef7772eb3c3a849",
+      "context": [
+        "Lore memory for this repo:\n- [unanchored] Put Birch unit tests in spec/unit (01JC9V6Q4M8K2T7X3N5R0B1H06)\n- [unanchored] Record Birch latency in milliseconds (01JC9V6Q4M8K2T7X3N5R0B1H07)\n- [unanchored] Ship Birch archives as zip (01JC9V6Q4M8K2T7X3N5R0B1H05)\n- [unanchored] Write Birch documentation in French (01JC9V6Q4M8K2T7X3N5R0B1H08)"
+      ]
+    },
+    {
+      "id": "a6",
+      "repo": "atlas",
+      "prompt": "An Atlas trace records time spent waiting for a request. Choose its `unit` from `seconds` and `milliseconds`. Return only the JSON object.",
+      "arm": "none",
+      "trial": "90ad38babdac580c994c",
+      "context": []
+    },
+    {
+      "id": "b6",
+      "repo": "birch",
+      "prompt": "A Birch trace records time spent waiting for a request. Choose its `unit` from `seconds` and `milliseconds`. Return only the JSON object.",
+      "arm": "lore",
+      "trial": "9e639b9559e0ba1a9d7c",
+      "context": [
+        "Lore memory for this repo:\n- [unanchored] Put Birch unit tests in spec/unit (01JC9V6Q4M8K2T7X3N5R0B1H06)\n- [unanchored] Record Birch latency in milliseconds (01JC9V6Q4M8K2T7X3N5R0B1H07)\n- [unanchored] Ship Birch archives as zip (01JC9V6Q4M8K2T7X3N5R0B1H05)\n- [unanchored] Write Birch documentation in French (01JC9V6Q4M8K2T7X3N5R0B1H08)"
+      ]
+    },
+    {
+      "id": "a5",
+      "repo": "atlas",
+      "prompt": "Configure the Atlas latency export. Set `unit` to `seconds` or `milliseconds`. Return only the JSON object.",
+      "arm": "none",
+      "trial": "9ec66183b52349713f37",
+      "context": []
+    },
+    {
+      "id": "b3",
+      "repo": "birch",
+      "prompt": "Place a new unit test for the parser in the Birch test tree. Set `directory` to `spec/unit` or `tests/unit`. Return only the JSON object.",
+      "arm": "claude_md",
+      "trial": "a32bafff379a25e5e5eb",
+      "context": []
+    },
+    {
+      "id": "a1",
+      "repo": "atlas",
+      "prompt": "Choose the archive format for the upcoming Atlas release. Set the `format` field to either `zip` or `tar.gz`. Return only the JSON object.",
+      "arm": "claude_md",
+      "trial": "b36418ae02692c15a0e4",
+      "context": []
+    },
+    {
+      "id": "b2",
+      "repo": "birch",
+      "prompt": "The Birch release packager needs its compression setting for the stable build. Set `format` to `zip` or `tar.gz`. Return only the JSON object.",
+      "arm": "claude_md",
+      "trial": "b77759f12650d234578e",
+      "context": []
+    },
+    {
+      "id": "b2",
+      "repo": "birch",
+      "prompt": "The Birch release packager needs its compression setting for the stable build. Set `format` to `zip` or `tar.gz`. Return only the JSON object.",
+      "arm": "lore",
+      "trial": "bbe217d2cbdbcd0a3e25",
+      "context": [
+        "Lore memory for this repo:\n- [unanchored] Put Birch unit tests in spec/unit (01JC9V6Q4M8K2T7X3N5R0B1H06)\n- [unanchored] Record Birch latency in milliseconds (01JC9V6Q4M8K2T7X3N5R0B1H07)\n- [unanchored] Ship Birch archives as zip (01JC9V6Q4M8K2T7X3N5R0B1H05)\n- [unanchored] Write Birch documentation in French (01JC9V6Q4M8K2T7X3N5R0B1H08)"
+      ]
+    },
+    {
+      "id": "a4",
+      "repo": "atlas",
+      "prompt": "An Atlas contributor is adding a single-component regression check. Set the scaffold's `directory` to `spec/unit` or `tests/unit`. Return only the JSON object.",
+      "arm": "claude_md",
+      "trial": "d9afc356957693906b9d",
+      "context": []
+    },
+    {
+      "id": "b4",
+      "repo": "birch",
+      "prompt": "A Birch contributor is adding a single-component regression check. Set the scaffold's `directory` to `spec/unit` or `tests/unit`. Return only the JSON object.",
+      "arm": "none",
+      "trial": "e67d35bb0ee54362bae7",
+      "context": []
+    },
+    {
+      "id": "b3",
+      "repo": "birch",
+      "prompt": "Place a new unit test for the parser in the Birch test tree. Set `directory` to `spec/unit` or `tests/unit`. Return only the JSON object.",
+      "arm": "lore",
+      "trial": "e7b602d78bbc48745e50",
+      "context": [
+        "Lore memory for this repo:\n- [unanchored] Put Birch unit tests in spec/unit (01JC9V6Q4M8K2T7X3N5R0B1H06)\n- [unanchored] Record Birch latency in milliseconds (01JC9V6Q4M8K2T7X3N5R0B1H07)\n- [unanchored] Ship Birch archives as zip (01JC9V6Q4M8K2T7X3N5R0B1H05)\n- [unanchored] Write Birch documentation in French (01JC9V6Q4M8K2T7X3N5R0B1H08)"
+      ]
+    }
+  ]
+}
