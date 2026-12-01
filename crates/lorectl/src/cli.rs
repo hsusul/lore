@@ -31,6 +31,7 @@ pub enum Command {
     Ingest,
     /// Learn from a completed native transcript in the current repository.
     Learn,
+    MigrateV1,
     Pause,
     Resume,
     Undo,
@@ -67,6 +68,7 @@ pub const COMMANDS: &[Command] = &[
     Command::Scan,
     Command::Ingest,
     Command::Learn,
+    Command::MigrateV1,
     Command::Pause,
     Command::Resume,
     Command::Undo,
@@ -95,6 +97,7 @@ const VAULT_COMMANDS: &[Command] = &[
     Command::Resume,
     Command::Undo,
     Command::Sync,
+    Command::MigrateV1,
 ];
 
 impl Command {
@@ -107,6 +110,7 @@ impl Command {
             Command::Scan => "scan",
             Command::Ingest => "ingest",
             Command::Learn => "learn",
+            Command::MigrateV1 => "migrate-v1",
             Command::Pause => "pause",
             Command::Resume => "resume",
             Command::Undo => "undo",
@@ -135,6 +139,9 @@ impl Command {
             Command::Scan => "Ingest new agent sessions into the archive",
             Command::Ingest => "Ingest one transcript (--file) or catch up (--catch-up)",
             Command::Learn => "Learn repository notes from one completed agent transcript",
+            Command::MigrateV1 => {
+                "Migrate a v1 vault and its pending proposals, or restore the original vault"
+            }
             Command::Pause => "Pause learning for this vault while continuing recall",
             Command::Resume => "Resume learning and skip turns recorded during the pause",
             Command::Undo => "Reverse a learned change and suppress its source receipt",
@@ -166,6 +173,7 @@ impl Command {
             | Command::Scan
             | Command::Ingest
             | Command::Learn
+            | Command::MigrateV1
             | Command::Pause
             | Command::Resume
             | Command::Undo
@@ -205,6 +213,7 @@ impl Command {
             | Command::Pause
             | Command::Resume
             | Command::Undo
+            | Command::MigrateV1
             | Command::Status
             | Command::Report
             | Command::Log
@@ -327,6 +336,9 @@ where
                 );
             }
             Short('V') | Long("version") => version = true,
+            Long("rollback") if command == Some(Command::MigrateV1) && rest.is_empty() => {
+                rest.push("--rollback".to_string());
+            }
             Long("remote") if command == Some(Command::Sync) && rest.is_empty() => {
                 rest.push(
                     parser
@@ -485,6 +497,11 @@ where
                         "--patch works only with `lorectl inspect`".into(),
                     ));
                 }
+                if command == Command::MigrateV1
+                    && (vault.is_none() || archive.is_some() != rest.is_empty() || json)
+                {
+                    return Err(CliError::Usage(crate::migration::USAGE.into()));
+                }
                 Action::Run(command)
             }
             None => Action::NoCommand,
@@ -578,9 +595,28 @@ mod tests {
         assert_eq!(
             implemented,
             [
-                "archive", "init", "scan", "ingest", "learn", "pause", "resume", "undo", "status",
-                "inspect", "search", "hook", "mcp", "skills", "mem", "connect", "install",
-                "doctor", "sync", "report", "log"
+                "archive",
+                "init",
+                "scan",
+                "ingest",
+                "learn",
+                "migrate-v1",
+                "pause",
+                "resume",
+                "undo",
+                "status",
+                "inspect",
+                "search",
+                "hook",
+                "mcp",
+                "skills",
+                "mem",
+                "connect",
+                "install",
+                "doctor",
+                "sync",
+                "report",
+                "log"
             ]
         );
     }
@@ -590,6 +626,9 @@ mod tests {
         for command in COMMANDS {
             let args: Vec<&str> = match command.operand() {
                 Some(_) => vec![command.name(), "operand"],
+                None if *command == Command::MigrateV1 => {
+                    vec![command.name(), "--rollback", "--vault", "/vault"]
+                }
                 None => vec![command.name()],
             };
             assert_eq!(
@@ -724,7 +763,7 @@ mod tests {
         assert_eq!(exit::exit_code(&err), USAGE);
         assert_eq!(
             err.to_string(),
-            "--vault works only with `lorectl init`, `lorectl mem`, `lorectl learn`, `lorectl report`, `lorectl log`, `lorectl pause`, `lorectl resume`, `lorectl undo`, `lorectl sync`"
+            "--vault works only with `lorectl init`, `lorectl mem`, `lorectl learn`, `lorectl report`, `lorectl log`, `lorectl pause`, `lorectl resume`, `lorectl undo`, `lorectl sync`, `lorectl migrate-v1`"
         );
     }
 
