@@ -174,7 +174,7 @@ fn an_absolute_path_through_a_symlink_is_anchored_inside_the_repository() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("proj");
     tracking(&root, &["src/gen.rs"]);
-    let link = dir.path().join("link");
+    let link = dir.path().join("SSD volume link");
     std::os::unix::fs::symlink(&root, &link).unwrap();
     let lesson = lesson_in(
         &root,

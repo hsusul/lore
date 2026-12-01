@@ -21,10 +21,14 @@ use crate::exit::CliError;
 /// Every variant here is a promise about the *surface*, not the behaviour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
+    /// Maintain an existing archive.
+    Archive,
     /// First run: the vault, a scan of recent sessions, and their lessons.
     Init,
     /// Ingest new agent sessions into the archive.
     Scan,
+    /// Ingest one ended session, or catch up after the archive was away.
+    Ingest,
     /// Summarize archived agent work against the current repository.
     Status,
     /// Show one archived session in detail.
@@ -47,8 +51,10 @@ pub enum Command {
 
 /// Every command, in the order `--help` lists them.
 pub const COMMANDS: &[Command] = &[
+    Command::Archive,
     Command::Init,
     Command::Scan,
+    Command::Ingest,
     Command::Status,
     Command::Inspect,
     Command::Search,
@@ -65,8 +71,10 @@ impl Command {
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
+            Command::Archive => "archive",
             Command::Init => "init",
             Command::Scan => "scan",
+            Command::Ingest => "ingest",
             Command::Status => "status",
             Command::Inspect => "inspect",
             Command::Search => "search",
@@ -83,8 +91,10 @@ impl Command {
     #[must_use]
     pub fn summary(self) -> &'static str {
         match self {
+            Command::Archive => "Manage archive backups, source roots, and session removal",
             Command::Init => "First run: make the vault, scan recent sessions, show lessons",
             Command::Scan => "Ingest new agent sessions into the archive",
+            Command::Ingest => "Ingest one transcript (--file) or catch up (--catch-up)",
             Command::Status => "Summarize archived work against the current repository",
             Command::Inspect => "Show one archived session in detail",
             Command::Search => "Full-text search across archived sessions",
@@ -102,8 +112,10 @@ impl Command {
     #[must_use]
     pub fn is_implemented(self) -> bool {
         match self {
-            Command::Init
+            Command::Archive
+            | Command::Init
             | Command::Scan
+            | Command::Ingest
             | Command::Search
             | Command::Inspect
             | Command::Status
@@ -128,9 +140,10 @@ impl Command {
             Command::Inspect => Some("SESSION_ID"),
             Command::Hook => Some("EVENT"),
             Command::Skills => Some("SUBCOMMAND"),
-            Command::Mem => Some("SUBCOMMAND"),
+            Command::Mem | Command::Archive => Some("SUBCOMMAND"),
             Command::Init
             | Command::Scan
+            | Command::Ingest
             | Command::Status
             | Command::Report
             | Command::Mcp
@@ -176,6 +189,10 @@ pub struct Invocation {
     pub since: Option<String>,
     /// `--no-compact`. Only `scan` takes it: skip compacting after the scan.
     pub no_compact: bool,
+    /// `--file <PATH>`. Only `ingest` takes it: the transcript to queue.
+    pub file: Option<PathBuf>,
+    /// `--catch-up`. Only `ingest` takes it: drain the queue and reconcile.
+    pub catch_up: bool,
     /// The command's operand, when it takes one (a search query, a session id).
     pub operand: Option<String>,
     /// Everything after `mem <SUBCOMMAND>` or `init`, parsed by that command.
@@ -212,6 +229,8 @@ where
     let mut patch = false;
     let mut since = None;
     let mut no_compact = false;
+    let mut file = None;
+    let mut catch_up = false;
     let mut help = false;
     let mut version = false;
     let mut command: Option<Command> = None;
@@ -239,6 +258,8 @@ where
             Long("json") => json = true,
             Long("patch") => patch = true,
             Long("no-compact") => no_compact = true,
+            Long("catch-up") => catch_up = true,
+            Long("file") => file = Some(PathBuf::from(parser.value().map_err(usage)?)),
             Long("since") => {
                 since = Some(
                     parser
@@ -276,6 +297,13 @@ where
                         .map(|arg| arg.to_string_lossy().into_owned())
                         .collect();
                 }
+            }
+            Value(value) if command == Some(Command::Archive) => {
+                rest.push(
+                    value
+                        .into_string()
+                        .map_err(|_| CliError::Usage("archive operands must be UTF-8".into()))?,
+                );
             }
             other => return Err(usage(other.unexpected())),
         }
@@ -330,6 +358,11 @@ where
                             .into(),
                     ));
                 }
+                if (file.is_some() || catch_up) && command != Command::Ingest {
+                    return Err(CliError::Usage(
+                        "--file and --catch-up work only with `lorectl ingest`".into(),
+                    ));
+                }
                 if patch && command != Command::Inspect {
                     return Err(CliError::Usage(
                         "--patch works only with `lorectl inspect`".into(),
@@ -348,6 +381,8 @@ where
         patch,
         since,
         no_compact,
+        file,
+        catch_up,
         operand,
         rest,
         action,
@@ -423,8 +458,8 @@ mod tests {
         assert_eq!(
             implemented,
             [
-                "init", "scan", "status", "inspect", "search", "hook", "mcp", "skills", "mem",
-                "connect", "report"
+                "archive", "init", "scan", "ingest", "status", "inspect", "search", "hook", "mcp",
+                "skills", "mem", "connect", "report"
             ]
         );
     }
