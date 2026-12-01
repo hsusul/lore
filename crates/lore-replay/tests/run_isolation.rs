@@ -141,7 +141,7 @@ fn fixture(prompt_line: usize) -> Fixture {
         "correction_ms": PROMPT_MS + 60_000, "cwd": top, "branch": "feat",
         "prompt_ms": PROMPT_MS, "prompt": "now fix it",
         "actions": [{"kind": "tool", "name": "Bash",
-                     "input": {"command": format!("cat {top}/a.txt /Users/someone/notes.md")}}],
+                     "input": {"command": format!("cat \"{top}/a.txt\" /Users/someone/notes.md")}}],
         "correction": "no, the other way", "repo": "app", "signal": "correction"
     });
     let cases = root.join("eval/cases.jsonl");
