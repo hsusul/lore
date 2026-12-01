@@ -98,15 +98,18 @@ impl Receipt {
 }
 
 fn add_existing_receipts(vault: &Vault, lock: &WriteLock, active: &[Active]) -> Result<()> {
+    if let Some(item) = active
+        .iter()
+        .find(|item| !item.unresolved_sources.is_empty())
+    {
+        return Err(format!(
+            "cannot recover receipt for {} from {}",
+            item.path,
+            item.unresolved_sources.join(", ")
+        )
+        .into());
+    }
     for item in active {
-        if !item.unresolved_sources.is_empty() {
-            return Err(format!(
-                "cannot recover receipt for {} from {}",
-                item.path,
-                item.unresolved_sources.join(", ")
-            )
-            .into());
-        }
         if item.receipts.is_empty() {
             continue;
         }

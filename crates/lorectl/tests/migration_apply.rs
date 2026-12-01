@@ -72,7 +72,12 @@ fn materializes_and_reports_each_outcome_once_without_staging_owner_changes() {
         "pending":[{"proposal":proposal(DUP,"Headings","Always use numbered headings."),"has_native_receipt":false,"receipts":[]},
         {"proposal":proposal(FILE,"Release tags","Keep tags. Unverified extra words."),"has_native_receipt":true,"receipts":[native]},
         {"proposal":proposal(DROP,"Missing instruction","Invent a release rule."),"has_native_receipt":false,"receipts":[]}]});
+    let mut first = preview["active"][0].clone();
+    first["unresolved_sources"] = json!([]);
+    preview["active"].as_array_mut().unwrap().insert(0, first);
     let err = apply::apply(&vault, &preview).unwrap_err().to_string();
+    assert_eq!(vault.read(&path).unwrap(), before);
+    preview["active"].as_array_mut().unwrap().remove(0);
     assert!(err.contains("codex:missing-source") && err.contains(&path));
     preview["active"][0]["unresolved_sources"] = json!([]);
     apply::apply(&vault, &preview).unwrap();
@@ -124,4 +129,112 @@ fn materializes_and_reports_each_outcome_once_without_staging_owner_changes() {
     let undone: Value = serde_json::from_slice(&undo.stdout).unwrap();
     assert_eq!(undone["undo_of"], key);
     assert!(!vault.root().join(old_note.rel_path()).exists());
+}
+
+#[path = "../src/migration/legacy.rs"]
+mod legacy;
+
+#[test]
+fn migrated_receipts_require_eligible_words_from_the_cited_source() {
+    use lore_core::{
+        adapters::claude_code::ClaudeCodeAdapter,
+        enrich::enrich_session,
+        ingest::ingest_file,
+        storage::{self, blob::BlobStore},
+    };
+    const WORDS: &str = "Use pnpm.";
+    const PASTED: &str = "Copied from a report:\n> Use pnpm.";
+    const NOTICE: &str = "Another Claude session sent a message: Use pnpm.";
+    for (archived, statement, entrypoint, keep_native, expected) in [
+        (WORDS, WORDS, "cli", true, Some("native_owner_span")),
+        (WORDS, WORDS, "cli", false, Some("archive_user_projection")),
+        ("What is the weather?", WORDS, "cli", false, None),
+        (PASTED, WORDS, "cli", false, None),
+        (PASTED, WORDS, "cli", true, None),
+        (PASTED, PASTED, "cli", false, None),
+        (NOTICE, NOTICE, "cli", false, None),
+        ("This is bad advice: Use pnpm.", WORDS, "cli", true, None),
+        (WORDS, WORDS, "sdk-cli", false, None),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        let archive = dir.path().join("archive");
+        let claude = dir.path().join("claude");
+        let codex = dir.path().join("codex");
+        let project = claude.join("projects/project");
+        for path in [&repo, &archive, &project, &codex.join("sessions")] {
+            fs::create_dir_all(path).unwrap();
+        }
+        git(&repo, &["init", "-q"]);
+        git(
+            &repo,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://example.invalid/migration/fixture.git",
+            ],
+        );
+        git(
+            &repo,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                "fixture",
+            ],
+        );
+        let session = "cccccccc-0000-4000-8000-000000000001";
+        let file = project.join(format!("{session}.jsonl"));
+        let row = json!({"type":"user","userType":"external","entrypoint": entrypoint,
+            "uuid":"fixture-1","sessionId":session,"cwd":repo,"timestamp":"2026-10-01T10:00:00Z",
+            "message":{"role":"user","content":archived}});
+        fs::write(&file, format!("{row}\n")).unwrap();
+        let conn = storage::open(&archive.join("lore.db")).unwrap();
+        let blobs = BlobStore::open(archive.join("blobs")).unwrap();
+        ingest_file(&conn, &ClaudeCodeAdapter::new(), &file, &blobs).unwrap();
+        let session_id: String = conn
+            .query_row(
+                "SELECT id FROM agent_session WHERE native_session_id = ?1",
+                [session],
+                |row| row.get(0),
+            )
+            .unwrap();
+        enrich_session(&conn, &session_id).unwrap();
+        drop(conn);
+        if !keep_native {
+            fs::remove_file(file).unwrap();
+        }
+        let (vault, _) = Vault::init(&dir.path().join("staged-vault")).unwrap();
+        let mut value = proposal(NOTE, "Package manager", statement);
+        value["session"] = json!(session);
+        let p = Proposal::from_line(&value.to_string()).unwrap();
+        let note = p.note(p.id.clone(), NoteDate::today());
+        let path = note.rel_path();
+        vault.add(&note.render()).unwrap();
+        let before = vault.read(&path).unwrap();
+        let head = git(vault.root(), &["rev-parse", "HEAD"]);
+        let preview =
+            legacy::preview(vault.root(), &archive, &claude, &codex, vault.root()).unwrap();
+        let item = &preview["active"][0];
+        if let Some(provenance) = expected {
+            assert_eq!(item["receipts"][0]["provenance"], provenance);
+            assert_eq!(item["receipts"][0]["quote"], WORDS);
+            apply::apply(&vault, &preview).unwrap();
+            assert!(vault.read(&path).unwrap().starts_with(&before));
+        } else {
+            assert_eq!(item["receipts"], json!([]), "{archived}");
+            assert_eq!(
+                item["unresolved_sources"],
+                json!([format!("claude-code:{session}")])
+            );
+            assert!(apply::apply(&vault, &preview).is_err());
+            assert_eq!(vault.read(&path).unwrap(), before);
+            assert_eq!(git(vault.root(), &["rev-parse", "HEAD"]), head);
+        }
+    }
 }

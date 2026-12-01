@@ -31,6 +31,18 @@ pub struct OwnerBlock<'a> {
     pub record_id: Option<&'a str>,
 }
 
+/// Whether a complete archived text block is eligible prose, without quoted,
+/// pasted or recognizable machine-delivered content. The archive reader must
+/// check role, session, source and independent agreement with the note.
+#[must_use]
+pub fn eligible_archive_prose(agent: Agent, text: &str) -> bool {
+    let ordinary = match agent {
+        Agent::Claude => claude::plain(text),
+        Agent::Codex => !codex::machine_delivery(text),
+    };
+    ordinary && excerpts::exact_range(text, text.trim()).is_some()
+}
+
 impl OwnerBlock<'_> {
     /// Find the first literal occurrence in eligible prose. This establishes
     /// a source location; the caller must still judge what the quote supports.

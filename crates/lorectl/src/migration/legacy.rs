@@ -195,16 +195,19 @@ impl Evidence<'_> {
         source: &SourceRef,
         scope: &Scope,
         body: &str,
-        accepted: bool,
+        accepted_statements: Option<&BTreeSet<&str>>,
     ) -> Result<Vec<Value>> {
-        let mut stmt=self.conn.prepare("SELECT a.native_session_id,sa.current_path,m.source_offset,m.ts,sd.redacted_text,p.ordinal,e.display_value,sa.full_hash,sa.size
+        let mut stmt=self.conn.prepare("SELECT a.native_session_id,sa.current_path,m.source_offset,m.ts,sd.redacted_text,p.ordinal,e.display_value,sa.full_hash,sa.size,
+            (m.event_kind='message' AND m.metadata_json IS NULL AND p.metadata_json IS NULL AND
+             p.content_json IS NULL AND a.parse_status='ok' AND p.searchable=1 AND
+             NOT EXISTS (SELECT 1 FROM message_part sibling WHERE sibling.message_id=m.id AND sibling.id!=p.id))
             FROM agent_session a JOIN message m ON m.session_id=a.id
             JOIN message_part p ON p.message_id=m.id AND p.kind='text'
             JOIN search_document sd ON sd.session_id=a.id AND sd.source_id=p.id AND sd.source_kind='message_part'
             JOIN source_artifact sa ON sa.id=m.source_artifact_id
             JOIN session_segment seg ON seg.id=m.segment_id
             JOIN repository_identity_evidence e ON e.repository_id=seg.repository_id AND e.kind='remote'
-            WHERE a.agent_id=?1 AND (a.id=?2 OR a.native_session_id=?2) AND m.role='user' AND m.is_sidechain=0
+            WHERE a.agent_id=?1 AND (a.id=?2 OR a.native_session_id=?2) AND m.role='user' AND m.is_sidechain=0 AND coalesce(json_extract(a.metadata_json,'$.automated'),0)=0
             ORDER BY m.seq,p.ordinal,e.display_value")?;
         let rows = stmt.query_map(
             params![source.agent.as_str(), source.session.as_str()],
@@ -219,13 +222,14 @@ impl Evidence<'_> {
                     r.get::<_, Option<String>>(6)?,
                     r.get::<_, Option<String>>(7)?,
                     r.get::<_, Option<usize>>(8)?,
+                    r.get::<_, bool>(9)?,
                 ))
             },
         )?;
         let mut receipts = Vec::new();
-        let mut unmatched = Vec::new();
         for row in rows {
-            let (session, path, offset, ts, archived, ordinal, remote, fingerprint, size) = row?;
+            let (session, path, offset, ts, archived, ordinal, remote, fingerprint, size, ordinary) =
+                row?;
             let Some(repo) = remote.as_deref().and_then(repo_key) else {
                 continue;
             };
@@ -236,26 +240,24 @@ impl Evidence<'_> {
             let date = OffsetDateTime::from_unix_timestamp_nanos(i128::from(ts) * 1_000_000)?
                 .date()
                 .to_string();
-            let quote = body.trim();
-            let matched = if !quote.is_empty() && archived.contains(quote) {
-                Some(quote)
-            } else if !archived.is_empty() && body.contains(&archived) {
-                Some(archived.as_str())
-            } else {
-                None
-            };
-            if !accepted && matched.is_none() {
-                continue;
-            }
             let agent = match source.agent {
                 AgentKind::ClaudeCode => Agent::Claude,
                 AgentKind::Codex => Agent::Codex,
             };
+            let quote = archived.trim();
+            if quote != body.trim()
+                && !accepted_statements.is_some_and(|s| s.len() == 1 && s.contains(quote))
+            {
+                continue;
+            }
+            let archive_match = ordinary
+                && accepted_statements.is_some()
+                && lore_transcripts::eligible_archive_prose(agent, &archived);
             let records = match (fingerprint, size) {
                 (Some(hash), Some(size)) => self.sources.records(&path, &hash, size)?,
                 _ => None,
             };
-            let verified = if let (Some(text), Some(records)) = (matched, records) {
+            let verified = if let Some(records) = records {
                 let rows = &records.rows;
                 let header_ok = agent == Agent::Claude
                     || rows.first().is_some_and(|v| {
@@ -266,27 +268,27 @@ impl Evidence<'_> {
                         records.offsets[b.line] == offset
                             && b.block == ordinal
                             && (agent != Agent::Claude || rows[b.line]["sessionId"] == session)
-                            && b.exact_range(text).is_some()
+                            && b.text.trim() == quote
+                            && b.exact_range(quote).is_some()
                     })
             } else {
                 false
             };
-            let (quote, provenance) = if verified {
-                (matched.unwrap_or_default(), "native_owner_span")
-            } else if accepted && records.is_none() && !archived.is_empty() {
-                (archived.as_str(), "archive_user_projection")
+            let provenance = if verified {
+                "native_owner_span"
+            } else if archive_match
+                && !Path::new(&path)
+                    .file_name()
+                    .is_some_and(|name| self.sources.by_name.contains_key(name))
+            {
+                "archive_user_projection"
             } else {
                 continue;
             };
             let receipt = json!({"agent":source.agent.as_str(),"session":session,"scope":format!("repo:{}",repo.as_str()),"date":date,"quote":quote,"provenance":provenance,"offset":offset,"block":ordinal});
-            if provenance == "archive_user_projection" && matched.is_none() {
-                unmatched.push(receipt)
-            } else if !receipts.contains(&receipt) {
+            if !receipts.contains(&receipt) {
                 receipts.push(receipt);
             }
-        }
-        if receipts.is_empty() && unmatched.len() == 1 {
-            receipts = unmatched;
         }
         Ok(receipts)
     }
@@ -319,15 +321,28 @@ pub fn preview(
         conn: &conn,
         sources,
     };
+    let (proposals, batches) = pending(&vault, archive, original)?;
     let mut active = Vec::new();
     for (path, note) in vault.notes()? {
         if note.status != Status::Active {
             continue;
         }
+        let (statement, _) = lore_memory::index::split_timeline(&note.body);
+        let statement = lore_memory::index::without_receipts(statement);
         let mut receipts = Vec::new();
         let mut unresolved_sources = Vec::new();
         for source in &note.sources {
-            let found = evidence.receipts(source, &note.scope, &note.body, true)?;
+            let statements: BTreeSet<_> = proposals
+                .iter()
+                .filter(|p| {
+                    p.source() == *source
+                        && p.scope == note.scope
+                        && p.title == note.title
+                        && p.note_type == note.note_type
+                })
+                .map(|p| p.body.trim())
+                .collect();
+            let found = evidence.receipts(source, &note.scope, statement, Some(&statements))?;
             if found.is_empty() {
                 unresolved_sources.push(source.to_string());
             }
@@ -335,10 +350,9 @@ pub fn preview(
         }
         active.push(json!({"path":path,"id":note.id.as_str(),"title":note.title,"scope":note.scope.to_string(),"receipts":receipts,"unresolved_sources":unresolved_sources}));
     }
-    let (proposals, batches) = pending(&vault, archive, original)?;
     let mut pending = Vec::new();
     for p in proposals {
-        let receipts = evidence.receipts(&p.source(), &p.scope, &p.body, false)?;
+        let receipts = evidence.receipts(&p.source(), &p.scope, &p.body, None)?;
         let verified = !receipts.is_empty();
         let input: Value = serde_json::from_str(&p.to_line())?;
         pending.push(json!({"proposal":input,"has_native_receipt":verified,"receipts":receipts}));
