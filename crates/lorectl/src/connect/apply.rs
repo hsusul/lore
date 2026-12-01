@@ -170,7 +170,7 @@ fn config_object(path: &Path) -> Result<Option<Value>> {
         .ok_or_else(|| format!("Invalid JSON configuration at {}", path.display()))
 }
 
-fn merge(dir: &Path, exe: &str, source: &str) -> Result<Option<(String, Vec<String>)>> {
+pub(super) fn merge(dir: &Path, exe: &str, source: &str) -> Result<Option<(String, Vec<String>)>> {
     let mut doc = source
         .parse::<DocumentMut>()
         .map_err(|_| "Invalid Codex config.toml")?;
