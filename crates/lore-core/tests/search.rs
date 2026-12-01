@@ -1334,6 +1334,37 @@ fn filter_only_paging_neither_drops_nor_repeats_a_session() {
 }
 
 #[test]
+fn a_full_final_search_page_has_no_cursor() {
+    let conn = lore_core::storage::open_in_memory().unwrap();
+    let (_bd, blobs) = store();
+    for i in 0..4 {
+        codex_at(
+            &conn,
+            &blobs,
+            &format!("cx{i}"),
+            "2026-08-11T10:00:00.000Z",
+            "shared words",
+        );
+    }
+    for query in ["agent:codex", "shared"] {
+        for sort in [SortOrder::Relevance, SortOrder::Newest, SortOrder::Oldest] {
+            let all = search_page(&conn, query, 4, None, sort).unwrap();
+            assert_eq!(all.hits.len(), 4);
+            assert!(all.next_cursor.is_none(), "{query}: exactly one full page");
+            let first = search_page(&conn, query, 2, None, sort).unwrap();
+            assert_eq!(first.hits, all.hits[..2]);
+            let cursor = first.next_cursor.as_deref().unwrap();
+            let last = search_page(&conn, query, 2, Some(cursor), sort).unwrap();
+            assert_eq!(last.hits, all.hits[2..]);
+            assert!(
+                last.next_cursor.is_none(),
+                "{query}: exactly two full pages"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_cursor_from_the_other_kind_of_query_degrades_to_the_first_page() {
     let conn = lore_core::storage::open_in_memory().unwrap();
     let (_bd, blobs) = store();

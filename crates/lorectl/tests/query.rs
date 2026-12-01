@@ -454,6 +454,26 @@ fn a_search_lists_each_session_once_with_its_match_count() {
 }
 
 #[test]
+fn search_reports_more_only_when_a_match_was_omitted() {
+    let archive = tempfile::tempdir().unwrap();
+    let homes = tempfile::tempdir().unwrap();
+    for i in 0..20 {
+        rollout(homes.path(), i, &["quartz"; 10]);
+    }
+    for extra in [false, true] {
+        if extra {
+            rollout(homes.path(), 20, &["quartz"]);
+        }
+        assert_eq!(code(&lorectl(archive.path(), homes.path(), &["scan"])), 0);
+        let out = lorectl(archive.path(), homes.path(), &["search", "quartz"]);
+        assert_eq!(code(&out), 0);
+        let text = stdout(&out);
+        assert!(text.contains("quartz"));
+        assert_eq!(text.contains("(more matches not shown)"), extra);
+    }
+}
+
+#[test]
 fn search_with_path_filter_normalizes_leading_and_windows_separators() {
     let archive = tempfile::tempdir().unwrap();
     let homes = tempfile::tempdir().unwrap();

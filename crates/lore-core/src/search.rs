@@ -282,7 +282,7 @@ pub fn search_page(
         SortOrder::Newest => " ORDER BY (sa IS NULL), sa DESC, did LIMIT ?",
         SortOrder::Oldest => " ORDER BY (sa IS NULL), sa ASC, did LIMIT ?",
     });
-    params.push(Value::Integer(limit));
+    params.push(Value::Integer(limit + 1));
 
     // Join the display title for just the page's rows, then re-establish the page
     // order (a join does not preserve the subquery's ordering).
@@ -294,7 +294,7 @@ pub fn search_page(
     });
 
     let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt
+    let mut rows = stmt
         .query_map(rusqlite::params_from_iter(params), |row| {
             let hit = SearchHit {
                 session_id: row.get(0)?,
@@ -312,14 +312,9 @@ pub fn search_page(
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
 
-    // Only advertise a cursor when the page was full: a short page is the end,
-    // so there is nothing more to fetch.
-    let next_cursor = (rows.len() as i64 == limit)
-        .then(|| {
-            rows.last()
-                .map(|(hit, did)| Cursor::from_row(hit, *did).encode())
-        })
-        .flatten();
+    let next_cursor = page_cursor(&mut rows, limit, |(hit, did)| {
+        Cursor::from_row(hit, *did).encode()
+    });
     let hits = rows.into_iter().map(|(hit, _)| hit).collect();
     Ok(SearchPage { hits, next_cursor })
 }
@@ -639,10 +634,10 @@ fn filter_only_page(
            ON d.id = (SELECT MIN(x.id) FROM search_document x WHERE x.session_id = p.id)
          ORDER BY (p.sa IS NULL), p.sa {dir}, p.id"
     ));
-    params.push(Value::Integer(limit));
+    params.push(Value::Integer(limit + 1));
 
     let mut stmt = conn.prepare(&sql)?;
-    let hits = stmt
+    let mut hits = stmt
         .query_map(rusqlite::params_from_iter(params), |row| {
             let session_id: String = row.get(0)?;
             let text: Option<String> = row.get(7)?;
@@ -666,10 +661,23 @@ fn filter_only_page(
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
 
-    let next_cursor = (hits.len() as i64 == limit)
-        .then(|| hits.last().map(|h| SessionCursor::from_hit(h).encode()))
-        .flatten();
+    let next_cursor = page_cursor(&mut hits, limit, |hit| {
+        SessionCursor::from_hit(hit).encode()
+    });
     Ok(SearchPage { hits, next_cursor })
+}
+
+/// Drop the lookahead hit and resume from the last hit actually returned.
+fn page_cursor<T>(
+    rows: &mut Vec<T>,
+    limit: i64,
+    encode: impl FnOnce(&T) -> String,
+) -> Option<String> {
+    if rows.len() <= limit as usize {
+        return None;
+    }
+    rows.truncate(limit as usize);
+    rows.last().map(encode)
 }
 
 /// Collapse whitespace runs to single spaces and cut to

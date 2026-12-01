@@ -178,7 +178,8 @@ const TOOLS: &[Tool] = &[
         description: "Full-text search across archived coding-agent sessions. Plain words are \
 ANDed. Filters: agent:claude-code|codex, path:<file>, tool:<name>, model:<id>, repo:<id>, \
 branch:<name>, commit:<sha>, before:<date>, after:<date>, has:error, has:patch. Returns \
-each matching session once with a redacted snippet and its match count.",
+each session once per page with a redacted snippet and its match count on that page. \
+Pass next_cursor back to continue.",
         input_schema: search_schema,
         call: search_sessions,
     },
