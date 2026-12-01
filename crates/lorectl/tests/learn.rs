@@ -1,5 +1,8 @@
 #![allow(clippy::unwrap_used)]
 
+#[path = "common/migration_archive.rs"]
+mod migration_archive;
+
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::symlink;
@@ -98,7 +101,7 @@ impl Fixture {
             )
             .env("CLAUDE_CONFIG_DIR", self.home.join("claude"))
             .env("CODEX_HOME", self.home.join("codex"))
-            .env("LORE_ARCHIVE_DIR", self.home.join("no-archive"))
+            .env("LORE_ARCHIVE_DIR", self.home.join("archive"))
             .env("LORE_VAULT_DIR", self.vault.root())
             .env("LORE_LEARN_PROVIDER", self.provider)
             .env("LORE_TEST_MODEL_DIR", &self.home)
@@ -326,6 +329,30 @@ fn learned_blocks_require_recent_native_call_replay() {
         .1
         .enforce
         .is_empty());
+}
+
+#[test]
+fn session_end_learns_without_changing_a_populated_archive() {
+    let f = Fixture::new("claude");
+    let archive = f.home.join("archive");
+    fs::create_dir(&archive).unwrap();
+    migration_archive::write_archive(&archive).unwrap();
+    let database = archive.join("lore.db");
+    let before = fs::read(&database).unwrap();
+
+    let rule = "Keep release notes in sentence case.";
+    f.turn(rule);
+    f.answer(json!({"op":"add","title":"Release notes","body":rule,"receipt":rule}));
+    f.hook();
+    f.wait_seen();
+
+    assert_eq!(f.events()[0]["op"], "add");
+    assert_eq!(fs::read(&database).unwrap(), before);
+    let files: Vec<_> = fs::read_dir(&archive)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(files, [database]);
 }
 
 #[test]

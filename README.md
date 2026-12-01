@@ -76,6 +76,9 @@ At the end of a Claude Code or Codex session, the learner sends transcript excer
 
 | To do this | Run |
 | --- | --- |
+| Learn from one completed transcript | `lore learn TRANSCRIPT` |
+| Catch up on missed native sessions | `lore learn --catch-up` |
+| Check a native transcript's format | `lore doctor --file TRANSCRIPT` |
 | See what the learner changed and why | `lore log` |
 | See the active notes for the current repository | `lore mem recall` |
 | Reverse the latest learned change for a specific note | `lore undo NOTE_ID` |
@@ -96,7 +99,7 @@ Check Claude Code's `~/.claude.json` and `~/.claude/settings.json` and Codex's `
 
 ### Before removing the desktop app
 
-Rehearse both agents with the app closed. Check session start, prompt recall, pre-tool enforcement, session-end ingest, MCP and a due lesson batch. Back up the vault including its Git history, inbox and policy-store pointer. Back up the bound policy directory and the lesson journal and staging data beside the archive when the worker is idle. Keep the Application Support symlink when removing the app bundle.
+Rehearse both agents with the app closed. Check session start, prompt recall, pre-tool enforcement, session-end learning, MCP and a due lesson batch. Back up the vault including its Git history, inbox and policy-store pointer. Back up the bound policy directory and the lesson journal and staging data beside the archive when the worker is idle. Keep the Application Support symlink when removing the app bundle.
 
 ## The archive
 
