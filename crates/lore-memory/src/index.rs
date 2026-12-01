@@ -138,6 +138,12 @@ impl Index {
         }
     }
 
+    /// A prompt hook can use lexical results while another writer owns the vector cache.
+    pub(crate) fn skip_lock_waits(&self) -> Result<(), IndexError> {
+        self.conn.busy_timeout(std::time::Duration::ZERO)?;
+        Ok(())
+    }
+
     /// Replace the index in `lore_dir` with one holding exactly `notes`, and
     /// `stamps` for every markdown file that was read, notes or not.
     pub fn build<'a>(

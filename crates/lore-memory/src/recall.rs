@@ -381,8 +381,10 @@ pub fn for_prompt(
                 .collect(),
         );
     }
+    let index = vault.index()?;
+    index.skip_lock_waits()?;
     let hits = potion_candidates(
-        &vault.index()?,
+        &index,
         text,
         context.key(),
         limit,
