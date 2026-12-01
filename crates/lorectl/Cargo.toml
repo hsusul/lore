@@ -22,7 +22,6 @@ recall-experiment = ["lore-memory/recall-experiment"]
 [dependencies]
 lore-transcripts = { path = "../lore-transcripts" }
 serde = { version = "1", features = ["derive"] }
-lore-lessons = { path = "../lore-lessons" }
 lore-core = { path = "../lore-core" }
 # `skills ls` and `skills doctor`. Read-only on every skill folder, and covered
 # by the same egress audit as this crate.

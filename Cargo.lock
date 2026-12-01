@@ -1781,7 +1781,6 @@ dependencies = [
  "lexopt",
  "lore-core",
  "lore-ipc",
- "lore-lessons",
  "lore-memory",
  "lore-skills",
  "lore-transcripts",
