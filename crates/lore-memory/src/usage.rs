@@ -19,7 +19,12 @@ const GAP: &str = "usage-gap";
 
 /// Mark a locally visible interruption without delaying a hook on collection.
 pub fn record_gap(vault: &Vault) {
-    let _ = fs::File::create(vault.lore_dir().join(GAP));
+    if let Ok(file) = shown::open_regular(
+        &vault.lore_dir().join(GAP),
+        fs::OpenOptions::new().create(true).append(true),
+    ) {
+        let _ = file.set_modified(SystemTime::now());
+    }
 }
 
 fn seconds(at: SystemTime) -> io::Result<u64> {

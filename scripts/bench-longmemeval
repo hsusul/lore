@@ -61,7 +61,17 @@ def recall(run, binary, route, question, repo, vault, k):
                    prompt=question)
     output = run([binary, "hook", "prompt"], repo, json.dumps(payload))
     records = set(shown.glob("*")) - prior
-    if not output.strip() and not records:
+    ids = []
+    for record in records:
+        for line in record.read_text().splitlines():
+            if "\t" in line:
+                fields = line.split("\t")
+                if len(fields) != 4 or fields[0] != "v2" or not fields[1].isdecimal():
+                    raise ValueError("invalid prompt hook usage record")
+                ids.extend(fields[3].split())
+            else:
+                ids.append(line)
+    if not output.strip() and not ids and len(records) <= 1:
         return [], {"additionalContext": ""}
     if not output.strip() or len(records) != 1:
         raise ValueError("prompt hook output and new shown record disagree")
@@ -69,7 +79,6 @@ def recall(run, binary, route, question, repo, vault, k):
     context = reply["additionalContext"]
     if reply["hookEventName"] != "UserPromptSubmit" or not isinstance(context, str) or not context:
         raise ValueError("invalid UserPromptSubmit context")
-    ids = records.pop().read_text().splitlines()
     if not 1 <= len(ids) <= HOOK_NOTE_CAP or len(ids) != len(set(ids)) or "" in ids:
         raise ValueError("invalid prompt hook shown record")
     return ids, {"additionalContext": context}

@@ -23,10 +23,27 @@ def duplicate_titles(script, binary, root):
         assert line.endswith(f"Pollen forecast ({uid})")
 
 
+def receipt_formats(script, root):
+    recall = runpy.run_path(str(script))["recall"]
+    shown = root / ".lore" / "shown"
+    shown.mkdir(parents=True)
+    for i, (row, ids) in enumerate([("A\n", ["A"]), ("v2\t42\tHIDDEN A\tA\n", ["A"]),
+                                    ("v2\t42\tHIDDEN\t\n", [])]):
+        def run(*_args):
+            (shown / str(i)).write_text(row)
+            return json.dumps({"hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit", "additionalContext": "Visible A"}}) if ids else ""
+
+        actual, reader = recall(run, "fixture", "prompt-hook", "query", root, root, 3)
+        assert actual == ids
+        assert reader == {"additionalContext": "Visible A" if ids else ""}
+
+
 def main(binary, tmpdir):
     script = Path(__file__).resolve().parents[2] / "scripts/bench-longmemeval"
     with tempfile.TemporaryDirectory(dir=tmpdir) as tmp:
         root = Path(tmp).resolve()
+        receipt_formats(script, root / "receipts")
         learner = root / "learner"
         reader = Path(__file__).with_name("claude-reader").resolve()
         learner.write_text('''#!/usr/bin/env python3

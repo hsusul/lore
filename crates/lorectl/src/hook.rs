@@ -489,15 +489,20 @@ fn write_anchored_notes(input: &HookInput) -> Option<()> {
     let (mut notes, mut count) = (Vec::new(), 0);
     for file in &input.file_paths {
         if count >= EDIT_NOTE_CAP {
+            usage::record_gap(&vault);
             break;
         }
         let Some(rel) = repo_relative(&root, &cwd.join(file)) else {
             continue;
         };
-        let Ok(found) = recall::anchored_to(&vault, &cwd, &rel, EDIT_NOTE_CAP) else {
+        let Ok(mut found) = recall::anchored_to(&vault, &cwd, &rel, EDIT_NOTE_CAP + 1) else {
             usage::record_gap(&vault);
             continue;
         };
+        if found.len() > EDIT_NOTE_CAP {
+            usage::record_gap(&vault);
+            found.truncate(EDIT_NOTE_CAP);
+        }
         count += found.len();
         notes.push((rel, found));
     }

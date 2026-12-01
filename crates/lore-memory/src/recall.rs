@@ -440,7 +440,7 @@ pub fn for_prompt(
                 .iter()
                 .map(|hit| hit.note.id.as_str().to_owned())
                 .collect(),
-            incomplete: !found.skipped.is_empty(),
+            incomplete: !found.skipped.is_empty() || found.notes.len() >= limit,
             notes: found
                 .notes
                 .into_iter()
@@ -518,6 +518,9 @@ fn candidates_with<F: Fn(&str) -> Embedding>(
             .take(limit)
             .collect();
         if usable.len() == limit || exhausted {
+            if let Some(matched) = evidence.matches() {
+                matched.incomplete |= !exhausted;
+            }
             break usable;
         }
         window = window.saturating_mul(2);

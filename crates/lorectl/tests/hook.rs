@@ -1171,6 +1171,84 @@ fn prompt_receipt_keeps_capped_and_already_shown_matches_separate() {
 }
 
 #[test]
+fn full_lexical_page_marks_unobserved_matches_ineligible_for_age_retirement() {
+    use lore_memory::{note::NoteId, usage::Observation, vault::Vault};
+    use std::time::{Duration, SystemTime};
+
+    let (home, vault, repo) = memory_home();
+    let names = ["alder", "birch", "cedar", "maple"];
+    let notes: Vec<_> = (0..11)
+        .map(|i| {
+            titled(
+                i + 20,
+                &format!("Deploy {} server {i}", names[i % names.len()]),
+                false,
+            )
+        })
+        .collect();
+    add_notes(
+        home.path(),
+        &vault,
+        &repo,
+        &notes.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    let opened = Vault::open(&vault).unwrap();
+    std::fs::create_dir_all(vault.join(".lore/shown")).unwrap();
+    let before = SystemTime::now();
+    let boundary = before - Duration::from_secs(90 * 86400);
+    for days in (1..=97).rev().step_by(6) {
+        lore_memory::usage::collect(&opened, before - Duration::from_secs(days * 86400)).unwrap();
+    }
+    let control = NoteId::parse("01JD0000000000000000000030").unwrap();
+    assert!(Observation::collect(&opened, before)
+        .unwrap()
+        .unused_since(&control, boundary));
+    let query = format!("deploy {} server", names.join(" "));
+    let input = prompt_json(&repo, "s-1", &query);
+    let out = hook("prompt", &repo, home.path(), &vault, &input);
+    assert!(stdout(&out).contains("Deploy"));
+    let path = vault.join(".lore/usage-gap");
+    assert!(path.is_file());
+    let now = SystemTime::now();
+    let obs = Observation::collect(&opened, now).unwrap();
+    for i in 20..31 {
+        let id = NoteId::parse(&format!("01JD{i:022}")).unwrap();
+        assert!(!obs.unused_since(&id, boundary));
+    }
+}
+
+#[test]
+fn capped_multi_path_edit_abstains_on_unread_anchors() {
+    let (home, vault, repo) = memory_home();
+    std::fs::write(repo.join("src/b.rs"), "fn b() {}\n").unwrap();
+    let notes: Vec<_> = (1..=6)
+        .map(|n| {
+            RETRY
+                .replace("01JD0000000000000000000001", &format!("01JD{n:022}"))
+                .replace("Retry the migration", &format!("Anchor {n}"))
+                .replace("src/a.rs", if n == 6 { "src/b.rs" } else { "src/a.rs" })
+        })
+        .collect();
+    add_notes(
+        home.path(),
+        &vault,
+        &repo,
+        &notes.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    let patch = "*** Begin Patch\n*** Update File: src/a.rs\n@@\n-a\n+b\n*** Update File: src/b.rs\n@@\n-b\n+c\n*** End Patch\n";
+    let out = hook(
+        "pre-edit",
+        &repo,
+        home.path(),
+        &vault,
+        &patch_json(&repo, patch),
+    );
+    assert!(stdout(&out).contains("Anchor 1"));
+    assert!(!stdout(&out).contains("Anchor 6"));
+    assert!(vault.join(".lore/usage-gap").is_file());
+}
+
+#[test]
 fn unwritable_receipt_marks_gap_without_suppressing_prompt_delivery() {
     let (home, vault, repo) = memory_home();
     add_notes(home.path(), &vault, &repo, &[RETRY]);

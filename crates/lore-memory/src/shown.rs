@@ -13,8 +13,8 @@
 
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
-use std::path::PathBuf;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::vault::Vault;
@@ -54,7 +54,7 @@ impl Shown {
         let hash = blake3::hash(id.as_bytes()).to_hex();
         let path = vault.lore_dir().join(DIR).join(&hash.as_str()[..32]);
         let mut ids = HashMap::new();
-        if let Ok(text) = fs::read_to_string(&path) {
+        if let Ok(text) = read_record(&path) {
             for row in text.split_terminator('\n').filter_map(parse_row) {
                 for id in row.shown.split_ascii_whitespace() {
                     let known = ids.entry(id.to_owned()).or_insert(row.at);
@@ -173,10 +173,29 @@ pub(crate) fn parse_row(line: &str) -> Option<Row<'_>> {
     })
 }
 
+pub(crate) fn open_regular(path: &Path, options: &mut OpenOptions) -> io::Result<fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(file)
+}
+
+fn read_record(path: &Path) -> io::Result<String> {
+    let mut text = String::new();
+    open_regular(path, OpenOptions::new().read(true))?.read_to_string(&mut text)?;
+    Ok(text)
+}
+
 fn append(path: &std::path::Path, text: &str, limit: Option<u64>) -> io::Result<()> {
     let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(dir)?;
-    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    let mut file = open_regular(path, OpenOptions::new().create(true).append(true))?;
     // Pruning takes the exclusive lock instead. Foreground writes never wait.
     file.try_lock_shared().map_err(io::Error::from)?;
     let metadata = file.metadata()?;
@@ -211,7 +230,7 @@ pub fn records(vault: &Vault) -> Vec<(SystemTime, Vec<String>)> {
         let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) else {
             continue;
         };
-        let Ok(text) = fs::read_to_string(entry.path()) else {
+        let Ok(text) = read_record(&entry.path()) else {
             continue;
         };
         let mut ids: Vec<String> = Vec::new();
@@ -232,7 +251,7 @@ pub fn records(vault: &Vault) -> Vec<(SystemTime, Vec<String>)> {
 
 /// Discard a receipt after the detached collector has safely folded it.
 pub(crate) fn prune(path: &std::path::Path, now: SystemTime) {
-    let Ok(file) = OpenOptions::new().write(true).open(path) else {
+    let Ok(file) = open_regular(path, OpenOptions::new().write(true)) else {
         return;
     };
     if file.try_lock().is_err() {
@@ -272,6 +291,16 @@ mod tests {
         assert_eq!(files.len(), 1);
         let text = fs::read_to_string(files[0].as_ref().unwrap().path()).unwrap();
         assert_eq!(text, "01A\n01B\n01C\n");
+    }
+
+    #[test]
+    fn updating_the_gap_preserves_existing_bytes() {
+        let (_dir, vault) = vault();
+        let gap = vault.lore_dir().join("usage-gap");
+        fs::create_dir_all(vault.lore_dir()).unwrap();
+        fs::write(&gap, "preserve").unwrap();
+        crate::usage::record_gap(&vault);
+        assert_eq!(fs::read_to_string(gap).unwrap(), "preserve");
     }
 
     #[test]
