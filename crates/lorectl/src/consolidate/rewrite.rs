@@ -11,6 +11,32 @@ use std::collections::{BTreeMap, HashSet};
 
 const DECLINED: &str = "rewrite-declined.json";
 
+// The learner records either a native record ID or an occurrence at a timestamp.
+// The byte range covers the exact owner quote, including non-ASCII characters.
+fn check_source(event: &Value) -> Option<()> {
+    let source = &event["receipt_source"];
+    let timestamp = time::OffsetDateTime::parse(
+        source["timestamp"].as_str()?,
+        &time::format_description::well_known::Rfc3339,
+    )
+    .ok()?;
+    let hash = source["block_sha256"].as_str()?;
+    let record = source["record_id"].as_str();
+    (timestamp.date().to_string() == event["date"].as_str()?
+        && record.is_none_or(|id| !id.is_empty())
+        && (record.is_some() != source["occurrence"].is_u64())
+        && source["turn_id"].as_str().is_none_or(|id| !id.is_empty())
+        && hash.len() == 64
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        && source["end_byte"]
+            .as_u64()?
+            .checked_sub(source["start_byte"].as_u64()?)?
+            == event["receipt"].as_str()?.len() as u64)
+        .then_some(())
+}
+
 // Each live paragraph must survive in the latest owner statement. A paragraph
 // explicitly marked superseded must match a previous verified receipt in full.
 fn proposal<'a>(note: &Note, digest: &str, events: &'a [Value]) -> Option<(&'a str, String)> {
@@ -45,33 +71,43 @@ fn proposal<'a>(note: &Note, digest: &str, events: &'a [Value]) -> Option<(&'a s
     }
     let (body, receipts) = note.body.split_once(RECEIPTS)?;
     let mut keys = HashSet::new();
+    let mut sources = HashSet::new();
     let mut expected = String::new();
     for event in history.iter().filter(|e| e["agent"] != "consolidation") {
+        super::merge::verified_key(event)?;
+        check_source(event)?;
+        let receipt_key = event["receipt_key"].as_str()?;
+        let agent = event["agent"].as_str()?;
+        let session = event["session"].as_str()?;
+        let date = event["date"].as_str()?;
+        let receipt = event["receipt"].as_str()?;
         if event["scope"] != note.scope.as_str().as_ref()
             || event["repo"] != repo.as_str()
             || event["receipt_version"] != 1
-            || !event["receipt_source"].is_object()
-            || !keys.insert(event["receipt_key"].as_str()?)
+            || !keys.insert(receipt_key)
+            || crate::undo::suppressed(
+                events,
+                receipt_key,
+                repo.as_str(),
+                agent,
+                session,
+                date,
+                receipt,
+            )
         {
             return None;
         }
-        let source = format!(
-            "{}:{}",
-            event["agent"].as_str()?,
-            event["session"].as_str()?
-        );
-        if !note.sources.iter().any(|s| s.to_string() == source) {
-            return None;
-        }
+        let source = format!("{agent}:{session}");
+        sources.insert(source.clone());
         expected.push_str(&format!(
-            "\n{} · {} · {}\n\n{}\n",
-            event["date"].as_str()?,
-            source,
-            note.scope,
-            event["receipt"].as_str()?
+            "\n{date} · {source} · {}\n\n{receipt}\n",
+            note.scope
         ));
     }
-    if expected != receipts {
+    if expected != receipts
+        || sources.len() != note.sources.len()
+        || sources != note.sources.iter().map(ToString::to_string).collect()
+    {
         return None;
     }
     let quote = last["receipt"].as_str()?;
@@ -131,7 +167,7 @@ pub(super) fn run(vault: &Vault, reserve: &mut Reserve<'_>) -> Result<(), String
             }
         }
         reserve()?;
-        let answer = crate::learn::ask_consolidation(&prompt)?;
+        let answer: Vec<Operation> = crate::learn::judge(&prompt)?;
         if !matches!(answer.as_slice(), [Operation::Update { id, title, body, receipt }]
             if id == note.id.as_str() && title == &note.title && body == quote && receipt == quote)
         {

@@ -814,7 +814,12 @@ fn catch_up_rewrites_verified_history_once_and_preserves_declines_and_owner_edit
         };
         for (body, quote) in [(previous.to_string(), previous), (verbose.clone(), LATEST)] {
             f.turn(quote);
-            f.answer(update(&body, quote));
+            if case == "rewrite" && quote == previous {
+                // An add corroborating this exact note retains an add operation key.
+                f.answer(json!({"op":"add","title":TITLE,"body":first,"receipt":quote}));
+            } else {
+                f.answer(update(&body, quote));
+            }
             success(f.learn());
         }
         assert_eq!(f.events().len(), 3);
@@ -838,6 +843,25 @@ fn catch_up_rewrites_verified_history_once_and_preserves_declines_and_owner_edit
                 .output()
                 .unwrap()
         };
+        if case == "rewrite" {
+            let log = f.vault.lore_dir().join("log.jsonl");
+            let original = fs::read(&log).unwrap();
+            for (key, bad) in [
+                ("receipt_source", json!({})),
+                ("receipt_key", json!("wrong")),
+                ("key", json!("wrong")),
+            ] {
+                let mut events = f.events();
+                events[1][key] = bad;
+                let text: String = events.iter().map(|event| format!("{event}\n")).collect();
+                fs::write(&log, text).unwrap();
+                success(catch_up("0"));
+                assert_eq!(fs::read_to_string(&file).unwrap(), before);
+                assert_eq!(f.events().len(), 3);
+                fs::remove_file(f.vault.lore_dir().join("consolidation.json")).unwrap();
+                fs::write(&log, &original).unwrap();
+            }
+        }
         let eligible = !matches!(case, "owner-edit" | "active-qualifier");
         if eligible {
             let denied = catch_up("0");
