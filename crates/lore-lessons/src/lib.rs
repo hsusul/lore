@@ -318,7 +318,7 @@ pub fn open_vault() -> Option<Vault> {
 /// The corrections a run at `now_ms` would read: those in the default
 /// `mine_candidates` listing, and the person's ordinary replies of the last
 /// [`mine::REPLY_WINDOW_MS`], that no finished run has read, per `vault`'s
-/// ledger.
+/// ledger. Ready batches for this same vault keep their claimed corrections.
 pub fn pending(
     archive: &Path,
     vault: Option<&Vault>,
@@ -326,10 +326,14 @@ pub fn pending(
 ) -> Result<BTreeSet<CorrectionId>, String> {
     let conn = lore_core::storage::open_read_only(&archive.join(ARCHIVE_DB_FILENAME))
         .map_err(|e| e.to_string())?;
-    pending_in(&conn, vault, now_ms)
+    Ok(available_sources(archive, &conn, vault, now_ms)
+        .map_err(|e| e.to_string())?
+        .into_keys()
+        .collect())
 }
 
-/// [`pending`] over an open archive.
+/// Unconsidered corrections over an open archive. [`pending`] also checks
+/// the run journal when selecting work for a provider.
 pub fn pending_in(
     conn: &rusqlite::Connection,
     vault: Option<&Vault>,
@@ -351,6 +355,56 @@ pub fn pending_sources(
         .unwrap_or_default();
     let since = now_ms.saturating_sub(mine::REPLY_WINDOW_MS);
     Ok(considered::unconsidered_sources(&turns, &seen, since))
+}
+
+/// Sources a new provider may claim under the archive's lesson-run lock.
+/// A ready batch still owns its pins even when its published proposals need
+/// repair. Other vaults sharing the archive have independent ledgers.
+pub fn available_sources(
+    archive: &Path,
+    conn: &rusqlite::Connection,
+    vault: Option<&Vault>,
+    now_ms: i64,
+) -> Result<BTreeMap<CorrectionId, String>, Box<dyn std::error::Error>> {
+    let mut sources = pending_sources(conn, vault, now_ms)?;
+    let Some(vault) = vault else {
+        return Ok(sources);
+    };
+    let journal = archive.join("lesson-runs.db");
+    if sources.is_empty() || !journal.try_exists()? {
+        return Ok(sources);
+    }
+    let db = rusqlite::Connection::open_with_flags(
+        &journal,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let original = vault.root().canonicalize()?;
+    let original = original.to_str().ok_or("vault path must be valid UTF-8")?;
+    let mut stmt = db.prepare("SELECT id,candidates FROM run WHERE status='ready' AND vault=?1")?;
+    let runs = stmt.query_map([original], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, usize>(1)?))
+    })?;
+    for run in runs {
+        let (id, count) = run?;
+        for pin in batch_pins(archive, &id, count)? {
+            sources.remove(&pin);
+        }
+    }
+    Ok(sources)
+}
+
+/// Read the exact set of corrections a durable batch claimed.
+pub fn batch_pins(
+    archive: &Path,
+    id: &str,
+    count: usize,
+) -> Result<BTreeSet<CorrectionId>, Box<dyn std::error::Error>> {
+    lore_memory::note::NoteId::parse(id)?;
+    let pins = considered::read_ids(&archive.join("lesson-runs").join(id).join(PINNED_FILE))?;
+    if pins.len() != count || pins.is_empty() {
+        return Err("the run's pinned corrections are incomplete".into());
+    }
+    Ok(pins)
 }
 
 /// Run `start` on the `pending` corrections: list them in `pinned` for the
