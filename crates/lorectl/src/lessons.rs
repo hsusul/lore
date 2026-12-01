@@ -8,7 +8,7 @@ use std::path::Path;
 
 use lore_core::paths::ARCHIVE_DB_FILENAME;
 use lore_lessons::{Agent, Prepared};
-use lore_memory::considered::{self, CorrectionId};
+use lore_memory::considered;
 use lore_memory::inbox::{self, INBOX_DIR};
 use lore_memory::note::NoteId;
 use lore_memory::vault::{self, Vault};
@@ -175,7 +175,7 @@ pub(crate) fn schedule(archive: &Path, vault: &Vault, changed: bool) -> Result<V
     if !changed && checked.is_some_and(|at| now < at.saturating_add(HOUR)) {
         return Ok(json!({"status":"no_new_corrections"}));
     }
-    let ids = lore_lessons::pending_sources(&snapshot, Some(vault), now)?;
+    let ids = lore_lessons::available_sources(archive, &snapshot, Some(vault), now)?;
     snapshot.commit()?;
     drop(conn);
     if ids.is_empty() {
@@ -417,11 +417,7 @@ fn finalize(
     let scratch = archive.join("lesson-runs").join(id);
     let count: usize =
         db.query_row("SELECT candidates FROM run WHERE id=?1", [id], |r| r.get(0))?;
-    let ids: BTreeSet<CorrectionId> =
-        considered::read_ids(&scratch.join("find-lessons.candidates.txt"))?;
-    if ids.len() != count || ids.is_empty() {
-        return Err("the run's pinned corrections are incomplete".into());
-    }
+    let ids = lore_lessons::batch_pins(archive, id, count)?;
     // Recheck the pinned target after a provider run or storage outage.
     Vault::open(vault.root())?;
     if fs::canonicalize(vault.root())? != vault.root() {
@@ -438,11 +434,14 @@ fn finalize(
         let evidence = if visible { &published } else { &staged };
         if !seal_proposals(evidence)? {
             if visible {
-                return Err(format!(
-                    "lesson batch {id} contains incomplete published proposals. \
+                eprintln!(
+                    "lorectl: lesson batch {id} contains incomplete published proposals. \
                      Repair the proposal files in {} and rerun ingest --catch-up to finish recovery.",
                     published.display()
-                ).into());
+                );
+                // Its ready row reserves these pins for the original vault.
+                // Other ready batches and unclaimed corrections can proceed.
+                return Ok(());
             }
             // A previous copy might have stopped before the atomic rename.
             match fs::remove_dir_all(&temp) {

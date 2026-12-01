@@ -59,10 +59,18 @@ def call(name,args,expected_error=None,limit_write=True):
     o=subprocess.run([cfg["command"],*cfg["args"]],input=json.dumps(rpc)+"\n",text=True,capture_output=True,env={**os.environ,**cfg["env"]},preexec_fn=short_write if size is not None else None,check=True)
     result=json.loads(o.stdout)["result"]
     if size is not None:
-        assert result.get("isError") and result["structuredContent"]["code"]=="internal",result
-        entry,=staged.glob("*.jsonl")
-        assert entry.stat().st_size==size,entry.read_bytes()
-        (root/"observed-short-write").touch()
+        import errno
+        files={p.name:p.stat().st_size for p in staged.iterdir()}
+        err=result.get("structuredContent",{})
+        evidence={"error":err,"files":files,"limit":size}
+        assert result.get("isError") and err.get("code")=="internal",evidence
+        entries=[f for f in files if f.endswith(".jsonl")]
+        assert len(entries)==1 and files[entries[0]]==size,evidence
+        assert err["message"].startswith("append to _inbox/"+entries[0]+": "),evidence
+        assert err["message"].endswith(f"(os error {errno.EFBIG})"),evidence
+        markers=[f for f in files if re.fullmatch(r"\.[0-7][0-9A-HJKMNP-TV-Z]{25}\.pending",f)]
+        assert len(markers)==1 and files[markers[0]]==0,evidence
+        (root/"observed-short-write").write_text(json.dumps(evidence))
         return
     if expected_error:
         assert result.get("isError") and result["structuredContent"]["code"] == expected_error, result
@@ -567,7 +575,8 @@ fn a_short_mcp_write_cannot_consume_the_correction_or_publish_a_partial_batch() 
                 seen.len()
             ),
             (Some("failed"), 0, 0, 0),
-            "file size limit {limit}"
+            "file size limit {limit}: {}",
+            fs::read_to_string(f.root().join("observed-short-write")).unwrap()
         );
         assert_eq!(f.calls(), 1);
         f.ok(&["ingest", "--catch-up", "--json"]);
@@ -980,4 +989,112 @@ fn desktop_and_hook_wakes_consume_one_daily_and_retry_budget() {
             failing
         );
     }
+}
+
+fn published_repair_fixture(f: &Fixture) -> (PathBuf, Vec<u8>, considered::CorrectionId) {
+    f.ingest();
+    let pinned = lore_lessons::pending(&f.archive, Some(&f.vault), lore_core::now_ms()).unwrap();
+    assert_eq!(pinned.len(), 1);
+    let stopped = f
+        .cmd(&["lessons", "run"])
+        .env("LORE_TEST_LESSON_FAULT", "published")
+        .output()
+        .unwrap();
+    assert_eq!(stopped.status.code(), Some(86));
+    let log = f.log();
+    let id = log[0]["id"].as_str().unwrap();
+    let batch = f
+        .vault
+        .root()
+        .join(inbox::INBOX_DIR)
+        .join(format!("lessons-{id}"));
+    let file = fs::read_dir(batch).unwrap().next().unwrap().unwrap().path();
+    let valid = fs::read(&file).unwrap();
+    fs::write(&file, b"{\"id\":").unwrap();
+    (file, valid, pinned.into_iter().next().unwrap())
+}
+
+#[test]
+fn unrelated_lessons_run_and_recover_while_a_published_batch_awaits_repair() {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let f = Fixture::new();
+    let (visible, valid, held) = published_repair_fixture(&f);
+    let transcript = f.root().join("claude/projects/-repo/test-session.jsonl");
+    let other = transcript.with_file_name("colors.jsonl");
+    let text = fs::read_to_string(transcript)
+        .unwrap()
+        .replace("test-session", "colors")
+        .replace("msg-", "color-")
+        .replace("pnpm instead of npm", "violet instead of crimson");
+    fs::write(&other, text).unwrap();
+    f.ok(&["ingest", "--file", other.to_str().unwrap(), "--json"]);
+
+    let pending = lore_lessons::pending(&f.archive, Some(&f.vault), lore_core::now_ms()).unwrap();
+    assert!(
+        !pending.contains(&held),
+        "manual Find lessons must leave this correction pinned"
+    );
+    assert_eq!(pending.len(), 1);
+    let stopped = f
+        .cmd(&["ingest", "--catch-up", "--json"])
+        .env("LORE_TEST_LESSON_FAULT", "ready")
+        .output()
+        .unwrap();
+    assert_eq!(stopped.status.code(), Some(86), "{stopped:?}");
+    assert!(String::from_utf8_lossy(&stopped.stderr)
+        .contains(visible.parent().unwrap().to_str().unwrap()));
+    assert_eq!(f.calls(), 2);
+
+    for _ in 0..2 {
+        f.ok(&["ingest", "--catch-up", "--json"]);
+    }
+    assert_eq!(f.calls(), 2);
+    assert_eq!(considered::considered(&f.vault).unwrap(), pending);
+    assert_eq!(fs::read(&visible).unwrap(), b"{\"id\":");
+    let log = f.log();
+    assert_eq!(log[0]["status"], "finished");
+    assert_eq!(log[1]["status"], "ready");
+
+    fs::write(&visible, valid).unwrap();
+    for _ in 0..2 {
+        f.ok(&["ingest", "--catch-up", "--json"]);
+    }
+    assert_eq!(f.calls(), 2);
+    assert_eq!(f.log()[1]["status"], "finished");
+    let ledger = fs::read_to_string(f.vault.lore_dir().join(considered::CONSIDERED_FILE)).unwrap();
+    assert_eq!(ledger.lines().count(), 2);
+    assert_eq!(
+        ledger
+            .lines()
+            .filter(|line| line.contains(held.as_str()))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_pending_repair_reserves_its_corrections_only_in_its_original_vault() {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let f = Fixture::new();
+    let (visible, valid, held) = published_repair_fixture(&f);
+    let (other, _) = Vault::init(&f.root().join("other-vault")).unwrap();
+    let picked = lore_lessons::pending(&f.archive, Some(&other), lore_core::now_ms()).unwrap();
+    assert!(picked.contains(&held));
+    let result = f
+        .cmd(&["lessons", "run", "--json"])
+        .env("LORE_VAULT_DIR", other.root())
+        .output()
+        .unwrap();
+    assert_eq!(parse(&result)["status"], "finished");
+    assert_eq!(considered::considered(&other).unwrap(), picked);
+    assert!(considered::considered(&f.vault).unwrap().is_empty());
+    assert_eq!(fs::read(&visible).unwrap(), b"{\"id\":");
+    fs::write(visible, valid).unwrap();
+    assert_eq!(f.run()["status"], "not_due");
+    assert_eq!(considered::considered(&f.vault).unwrap(), picked);
+    assert_eq!(f.calls(), 2);
 }
