@@ -324,6 +324,8 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
             } else {
                 print_recall(&mut out, &found);
             }
+            let ids = found.notes.iter().map(|r| &r.note.id);
+            let _ = lore_memory::usage::record_matches(&vault, ids);
         }
         Sub::Reindex => {
             let vault = Vault::open(&dir)?;
