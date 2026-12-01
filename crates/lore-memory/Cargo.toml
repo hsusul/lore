@@ -38,5 +38,9 @@ serde_json = "1"
 # computation, no I/O; already in the workspace lock.
 regex = "1"
 
+# Match the pinned WordPiece tokenizer without the Hub or a network transport.
+tokenizers = { version = "=0.23.2", default-features = false, features = ["fancy-regex"] }
+sha2 = "0.10"
+
 [dev-dependencies]
 tempfile = "3"
