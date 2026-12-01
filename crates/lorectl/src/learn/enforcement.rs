@@ -29,43 +29,92 @@ pub(super) fn approve(ops: &mut [VerifiedOp], cwd: &Path, transcript: &Path) {
     if candidates.iter().all(Option::is_none) {
         return;
     }
-    let checked = lore_skills::Roots::from_env().and_then(|roots| {
-        let scan = lore_transcripts::discovery::scan(&roots.claude, &roots.codex);
-        let absent_host = |path: &Path| {
-            // A machine may have only one agent. A missing explicitly configured
-            // home or a missing sessions directory in an installed home is a gap.
-            [
-                ("CLAUDE_CONFIG_DIR", &roots.claude, "projects"),
-                ("CODEX_HOME", &roots.codex, "sessions"),
-            ]
-            .into_iter()
-            .any(|(var, home, subdir)| {
-                path == home.join(subdir)
-                    && std::env::var_os(var).is_none_or(|v| v.is_empty())
-                    && std::fs::symlink_metadata(home)
-                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-            })
-        };
-        if scan.unavailable.iter().any(|p| !absent_host(p))
-            || !scan.files.iter().any(|p| p == transcript)
-        {
-            return None;
-        }
-        let now = OffsetDateTime::now_utc();
-        for path in scan.files {
-            let reader = BufReader::new(File::open(path).ok()?);
-            replay(reader, cwd, now, &mut candidates)?;
-            if candidates.iter().all(Option::is_none) {
-                break;
+    let checked = history(Some(transcript), |reader, now| {
+        replay(reader, now, &mut |event| match event {
+            Observation::Call { at, cwd: dir, call } => {
+                assess(
+                    &mut candidates,
+                    now,
+                    at,
+                    dir.is_some_and(|d| Path::new(d) == cwd),
+                    &call,
+                );
+                Some(())
             }
-        }
-        Some(())
+            Observation::Patch(timestamp) => {
+                for slot in &mut candidates {
+                    if slot
+                        .as_ref()
+                        .is_some_and(|c| c.rule.tool != EnforceTool::Bash)
+                        && OffsetDateTime::parse(timestamp?, &Rfc3339).ok()?
+                            >= now - Duration::days(30)
+                    {
+                        *slot = None;
+                    }
+                }
+                Some(())
+            }
+        })?;
+        Some(candidates.iter().any(Option::is_some))
     });
-    if checked.is_some() {
+    if checked {
         for (v, c) in ops.iter_mut().zip(candidates) {
             v.enforcement = c.filter(|c| c.seen_before && c.seen_recent).map(|c| c.rule);
         }
     }
+}
+
+pub(crate) enum Observation<'a> {
+    Call {
+        at: OffsetDateTime,
+        cwd: Option<&'a str>,
+        call: ToolCall,
+    },
+    Patch(Option<&'a str>),
+}
+
+/// Read the available native files. Approval needs complete discovery and its
+/// receipt. A diagnostic can keep observations from readable files after a gap.
+pub(crate) fn history(
+    receipt: Option<&Path>,
+    mut visit: impl FnMut(BufReader<File>, OffsetDateTime) -> Option<bool>,
+) -> bool {
+    let Some(roots) = lore_skills::Roots::from_env() else {
+        return false;
+    };
+    let scan = lore_transcripts::discovery::scan(&roots.claude, &roots.codex);
+    let absent_host = |path: &Path| {
+        // A machine may have only one agent. A missing explicitly configured
+        // home or a missing sessions directory in an installed home is a gap.
+        [
+            ("CLAUDE_CONFIG_DIR", &roots.claude, "projects"),
+            ("CODEX_HOME", &roots.codex, "sessions"),
+        ]
+        .into_iter()
+        .any(|(var, home, subdir)| {
+            path == home.join(subdir)
+                && std::env::var_os(var).is_none_or(|v| v.is_empty())
+                && std::fs::symlink_metadata(home)
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        })
+    };
+    let mut complete = scan.unavailable.iter().all(|p| absent_host(p));
+    if receipt.is_some_and(|p| !complete || !scan.files.iter().any(|f| f == p)) {
+        return false;
+    }
+    let now = OffsetDateTime::now_utc();
+    for path in scan.files {
+        match File::open(path)
+            .ok()
+            .and_then(|f| visit(BufReader::new(f), now))
+        {
+            Some(true) => {}
+            Some(false) => break,
+            None if receipt.is_some() => return false,
+            None => complete = false,
+        }
+    }
+    complete
 }
 
 fn candidate(value: &Value) -> Option<Candidate> {
@@ -79,13 +128,11 @@ fn candidate(value: &Value) -> Option<Candidate> {
 // Require a tool call in this working directory on each side of the 30-day
 // boundary. Check *all* recent calls for conflicts: a moved worktree or an
 // ambiguous correction must never turn a false positive into a blocking rule.
-fn replay(
+pub(crate) fn replay(
     reader: impl BufRead,
-    cwd: &Path,
     now: OffsetDateTime,
-    candidates: &mut [Option<Candidate>],
+    visitor: &mut impl FnMut(Observation) -> Option<()>,
 ) -> Option<()> {
-    let cutoff = now - Duration::days(30);
     let mut codex_dir = None;
     for line in reader.lines() {
         let line = line.ok()?;
@@ -100,15 +147,14 @@ fn replay(
             }
             continue;
         }
-        let in_cwd = if row["type"] == "assistant" {
+        let cwd = if row["type"] == "assistant" {
             row["cwd"].as_str()
         } else {
             codex_dir.as_deref()
-        }
-        .is_some_and(|dir| Path::new(dir) == cwd);
+        };
         let timestamp = row["timestamp"].as_str();
         let mut visit =
-            |name: &str, input: &Value| observe(name, input, timestamp, in_cwd, now, candidates);
+            |name: &str, input: &Value| observe(name, input, timestamp, cwd, now, visitor);
         match row["type"].as_str() {
             Some("assistant") if row["message"]["role"] == "assistant" => {
                 if let Some(parts) = row["message"]["content"].as_array() {
@@ -139,18 +185,7 @@ fn replay(
             }
             // Event-only patches lack the original apply_patch input.
             Some("event_msg") if p["type"] == "patch_apply_end" => {
-                for slot in candidates.iter_mut() {
-                    if slot
-                        .as_ref()
-                        .is_some_and(|c| c.rule.tool != EnforceTool::Bash)
-                    {
-                        let at =
-                            OffsetDateTime::parse(row["timestamp"].as_str()?, &Rfc3339).ok()?;
-                        if at >= cutoff {
-                            *slot = None;
-                        }
-                    }
-                }
+                visitor(Observation::Patch(timestamp))?;
             }
             _ => {}
         }
@@ -162,9 +197,9 @@ fn observe(
     name: &str,
     input: &Value,
     timestamp: Option<&str>,
-    in_cwd: bool,
+    cwd: Option<&str>,
     now: OffsetDateTime,
-    candidates: &mut [Option<Candidate>],
+    visitor: &mut impl FnMut(Observation) -> Option<()>,
 ) -> Option<()> {
     if name == "multi_tool_use.parallel" {
         for child in input["tool_uses"].as_array()? {
@@ -172,9 +207,9 @@ fn observe(
                 child["recipient_name"].as_str()?,
                 &child["parameters"],
                 timestamp,
-                in_cwd,
+                cwd,
                 now,
-                candidates,
+                visitor,
             )?;
         }
         return Some(());
@@ -203,13 +238,23 @@ fn observe(
         return Some(());
     }
     let at = OffsetDateTime::parse(timestamp?, &Rfc3339).ok()?;
-    let cutoff = now - Duration::days(30);
     if at > now {
         return None;
     }
+    visitor(Observation::Call { at, cwd, call })
+}
+
+fn assess(
+    candidates: &mut [Option<Candidate>],
+    now: OffsetDateTime,
+    at: OffsetDateTime,
+    in_cwd: bool,
+    call: &ToolCall,
+) {
+    let cutoff = now - Duration::days(30);
     for slot in candidates.iter_mut() {
         let Some(c) = slot else { continue };
-        if at >= cutoff && c.rule.check(&call).is_some() {
+        if at >= cutoff && c.rule.check(call).is_some() {
             *slot = None;
             continue;
         }
@@ -223,5 +268,4 @@ fn observe(
             c.seen_recent |= at >= cutoff;
         }
     }
-    Some(())
 }
