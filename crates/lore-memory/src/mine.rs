@@ -164,7 +164,7 @@ pub enum Signal {
 }
 
 impl Signal {
-    /// How `lorectl mem mine --json` and `mine_candidates` name it.
+    /// How `lorectl mem mine --json` names it.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {

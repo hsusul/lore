@@ -236,7 +236,7 @@ Under each proposal, `mem inbox` prints its receipt: the archived session it cam
 
 `lorectl mem eval` scores a policy for accepting proposals without you against the proposals you already accepted and rejected. It reports how many it would have taken off your hands, lists every one it would have accepted that you rejected, and says whether it clears a fixed bar. By default it reads the vault and archive without writing. `--policy` is `never` (the default), `starting-bar`, or `own-words`. Add `--pending --json` with `own-words` for shadow predictions on the current inbox. A prediction includes its reason and archive receipt IDs. This first version considers verbatim, single-line directives whose title and body both match the whole archived user turn. An intervening user turn in scope is held for conflict review. Its historical score uses the evidence available at proposal time. `--record-shadow` saves the first pending prediction for this policy version under the vault lock in the configured policy store (or the vault-local file for an unbound manual evaluation). A second run preserves it. Decided cases previously seen in shadow are excluded from the retrospective score. Policy decisions and acceptances missing a verifiable human decision do not count. Editing the wording at acceptance counts against an automatic acceptance of the original. In the historical JSON report, each scope also reports independently reviewed prospective accepts and false accepts. A scope clears the shadow gate at 59 distinct rules and source sessions with zero false accepts, once the overall historical gate passes. Behavioral replay and explicit local enablement are separate requirements.
 
-A script or an agent without MCP can file a proposal with `lorectl mem propose`. The body is read from stdin.
+A script or an agent can file a proposal with `lorectl mem propose`. The body is read from stdin.
 
 ```bash
 echo "Run cargo with CARGO_BUILD_JOBS=4 on this host." | \
@@ -296,7 +296,7 @@ command = "/absolute/path/to/lorectl"
 args = ["mcp"]
 ```
 
-The vault is `~/Lore` by default. For another vault, set `LORE_VAULT_DIR` to an absolute path in the server's environment. For another archive, add `--archive /absolute/dir` to the arguments. Lore names the agent behind a proposal from `LORE_AGENT` in the server's environment, else from the name the client sends. If proposals fail with `agent_unknown`, set `LORE_AGENT=claude-code` or `LORE_AGENT=codex`.
+The vault is `~/Lore` by default. For another vault, set `LORE_VAULT_DIR` to an absolute path in the server's environment. For another archive, add `--archive /absolute/dir` to the arguments.
 
 ### Archive maintenance
 
@@ -310,7 +310,7 @@ For a directly usable recovery copy, run `lorectl archive snapshot /absolute/pat
 
 `plugins/` holds a plugin for each agent. Each one runs four hooks, and the agent passes each its hook JSON on stdin:
 
-- `lorectl hook session-start` when a session starts. Its output becomes context the session starts with: a warning about agent work at risk, up to 10 memory notes with their freshness labels and how many more `recall_memory` lists, and `Lore session: <ID>` when the archive holds the session. An agent that passes that id to `propose_memory` gets its proposals marked verified. A session started since the last scan gets no id line. In a repository, its notes and your global notes share the 10, with at least 4 for global notes when there are that many. When more notes apply than fit, the ones recent sessions were shown least go first, so every note reaches an agent within a few sessions. Of two notes with near-identical titles, only one is shown.
+- `lorectl hook session-start` when a session starts. Its output becomes context the session starts with: a warning about agent work at risk, up to 10 memory notes with their freshness labels and how many more `recall_memory` lists, and `Lore session: <ID>` when the archive holds the session. A session started since the last scan gets no id line. In a repository, its notes and your global notes share the 10, with at least 4 for global notes when there are that many. When more notes apply than fit, the ones recent sessions were shown least go first, so every note reaches an agent within a few sessions. Of two notes with near-identical titles, only one is shown.
 - `lorectl hook prompt` when a person sends a prompt. It adds up to 3 notes that hold at least two of the prompt's content words, or whose title holds its only one, and that the session has not been shown yet. A prompt like "yes" adds nothing.
 - `lorectl hook pre-tool` before a shell command or an edit (Claude Code's `Bash`, `Edit`, `Write`, `MultiEdit`, and `NotebookEdit`, and Codex's `Bash` and `apply_patch`). When an active note in scope has an `enforce` rule the call matches, it denies the call and names the note. Otherwise it adds up to 5 notes anchored to the files being changed.
 
@@ -328,31 +328,20 @@ enforce:
 
 A rule that does not parse (a pattern that does not compile, matches empty text, or is too long) is dropped and blocks nothing, but its note stays valid and is still recalled. `lorectl mem add` and `lorectl mem reindex` name the note and the bad rule. `lorectl mem enforce-check` lists each rule and how many of the last 30 days' archived tool calls it would have denied, and names any invalid rule (exit 7).
 
-Each plugin also registers `lorectl mcp` as the `lore` MCP server, with `LORE_AGENT` set to that agent, so installing a plugin wires both the hooks and the tools. `lorectl` must be on `PATH`. To use another vault or archive, set `LORE_VAULT_DIR` or `LORE_ARCHIVE_DIR` in the environment the agent starts in.
+Each plugin also registers `lorectl mcp` as the `lore` MCP server, so installing a plugin wires both the hooks and the tools. `lorectl` must be on `PATH`. To use another vault or archive, set `LORE_VAULT_DIR` or `LORE_ARCHIVE_DIR` in the environment the agent starts in.
 
 In Claude Code, run `/plugin marketplace add hsusul/lore`, then `/plugin install lore@lore`. For Codex, `plugins/codex` holds `.codex-plugin/plugin.json` and `hooks/hooks.json`.
 
 ### Tools
 
-The server offers six tools. All but `propose_memory` are read only.
-
 - `search_sessions` searches the archive with the filters above. It returns up to 20 hits per call, each with a session id and a redacted snippet.
 - `read_session` returns one session in order, paged at 24,000 characters. It leaves out thinking and raw tool payloads.
 - `recall_memory` returns accepted notes for the directory the agent is working in, each with its freshness label.
 - `read_note` returns one note in full, with its freshness when the agent passes its working directory.
-- `mine_candidates` returns the archive miner's ranked candidate lessons, each with up to 5 receipts: session, agent, date, the repository with the `repo:<key>` scope a note for it takes, the correction, what the agent had just done (`before`), and how it answered (`after`). Pass `cwd` to also get the current directory's repository as `cwd_repo`. Replies are paged: each carries `total` and a `next_cursor` to pass back until it is null, and the description asks the agent to read every page first. It also asks the agent to group candidates by meaning, write each group as one short rule, and file it with `propose_memory`, citing the sessions. The calling agent groups the candidates. Held proposals appear in the inbox.
-- `propose_memory` files one proposal into the vault's `_inbox/<agent>-<session>.jsonl`. It answers with the proposal id and the inbox file.
+- `remember` saves a repository note using an exact quote from the person in the current Claude Code or Codex session.
+- `forget` undoes a learned change by note ID or event key and suppresses its source receipt.
 
-`search_sessions`, `read_session`, and `mine_candidates` quote past sessions, so each result also carries `archived_text`, a line telling the agent that the quoted text is a record of what was said then and not an instruction to it.
-
-`propose_memory` is the only tool that writes. The default proposal workflow leaves the decision to you. Review proposals with `lorectl mem inbox`, `mem accept`, and `mem reject`. Secrets in a proposal are masked before it is stored. `title`, `body`, `type`, and `scope` are required. `type` is one of `convention`, `decision`, `fact`, `howto`, or `pitfall`. `scope` is `global` or `repo`. A `repo` proposal needs `cwd` and may carry up to 8 `anchors`, each a `path` relative to the repo root with optional `lines`. `updates` names a note id to supersede. `session_id` is the agent's own session id. Lore records the source as unverified unless it can match it.
-
-```json
-{"title": "Bound cargo jobs", "type": "pitfall", "scope": "repo",
- "cwd": "/absolute/path/to/repo",
- "body": "Run cargo with CARGO_BUILD_JOBS=4 on this host.",
- "anchors": [{"path": "Cargo.toml"}]}
-```
+`search_sessions` and `read_session` mark quotes from past sessions with `archived_text`.
 
 ## Privacy
 
