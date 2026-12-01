@@ -529,7 +529,7 @@ fn undo_locked(vault: &Vault, entry: &Value, now: OffsetDateTime) -> Result<Valu
         row["current_path"] = rel.into();
     } else if let Some(deleted) = old {
         vault.git(&["commit", "-q", "-m", &message, "--", &deleted])?;
-        row["undo_commit"] = vault.git(&["rev-parse", "HEAD"])?.trim().into();
+        row["undo_commit"] = verified_undo_revision(vault, entry, id)?;
         row["current_path"] = deleted.into();
         row["reason"] = "recorded the pending deletion of the policy note".into();
     } else {
