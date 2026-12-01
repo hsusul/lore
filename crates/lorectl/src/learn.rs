@@ -4,6 +4,8 @@ mod budget;
 pub(crate) mod catch_up;
 mod context;
 mod provider;
+mod remember;
+pub(crate) use remember::Remember;
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -182,12 +184,24 @@ impl Seen {
 
 pub(crate) fn run(vault: &Path, transcript: &Path, cwd: &Path) -> Result<(), String> {
     let vault = Vault::open(vault).map_err(|e| e.to_string())?;
-    let mut wrote = false;
-    let result = process(&vault, transcript, Some(cwd), None, &mut wrote);
-    if wrote {
-        crate::sync::after_learning(&vault);
+    file_session(&vault, transcript, cwd, None).map(|_| ())
+}
+
+pub(crate) fn file_session(
+    vault: &Vault,
+    transcript: &Path,
+    cwd: &Path,
+    remember: Option<Remember<'_>>,
+) -> Result<bool, String> {
+    if let Some(request) = remember {
+        return request.file(vault, transcript, cwd);
     }
-    result
+    let mut wrote = false;
+    let result = process(vault, transcript, Some(cwd), None, &mut wrote);
+    if wrote {
+        crate::sync::after_learning(vault);
+    }
+    result.map(|()| wrote)
 }
 
 fn learner_lock(vault: &Vault) -> Result<File, String> {
@@ -249,17 +263,7 @@ fn process(
     if end == 0 {
         return Ok(());
     }
-    let mut rows = Vec::new();
-    let mut starts = vec![0];
-    for line in bytes.split_inclusive(|&b| b == b'\n') {
-        let row = if line.iter().all(u8::is_ascii_whitespace) {
-            Value::Null
-        } else {
-            serde_json::from_slice(line).map_err(|_| "invalid complete transcript record")?
-        };
-        rows.push(row);
-        starts.push(starts.last().copied().unwrap_or(0) + line.len());
-    }
+    let (rows, starts) = parse_records(bytes)?;
     let (agent, session) = identity(&rows)?;
     if skip_session == Some(session) {
         return Ok(());
@@ -281,19 +285,7 @@ fn process(
         end
     };
     let after = catch_up::cutoff(&seen)?;
-    let eligible = |row: &Value| -> Result<bool, String> {
-        let timestamp = row["timestamp"].as_str();
-        if !pauses.allows(timestamp)? {
-            return Ok(false);
-        }
-        let Some(cutoff) = after else {
-            return Ok(true);
-        };
-        let at = timestamp
-            .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok())
-            .ok_or("owner turn has no date for the learner cutoff")?;
-        Ok(at > cutoff)
-    };
+    let eligible = |row: &Value| eligible_record(row, &pauses, after);
     let all = owner_blocks(agent, &rows);
     let mut fresh = Vec::new();
     for block in &all {
@@ -316,26 +308,8 @@ fn process(
             context::parts(b, byte)
         })
         .peekable();
-    let mut dirs = Vec::with_capacity(rows.len());
-    let mut dir = None;
-    for row in &rows {
-        if agent == Agent::Codex
-            && matches!(row["type"].as_str(), Some("session_meta" | "turn_context"))
-        {
-            if let Some(next) = row["payload"]["cwd"].as_str() {
-                dir = Some(next);
-            }
-        }
-        dirs.push(if agent == Agent::Claude {
-            row["cwd"].as_str()
-        } else {
-            dir
-        });
-    }
-    let label = match agent {
-        Agent::Claude => "claude-code",
-        Agent::Codex => "codex",
-    };
+    let dirs = row_directories(agent, &rows);
+    let label = agent_label(agent);
     loop {
         let mut batch: Vec<Part<'_>> = Vec::new();
         let mut input = Vec::new();
@@ -375,25 +349,7 @@ fn process(
                 .or_else(|| dirs[batch[0].source.line].map(Path::new))
                 .filter(|p| p.is_absolute())
                 .ok_or("owner turn lacks an absolute repository context")?;
-            let repo = RepoContext::discover(cwd);
-            let mut scopes = BTreeMap::new();
-            for part in &batch {
-                let b = part.source;
-                let location = dirs[b.line].ok_or("owner turn lacks repository context")?;
-                let same = scopes.entry(location).or_insert_with(|| {
-                    let native = Path::new(location);
-                    native == cwd
-                        || (native.is_absolute()
-                            && repo.root().is_some()
-                            && RepoContext::discover(native).root() == repo.root())
-                });
-                if !*same {
-                    return Err("owner turn belongs to another repository".into());
-                }
-                if agent == Agent::Claude && rows[b.line]["sessionId"].as_str() != Some(session) {
-                    return Err("owner turn belongs to another session".into());
-                }
-            }
+            check_sources(agent, session, cwd, &dirs, &rows, &batch)?;
             let query = input
                 .iter()
                 .filter_map(|turn| turn["text"].as_str())
@@ -447,6 +403,96 @@ fn process(
         seen.save(vault)?;
         if rest.peek().is_none() {
             break;
+        }
+    }
+    Ok(())
+}
+
+fn eligible_record(
+    row: &Value,
+    pauses: &crate::pause::Pauses,
+    after: Option<OffsetDateTime>,
+) -> Result<bool, String> {
+    let timestamp = row["timestamp"].as_str();
+    if !pauses.allows(timestamp)? {
+        return Ok(false);
+    }
+    let Some(cutoff) = after else {
+        return Ok(true);
+    };
+    let at = timestamp
+        .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok())
+        .ok_or("owner turn has no date for the learner cutoff")?;
+    Ok(at > cutoff)
+}
+
+fn parse_records(bytes: &[u8]) -> Result<(Vec<Value>, Vec<usize>), String> {
+    let mut rows = Vec::new();
+    let mut starts = vec![0];
+    for line in bytes.split_inclusive(|&b| b == b'\n') {
+        let row = if line.iter().all(u8::is_ascii_whitespace) {
+            Value::Null
+        } else {
+            serde_json::from_slice(line).map_err(|_| "invalid complete transcript record")?
+        };
+        rows.push(row);
+        starts.push(starts.last().copied().unwrap_or(0) + line.len());
+    }
+    Ok((rows, starts))
+}
+
+fn row_directories(agent: Agent, rows: &[Value]) -> Vec<Option<&str>> {
+    let mut dirs = Vec::with_capacity(rows.len());
+    let mut dir = None;
+    for row in rows {
+        if agent == Agent::Codex
+            && matches!(row["type"].as_str(), Some("session_meta" | "turn_context"))
+        {
+            if let Some(next) = row["payload"]["cwd"].as_str() {
+                dir = Some(next);
+            }
+        }
+        dirs.push(if agent == Agent::Claude {
+            row["cwd"].as_str()
+        } else {
+            dir
+        });
+    }
+    dirs
+}
+
+fn agent_label(agent: Agent) -> &'static str {
+    match agent {
+        Agent::Claude => "claude-code",
+        Agent::Codex => "codex",
+    }
+}
+
+fn check_sources(
+    agent: Agent,
+    session: &str,
+    cwd: &Path,
+    dirs: &[Option<&str>],
+    rows: &[Value],
+    batch: &[Part<'_>],
+) -> Result<(), String> {
+    let repo = RepoContext::discover(cwd);
+    let mut scopes = BTreeMap::new();
+    for part in batch {
+        let b = part.source;
+        let location = dirs[b.line].ok_or("owner turn lacks repository context")?;
+        let same = scopes.entry(location).or_insert_with(|| {
+            let native = Path::new(location);
+            native == cwd
+                || (native.is_absolute()
+                    && repo.root().is_some()
+                    && RepoContext::discover(native).root() == repo.root())
+        });
+        if !*same {
+            return Err("owner turn belongs to another repository".into());
+        }
+        if agent == Agent::Claude && rows[b.line]["sessionId"].as_str() != Some(session) {
+            return Err("owner turn belongs to another session".into());
         }
     }
     Ok(())
