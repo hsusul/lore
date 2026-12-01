@@ -93,7 +93,7 @@ pub enum AgentKind {
     Codex,
 }
 
-/// An archived session id, the same string `read_session` takes.
+/// An archived session ID.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SessionId(String);
 
