@@ -22,6 +22,7 @@ mod doctor;
 mod enforce_check;
 mod eval;
 mod exit;
+mod file_lock;
 mod help;
 mod hook;
 mod ingest;
