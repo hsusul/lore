@@ -77,6 +77,11 @@ impl Fixture {
     }
     fn cmd(&self, args: &[&str]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_lorectl"));
+        c.arg("--archive").arg(&self.archive).args(args);
+        self.configure(&mut c);
+        c
+    }
+    fn configure(&self, c: &mut Command) {
         c.current_dir(self.root())
             .env("HOME", self.root())
             .env(
@@ -89,11 +94,7 @@ impl Fixture {
             .env_remove("LORE_LESSON_RUN")
             .env_remove("LORE_TEST_LESSON_FAULT")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .arg("--archive")
-            .arg(&self.archive)
-            .args(args);
-        c
+            .env("GIT_CONFIG_NOSYSTEM", "1");
     }
     fn ok(&self, args: &[&str]) -> Value {
         let o = self.cmd(args).output().unwrap();
@@ -337,54 +338,6 @@ fn due_backup_runs_after_ingest_even_when_there_are_no_candidates() {
 }
 
 #[test]
-fn recovery_uses_the_original_vault_after_a_partial_destination_copy() {
-    if !cfg!(debug_assertions) {
-        return;
-    }
-    let f = Fixture::new();
-    f.ingest();
-    let root = if let Some(path) = std::env::var_os("LORE_TEST_SECOND_VAULT_ROOT") {
-        use std::os::unix::fs::MetadataExt;
-        let root = PathBuf::from(path);
-        assert_ne!(
-            fs::metadata(&root).unwrap().dev(),
-            fs::metadata(&f.archive).unwrap().dev(),
-            "configured vault fixture must be on a different filesystem"
-        );
-        root
-    } else {
-        f.root().to_owned()
-    };
-    let location = tempfile::tempdir_in(root).unwrap();
-    let original = location.path().join("original");
-    let (target, _) = Vault::init(&original).unwrap();
-    let stopped = f
-        .cmd(&["lessons", "run"])
-        .env("LORE_VAULT_DIR", &original)
-        .env("LORE_TEST_LESSON_FAULT", "copied")
-        .output()
-        .unwrap();
-    assert_eq!(stopped.status.code(), Some(86), "{stopped:?}");
-    assert!(inbox::proposals(&target).unwrap().0.is_empty());
-    assert!(f.archive.join("lesson-runs.db").is_file());
-    assert!(!target.lore_dir().join("lesson-runs.db").exists());
-    let parked = location.path().join("offline");
-    fs::rename(&original, &parked).unwrap();
-    let blocked = f.cmd(&["lessons", "run"]).output().unwrap();
-    assert!(!blocked.status.success());
-    assert!(!original.exists());
-    assert!(inbox::proposals(&f.vault).unwrap().0.is_empty());
-    assert_eq!(f.log()[0]["status"], "ready");
-    fs::rename(parked, &original).unwrap();
-    assert_eq!(f.run()["status"], "not_due");
-    assert_eq!(f.calls(), 1);
-    assert_eq!(inbox::proposals(&target).unwrap().0.len(), 1);
-    assert!(inbox::proposals(&f.vault).unwrap().0.is_empty());
-    assert!(considered::considered(&f.vault).unwrap().is_empty());
-    assert_eq!(considered::considered(&target).unwrap().len(), 1);
-}
-
-#[test]
 fn catch_up_recovers_a_withdrawal_committed_before_its_callback() {
     let f = Fixture::new();
     let repo = f.root().join("project");
@@ -435,4 +388,81 @@ fn catch_up_recovers_a_withdrawal_committed_before_its_callback() {
     assert_eq!(in_scope(), 0);
     f.ok(&["ingest", "--catch-up", "--json"]);
     assert_eq!(in_scope(), 0);
+}
+
+#[test]
+fn recovery_uses_the_original_vault_after_a_partial_destination_copy() {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let f = Fixture::new();
+    f.ingest();
+    let root = if let Some(path) = std::env::var_os("LORE_TEST_SECOND_VAULT_ROOT") {
+        use std::os::unix::fs::MetadataExt;
+        let root = PathBuf::from(path);
+        assert_ne!(
+            fs::metadata(&root).unwrap().dev(),
+            fs::metadata(&f.archive).unwrap().dev(),
+            "configured vault fixture must be on a different filesystem"
+        );
+        root
+    } else {
+        f.root().to_owned()
+    };
+    let location = tempfile::tempdir_in(root).unwrap();
+    let original = location.path().join("original");
+    let (target, _) = Vault::init(&original).unwrap();
+    let stopped = f
+        .cmd(&["lessons", "run"])
+        .env("LORE_VAULT_DIR", &original)
+        .env("LORE_TEST_LESSON_FAULT", "copied")
+        .output()
+        .unwrap();
+    assert_eq!(stopped.status.code(), Some(86), "{stopped:?}");
+    assert!(inbox::proposals(&target).unwrap().0.is_empty());
+    assert!(f.archive.join("lesson-runs.db").is_file());
+    assert!(!target.lore_dir().join("lesson-runs.db").exists());
+    let parked = location.path().join("offline");
+    fs::rename(&original, &parked).unwrap();
+    let blocked = f.cmd(&["lessons", "run"]).output().unwrap();
+    assert!(!blocked.status.success());
+    assert!(!original.exists());
+    assert!(inbox::proposals(&f.vault).unwrap().0.is_empty());
+    assert_eq!(f.log()[0]["status"], "ready");
+    fs::rename(parked, &original).unwrap();
+    assert_eq!(f.run()["status"], "not_due");
+    assert_eq!(f.calls(), 1);
+    assert_eq!(inbox::proposals(&target).unwrap().0.len(), 1);
+    assert!(inbox::proposals(&f.vault).unwrap().0.is_empty());
+    assert!(considered::considered(&f.vault).unwrap().is_empty());
+    assert_eq!(considered::considered(&target).unwrap().len(), 1);
+}
+
+#[test]
+fn desktop_and_hook_wakes_consume_one_daily_and_retry_budget() {
+    for failing in [false, true] {
+        let f = Fixture::new();
+        f.ingest();
+        if failing {
+            fs::write(f.root().join("fail"), "").unwrap();
+        }
+        let desktop = || {
+            let mut command = lore_lessons::automatic_command(
+                Path::new(env!("CARGO_BIN_EXE_lorectl")),
+                &f.archive,
+                &f.vault,
+            );
+            f.configure(&mut command);
+            command.output().unwrap()
+        };
+        assert_eq!(desktop().status.success(), !failing);
+        f.ok(&["ingest", "--catch-up", "--json"]);
+        assert_eq!(parse(&desktop())["status"], "not_due");
+        assert_eq!(f.calls(), 1);
+        assert_eq!(f.log().as_array().unwrap().len(), 1);
+        assert_eq!(
+            considered::considered(&f.vault).unwrap().is_empty(),
+            failing
+        );
+    }
 }
