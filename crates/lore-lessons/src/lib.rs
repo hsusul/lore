@@ -257,6 +257,27 @@ fn lorectl_in(own: Option<&Path>, dirs: &[PathBuf]) -> Option<PathBuf> {
         .or_else(|| find("lorectl", dirs))
 }
 
+/// Resolve the same CLI for the desktop timer and a manual provider's MCP server.
+pub fn installed_cli() -> Result<PathBuf, String> {
+    let Found { dirs, .. } = found()?;
+    let own = std::env::current_exe().ok();
+    lorectl_in(own.as_deref().and_then(Path::parent), &dirs)
+        .ok_or_else(|| "lorectl is missing. Install the standalone CLI.".to_owned())
+}
+
+/// A desktop automatic wake enters the exact CLI scheduler used by hook catch-up.
+pub fn automatic_command(cli: &Path, archive: &Path, vault: &Vault) -> Command {
+    let mut command = Command::new(cli);
+    command
+        .arg("--archive")
+        .arg(archive)
+        .arg("--vault")
+        .arg(vault.root())
+        .args(["lessons", "run", "--json"])
+        .stdin(Stdio::null());
+    command
+}
+
 /// The MCP config that gives a Claude Code run Lore's tools over `archive`,
 /// pinned to the corrections listed in `pinned`.
 fn mcp_config(lorectl: &Path, archive: &Path, pinned: &Path) -> serde_json::Value {
@@ -605,13 +626,7 @@ impl Prepared {
     /// also holds its scratch files.
     pub fn locate(agent: Agent, archive_dir: &Path, model: Option<&str>) -> Result<Self, String> {
         let (binary, home, path) = locate(agent)?;
-        let Found { dirs, .. } = found()?;
-        let label = agent.label();
-        let own = std::env::current_exe()
-            .ok()
-            .and_then(|e| e.parent().map(Path::to_path_buf));
-        let lorectl = lorectl_in(own.as_deref(), &dirs)
-            .ok_or_else(|| format!("lorectl is missing, so {label} cannot reach Lore's tools."))?;
+        let lorectl = installed_cli()?;
         Self::new(
             agent,
             binary,
