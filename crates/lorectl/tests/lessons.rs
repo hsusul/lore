@@ -558,6 +558,122 @@ fn an_enabled_scope_completes_the_headless_learning_cycle() {
 }
 
 #[test]
+fn headless_settings_preserve_legacy_budgets_and_control_the_next_run() {
+    let f = Fixture::new();
+    assert_eq!(
+        f.ok(&["lessons", "settings", "--json"]),
+        json!({"enabled":true,"agent":"auto"})
+    );
+    let agents = f.ok(&["lessons", "agents", "--json"]);
+    assert_eq!(agents[0]["id"], "claude-code");
+    assert_eq!(agents[1]["id"], "codex");
+    assert!(agents
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|a| a["installed"] == true && a["signed_in"] == true));
+    assert_eq!(f.calls(), 0);
+    let raw = json!({"enabled":true, "agent":"claude-code", "last_run_ms":1,
+        "consecutive_failures":2, "last_attempt_ms":1, "failing_since_ms":1, "future":{"field":42}});
+    let conn = storage::open(&f.archive.join(ARCHIVE_DB_FILENAME)).unwrap();
+    settings::set(&conn, "lessons.auto", &raw.to_string()).unwrap();
+    let before = f.ok(&["lessons", "settings", "--json"]);
+    assert_eq!(before["agent"], "claude-code");
+    let disabled = f.ok(&[
+        "lessons",
+        "settings",
+        "--disable",
+        "--agent",
+        "codex",
+        "--json",
+    ]);
+    assert_eq!(disabled, json!({"enabled":false,"agent":"codex"}));
+    let read = || {
+        serde_json::from_str::<Value>(&settings::get(&conn, "lessons.auto").unwrap().unwrap())
+            .unwrap()
+    };
+    let mut expected = raw.clone();
+    expected["enabled"] = false.into();
+    expected["agent"] = "codex".into();
+    assert_eq!(read(), expected);
+    f.ingest();
+    assert_eq!(f.run()["status"], "disabled");
+    assert_eq!(f.calls(), 0);
+    assert_eq!(
+        f.ok(&["lessons", "settings", "--enable", "--json"])["agent"],
+        "codex"
+    );
+    assert_eq!(f.run()["status"], "finished");
+    assert_eq!(f.log()[0]["agent"], "codex");
+    f.ok(&["lessons", "settings", "--agent", "auto", "--json"]);
+    assert_eq!(f.run()["status"], "not_due");
+    assert_eq!(read()["future"], raw["future"]);
+    assert_eq!(f.calls(), 1);
+}
+
+#[test]
+fn settings_refuse_invalid_data_concurrent_writes_and_an_absent_archive() {
+    let f = Fixture::new();
+    let conn = storage::open(&f.archive.join(ARCHIVE_DB_FILENAME)).unwrap();
+    let raw = r#"{"enabled":"false","consecutive_failures":3}"#;
+    settings::set(&conn, "lessons.auto", raw).unwrap();
+    assert!(!f
+        .cmd(&["lessons", "settings"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    f.ingest();
+    assert!(!f
+        .cmd(&["lessons", "run"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert_eq!(f.calls(), 0);
+    for args in [
+        &["--agent", "unknown"][..],
+        &["--disable", "--enable"],
+        &["--agent"],
+        &["--enable", "--enable"],
+    ] {
+        let mut argv = vec!["lessons", "settings"];
+        argv.extend(args);
+        assert!(!f.cmd(&argv).output().unwrap().status.success());
+        assert_eq!(
+            settings::get(&conn, "lessons.auto").unwrap().as_deref(),
+            Some(raw)
+        );
+    }
+    let lock = lore_core::lock::ScanLock::acquire(&f.archive).unwrap();
+    assert!(!f
+        .cmd(&["lessons", "settings", "--disable"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    drop(lock);
+    assert_eq!(
+        f.ok(&["lessons", "settings", "--disable", "--json"])["enabled"],
+        false
+    );
+    let missing = f.root().join("absent");
+    assert!(!f
+        .cmd(&[
+            "lessons",
+            "settings",
+            "--enable",
+            "--archive",
+            missing.to_str().unwrap()
+        ])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert!(!missing.exists());
+}
+
+#[test]
 fn desktop_and_hook_wakes_consume_one_daily_and_retry_budget() {
     for failing in [false, true] {
         let f = Fixture::new();

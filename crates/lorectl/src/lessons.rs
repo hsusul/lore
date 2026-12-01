@@ -17,6 +17,8 @@ use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+mod settings;
+
 use crate::cli::Invocation;
 use crate::exit::{self, CliError};
 
@@ -26,9 +28,17 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub const USAGE: &str =
     "lorectl lessons run [--json]   Check for new corrections and run when due.\n\
-lorectl lessons log [--json]   Show the 50 most recent attempts and reported costs.\n";
+lorectl lessons log [--json]   Show the 50 most recent attempts and reported costs.\n\
+lorectl lessons settings [--enable|--disable] [--agent auto|claude-code|codex] [--json]\n\
+    Show or change this archive's automatic lesson settings.\n\
+lorectl lessons agents [--json]   Show installed providers and sign-in status.\n";
 
 pub fn run(invocation: &Invocation) -> std::result::Result<u8, CliError> {
+    match invocation.operand.as_deref() {
+        Some("agents") => return settings::agents(invocation.json),
+        Some("settings") => return settings::run(invocation),
+        _ => {}
+    }
     let archive = invocation.archive_dir()?;
     let result = match invocation.operand.as_deref() {
         Some("run") => schedule(
@@ -126,10 +136,7 @@ pub(crate) fn schedule(archive: &Path, vault: &Vault, changed: bool) -> Result<V
         lore_memory::policy_log::recover(vault, now)?;
         lore_memory::policy_log::expire(vault, now)?;
     }
-    let preferences: Value = lore_core::settings::get(&conn, "lessons.auto")?
-        .map(|raw| serde_json::from_str(&raw))
-        .transpose()?
-        .unwrap_or_default();
+    let preferences = settings::load(&conn)?;
     if preferences["enabled"].as_bool() == Some(false) {
         return Ok(json!({"status":"disabled"}));
     }
