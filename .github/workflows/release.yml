@@ -106,7 +106,9 @@ jobs:
           version="${GITHUB_REF_NAME}"
           name="lorectl-${version}-${{ matrix.target }}"
           mkdir -p "dist/${name}"
-          cp "target/${{ matrix.target }}/release/lorectl" README.md LICENSE "dist/${name}/"
+          cp "target/${{ matrix.target }}/release/lorectl" "dist/${name}/lore"
+          ln -s lore "dist/${name}/lorectl"
+          cp README.md LICENSE scripts/install-cli.sh "dist/${name}/"
           cd dist
           tar -czf "${name}.tar.gz" "${name}"
           if command -v sha256sum >/dev/null; then

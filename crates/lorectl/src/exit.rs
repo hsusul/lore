@@ -66,6 +66,8 @@ pub const NOTE_REFUSED: u8 = 7;
 /// echo is the user's own argv, which they just typed.
 #[derive(Debug, thiserror::Error)]
 pub enum CliError {
+    #[error(transparent)]
+    Backup(#[from] lore_core::backup::BackupError),
     /// The command line could not be understood.
     #[error("{0}")]
     Usage(String),
@@ -194,7 +196,7 @@ pub fn exit_code(error: &CliError) -> u8 {
         | CliError::NotATerminal(_) => USAGE,
         CliError::Storage(error) => storage_exit_code(error),
         CliError::Lock(error) => lock_exit_code(error),
-        CliError::Scan(_) => SCAN_FAILED,
+        CliError::Scan(_) | CliError::Backup(_) => SCAN_FAILED,
         CliError::NotARepository => NOT_A_REPO,
         // Reading the persisted roots is an archive read. Delegate the wrapped
         // storage failure so a too-new schema still reports as one, rather than

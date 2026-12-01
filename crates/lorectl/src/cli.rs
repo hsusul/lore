@@ -21,6 +21,8 @@ use crate::exit::CliError;
 /// Every variant here is a promise about the *surface*, not the behaviour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
+    /// Maintain an existing archive.
+    Archive,
     /// First run: the vault, a scan of recent sessions, and their lessons.
     Init,
     /// Ingest new agent sessions into the archive.
@@ -49,6 +51,7 @@ pub enum Command {
 
 /// Every command, in the order `--help` lists them.
 pub const COMMANDS: &[Command] = &[
+    Command::Archive,
     Command::Init,
     Command::Scan,
     Command::Ingest,
@@ -68,6 +71,7 @@ impl Command {
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
+            Command::Archive => "archive",
             Command::Init => "init",
             Command::Scan => "scan",
             Command::Ingest => "ingest",
@@ -87,6 +91,7 @@ impl Command {
     #[must_use]
     pub fn summary(self) -> &'static str {
         match self {
+            Command::Archive => "Manage archive backups, source roots, and session removal",
             Command::Init => "First run: make the vault, scan recent sessions, show lessons",
             Command::Scan => "Ingest new agent sessions into the archive",
             Command::Ingest => "Ingest one transcript (--file) or catch up (--catch-up)",
@@ -107,7 +112,8 @@ impl Command {
     #[must_use]
     pub fn is_implemented(self) -> bool {
         match self {
-            Command::Init
+            Command::Archive
+            | Command::Init
             | Command::Scan
             | Command::Ingest
             | Command::Search
@@ -134,7 +140,7 @@ impl Command {
             Command::Inspect => Some("SESSION_ID"),
             Command::Hook => Some("EVENT"),
             Command::Skills => Some("SUBCOMMAND"),
-            Command::Mem => Some("SUBCOMMAND"),
+            Command::Mem | Command::Archive => Some("SUBCOMMAND"),
             Command::Init
             | Command::Scan
             | Command::Ingest
@@ -292,6 +298,13 @@ where
                         .collect();
                 }
             }
+            Value(value) if command == Some(Command::Archive) => {
+                rest.push(
+                    value
+                        .into_string()
+                        .map_err(|_| CliError::Usage("archive operands must be UTF-8".into()))?,
+                );
+            }
             other => return Err(usage(other.unexpected())),
         }
     }
@@ -445,8 +458,8 @@ mod tests {
         assert_eq!(
             implemented,
             [
-                "init", "scan", "ingest", "status", "inspect", "search", "hook", "mcp", "skills",
-                "mem", "connect", "report"
+                "archive", "init", "scan", "ingest", "status", "inspect", "search", "hook", "mcp",
+                "skills", "mem", "connect", "report"
             ]
         );
     }

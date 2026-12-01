@@ -67,7 +67,9 @@ Memory (lorectl mem <SUBCOMMAND> [--vault <DIR>]):
                       instead (implies --replies)
     eval              Score a policy for accepting proposals without you
                       against your own accepts and rejects; writes nothing
-                      [--policy never|starting-bar, default never] [--json]
+                      [--policy never|starting-bar|own-words, default never] [--json]
+                      --pending: predict undecided proposals with own-words
+                      --record-shadow: save the first pending prediction for evaluation
     enforce-check     Each active note's `enforce` rule, and how many of the
                       archive's tool calls from the last 30 days it would
                       have denied, with examples; writes nothing. Names
