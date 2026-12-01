@@ -47,6 +47,7 @@ pub enum Command {
     Mem,
     /// Whether Claude Code and Codex are connected to Lore, and how to.
     Connect,
+    Install,
     Lessons,
 }
 
@@ -64,6 +65,7 @@ pub const COMMANDS: &[Command] = &[
     Command::Skills,
     Command::Mem,
     Command::Connect,
+    Command::Install,
     Command::Lessons,
     Command::Report,
 ];
@@ -87,6 +89,7 @@ impl Command {
             Command::Mem => "mem",
             Command::Lessons => "lessons",
             Command::Connect => "connect",
+            Command::Install => "install",
         }
     }
 
@@ -109,6 +112,7 @@ impl Command {
             Command::Lessons => {
                 "Configure automatic lessons, check what is due, and read the run log"
             }
+            Command::Install => "Connect installed agents to Lore hooks and MCP",
             Command::Connect => "Show whether Claude Code and Codex use Lore, and how to connect",
         }
     }
@@ -130,6 +134,7 @@ impl Command {
             | Command::Skills
             | Command::Mem
             | Command::Lessons
+            | Command::Install
             | Command::Connect
             | Command::Report => true,
         }
@@ -154,6 +159,7 @@ impl Command {
             | Command::Status
             | Command::Report
             | Command::Mcp
+            | Command::Install
             | Command::Connect => None,
         }
     }
@@ -407,6 +413,15 @@ where
                             .into(),
                     ));
                 }
+                if command == Command::Install
+                    && (vault.is_some()
+                        || archive.is_some()
+                        || json
+                        || since.is_some()
+                        || no_compact)
+                {
+                    return Err(CliError::Usage("lore install takes no options; set LORE_VAULT_DIR for a custom vault in both Lore and the agent environment".into()));
+                }
                 if apply && command != Command::Connect {
                     return Err(CliError::Usage(
                         "--apply works only with `lorectl connect`".into(),
@@ -511,7 +526,7 @@ mod tests {
             implemented,
             [
                 "archive", "init", "scan", "ingest", "status", "inspect", "search", "hook", "mcp",
-                "skills", "mem", "connect", "lessons", "report"
+                "skills", "mem", "connect", "install", "lessons", "report"
             ]
         );
     }

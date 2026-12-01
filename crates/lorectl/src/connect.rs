@@ -31,6 +31,8 @@
 //! it in Codex, never as connected.
 
 mod apply;
+#[path = "install.rs"]
+pub(crate) mod install;
 
 use std::path::{Path, PathBuf};
 
