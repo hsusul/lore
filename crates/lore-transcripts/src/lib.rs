@@ -3,6 +3,7 @@
 
 mod claude;
 mod codex;
+pub mod discovery;
 mod excerpts;
 
 use serde_json::Value;
