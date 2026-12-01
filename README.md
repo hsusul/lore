@@ -28,7 +28,7 @@ It also checks the skill folders your agents load for duplicates, drift, and bro
 Three rules hold the design together.
 
 - Markdown is the source for notes. Their index can be rebuilt. Back up the session archive, attachment blobs, and proposal history separately.
-- Agents only propose. A person accepts. Agents never get delete.
+- Agents propose. By default you decide what enters the vault. You can enable automatic filing for a scope after its evidence checks pass.
 - Every recalled note says whether the code it points at still matches. A stale note is labelled, not silently served.
 
 ## Get started
@@ -197,9 +197,25 @@ lorectl lessons log --json # recent attempts, correction counts and reported USD
 
 Concurrent hooks and vaults share one runner per archive. The run journal, pinned corrections, and private provider scratch live beside the archive. Publication copies the completed batch to a hidden directory on the original vault's filesystem and exposes it with a single rename. Recovery defers if that vault is unavailable. An invocation targeting another vault cannot redirect the batch. Proposals appear together once the agent returns successfully. Failure keeps its corrections eligible for retry after an hour, with at most three failed attempts per 24 hours. The next catch-up recovers interrupted work. A missing provider cost is recorded as `null`. Catch-up also checks the existing backup schedule and archive compaction independently of the lesson schedule.
 
+### Automatic filing by scope
+
+After you bind the SSD decision store, completed lesson runs record predictions in shadow mode. Before binding, lessons still reach the inbox for review. To inspect or change one repository, use its `repo:<key>` value from the evaluation report. Use `global` for cross-repository rules. Enabling or disabling a scope requires a terminal.
+
+```bash
+lorectl mem eval --policy own-words --json
+lorectl mem auto status --scope 'repo:<key>'
+lorectl mem policy-store '/Volumes/990 Pro/Lore/policy'  # existing SSD directory
+lorectl mem auto enable --scope 'repo:<key>' --replay evidence.json
+lorectl mem auto disable --scope 'repo:<key>'
+```
+
+Enabling requires an explicitly configured, reachable policy store. Filing waits for that store when its volume is unavailable. Enabling also requires passing historical and prospective gates for the current policy and a held-out behavioral replay. The evidence JSON contains `scope`, `policy_version` from the evaluation, `exception_cases` as a list of case IDs, and `report` as the complete JSON output of `lore-replay report --json`. Include measured `none` and `lore` arms for each case. Lore checks for a reduction in repeated mistakes on the ordinary cases, checks each exception for regressions, and rejects overlapping evaluation cases. The activation audit retains the report digest and gate counts.
+
+A fresh proposal with a verbatim standing instruction uses the complete user turn as both title and body and cites mined `receipt_ids` separately. Lore independently resolves those corrections from the archive immediately before filing. A pinned batch can cite a correction from either host. The proposal retains the filing agent and the note cites the archived source agent. Narrative proposals remain reviewable. A policy version change returns the scope to shadow. Enabling a scope leaves earlier shadow predictions in place.
+
 ### The inbox and review
 
-Agents do not write notes. They file proposals into the vault's `_inbox/`, which git ignores. Lore redacts secrets in a proposal's title, body, and anchor paths before it is stored. A person reviews the inbox.
+Agents file proposals into the vault's `_inbox/`, which git ignores. Lore redacts secrets in titles, bodies, and anchor paths before storing proposals. Review them by hand or enable automatic filing for a qualifying scope.
 
 ```bash
 lorectl mem inbox                          # pending proposals
@@ -211,7 +227,7 @@ lorectl mem retire <NOTE> --reason "<TEXT>"
 
 `mem accept`, `mem retire`, and `lorectl init --review` run only with a terminal on stdin. An agent's shell tool, such as Claude Code's, runs a command without one, so there they exit 1 and write nothing. This keeps an agent from accepting its own proposal by accident; it is not a lock, since an agent that asks for a terminal, or runs `mem add`, can still get past it.
 
-Suspend a note with `mem contest <NOTE> --scope global|repo:<key> --reason <TEXT>`. A global note can be suspended in one repository and continue to apply elsewhere. To restore delivery, run `mem resolve-contest` with the same note, scope and a reason. Both commands require a terminal. The note records contested scopes in its frontmatter and the reason in its timeline. Session start, prompt recall, anchored edit hints, MCP and tool enforcement honor these scopes after reindexing and while the archive is offline. When a possible rewording cannot be ruled out, proposals in an overlapping scope stay in review.
+Suspend a note with `mem contest <NOTE> --scope global|repo:<key> --reason <TEXT>`. A contest remains effective until you resolve it. The 14-day limit applies to non-interactive undo of a policy filing. A global note can be suspended in one repository and continue to apply elsewhere. To restore delivery, run `mem resolve-contest` with the same note, scope and a reason. Both commands require a terminal. The note records contested scopes in its frontmatter and the reason in its timeline. Session start, prompt recall, anchored edit hints, MCP and tool enforcement honor these scopes after reindexing and while the archive is offline. When a possible rewording cannot be ruled out, proposals in an overlapping scope stay in review.
 
 `mem contest-sync` reconciles complete, archived human withdrawals in an identified repository. The exact instruction `Stop applying Lore note <ID> in this repository.` names the note and scope. `Stop applying this rule: <exact note title>` also requires delivery or enforcement of that note in the same session before the withdrawal. Ambiguous titles stay unchanged. An explicit resolution takes precedence over earlier receipts.
 

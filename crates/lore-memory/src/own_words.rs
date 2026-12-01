@@ -11,7 +11,7 @@ use crate::mine::{Candidate, Limits, Signal};
 use crate::note::{Note, Scope, Status};
 use crate::repo::repo_key;
 
-pub const VERSION: &str = "own-words/3";
+pub const VERSION: &str = "own-words/4";
 
 #[derive(Debug)]
 pub struct Prediction {
@@ -84,7 +84,7 @@ fn receipts(db: &Connection, p: &Proposal, until: i64) -> rusqlite::Result<Vec<R
         params![
             format!("\"{}\"", p.title.replace('"', "\"\"")),
             p.title,
-            p.agent.as_str(),
+            p.source_agent.unwrap_or(p.agent).as_str(),
             p.session.as_str(),
             until
         ],
@@ -274,6 +274,15 @@ pub fn predict(db: Option<&Connection>, p: &Proposal, until: i64, notes: &[Note]
             "segment":r.segment,"repo":repo_key(&r.repo).map(|k| k.as_str().to_owned()),
             "correction_id": CorrectionId::of(&candidate).as_str()}),
         );
+    }
+    if !p.receipt_ids.iter().all(|id| {
+        result
+            .receipts
+            .iter()
+            .any(|r| r["correction_id"] == id.as_str())
+    }) {
+        result.reason = "a cited correction does not match the archived rule and scope";
+        return result;
     }
     if p.scope == Scope::Global {
         if !(rule.starts_with("in every repository, ") || rule.starts_with("in all repositories, "))

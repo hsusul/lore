@@ -347,6 +347,8 @@ fn propose_schema() -> Value {
             "cwd": { "type": "string",
                 "description": "Absolute path you are working in. Required for scope repo, \
     unless session_id names an archived session and there are no anchors." },
+            "receipt_ids":{"type":"array","maxItems":64,"uniqueItems":true,"items":{"type":"string","pattern":"^cr-[0-9a-f]{16}$"},
+              "description":"Stable correction_id values from mine_candidates, preserved separately from the note text."},
             "anchors": { "type": "array", "maxItems": PROPOSE_MAX_ANCHORS, "items": {
                 "type": "object",
                 "properties": {
@@ -831,8 +833,8 @@ fn open_vault() -> Result<Vault, Value> {
 
 /// File a note in the vault inbox for a person to review. A `session_id` the
 /// archive holds for this agent is stored as its archive id and marked
-/// verified; one it holds for another agent is refused; any other is stored
-/// as given. Without `session_id`, the session is the connection's `mcp-<ULID>`.
+/// verified. Another host's session needs a matching correction in this run's
+/// pinned source manifest. Without a session, use the connection's `mcp-<ULID>`.
 fn propose_memory(ctx: &Ctx, arguments: &Value) -> Result<Value, Value> {
     let unknown = "cannot tell which agent is calling";
     let agent = ctx
@@ -866,18 +868,60 @@ fn propose_memory(ctx: &Ctx, arguments: &Value) -> Result<Value, Value> {
     }
     .and_then(|id| SessionId::parse(id).ok())
     .ok_or_else(|| invalid_argument("session_id", "must be letters, digits, `.`, `_`, `-`"))?;
+    let batch = std::env::var_os("LORE_LESSON_RUN")
+        .map(|raw| {
+            NoteId::parse(&raw.to_string_lossy())
+                .map_err(|e| tool_error("internal", e, INTERNAL_FIX))
+        })
+        .transpose()?;
+    let receipt_ids = Proposal::receipt_ids(arguments.get("receipt_ids"))
+        .map_err(|e| invalid_argument("receipt_ids", &e.to_string()))?;
+    if !receipt_ids.is_empty() {
+        if let Some(path) = std::env::var_os(CANDIDATES_FILE_ENV) {
+            let pinned = considered::read_ids(Path::new(&path))
+                .map_err(|e| tool_error("internal", e, INTERNAL_FIX))?;
+            if !receipt_ids.iter().any(|id| pinned.contains(id)) {
+                return Err(invalid_argument(
+                    "receipt_ids",
+                    "at least one cited correction must be new in this pinned run",
+                ));
+            }
+        }
+    }
     let owner = (arguments.get("session_id"))
         .and_then(|_| archived_session(&ctx.archive_dir, session.as_str()));
     let source_verified = owner.is_some();
-    // The repository the archive recorded for this agent's session, so a
-    // repo-scoped proposal need not read the working tree at all.
-    let recorded = (owner.as_ref())
-        .filter(|owner| owner.agent_id == agent.as_str())
+    let mut source_agent = None;
+    if let (Some(run), Some(owner)) = (&batch, &owner) {
+        if owner.agent_id != agent.as_str() && !receipt_ids.is_empty() {
+            let path = ctx
+                .archive_dir
+                .join("lesson-runs")
+                .join(run.as_str())
+                .join("find-lessons.candidates.txt");
+            let pins = std::fs::read_to_string(path)
+                .map_err(|e| tool_error("internal", e, INTERNAL_FIX))?;
+            let matched = pins
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .any(|row| {
+                    row["session"] == owner.archive_id
+                        && receipt_ids.iter().any(|id| row["id"] == id.as_str())
+                });
+            if matched {
+                source_agent = AgentKind::parse(&owner.agent_id).ok();
+            }
+        }
+    }
+    let recorded = owner
+        .as_ref()
         .and_then(|owner| recorded_repo(&ctx.archive_dir, &owner.archive_id));
     let session = match owner {
         None => session,
-        Some(owner) if owner.agent_id == agent.as_str() => SessionId::parse(&owner.archive_id)
-            .map_err(|e| tool_error("internal", e, INTERNAL_FIX))?,
+        Some(owner) if owner.agent_id == agent.as_str() || source_agent.is_some() => {
+            SessionId::parse(&owner.archive_id)
+                .map_err(|e| tool_error("internal", e, INTERNAL_FIX))?
+        }
         Some(owner) => {
             let given = session.as_str();
             let mismatch = format!("session `{given}` was recorded by {}", owner.agent_id);
@@ -920,12 +964,6 @@ fn propose_memory(ctx: &Ctx, arguments: &Value) -> Result<Value, Value> {
         scope = Scope::Repo(key);
     }
     let vault = open_vault()?;
-    let batch = std::env::var_os("LORE_LESSON_RUN")
-        .map(|raw| {
-            NoteId::parse(&raw.to_string_lossy())
-                .map_err(|e| tool_error("internal", e, INTERNAL_FIX))
-        })
-        .transpose()?;
     let private_inbox = batch.as_ref().map(|id| {
         ctx.archive_dir
             .join("lesson-runs")
@@ -945,6 +983,8 @@ fn propose_memory(ctx: &Ctx, arguments: &Value) -> Result<Value, Value> {
         }
     }
     let proposal = Proposal {
+        source_agent,
+        receipt_ids,
         id: NoteId::generate(),
         agent,
         session,

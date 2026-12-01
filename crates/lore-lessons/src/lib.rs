@@ -10,7 +10,7 @@
 //! once the agent finishes. With nothing new, no agent is started. A run that
 //! fails or times out records nothing, so the next one reads them again.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -331,6 +331,14 @@ pub fn pending_in(
     vault: Option<&Vault>,
     now_ms: i64,
 ) -> Result<BTreeSet<CorrectionId>, String> {
+    Ok(pending_sources(conn, vault, now_ms)?.into_keys().collect())
+}
+
+pub fn pending_sources(
+    conn: &rusqlite::Connection,
+    vault: Option<&Vault>,
+    now_ms: i64,
+) -> Result<BTreeMap<CorrectionId, String>, String> {
     let turns = mine::read_turns(conn).map_err(|e| e.to_string())?;
     let seen = vault
         .map(considered::considered)
@@ -338,7 +346,7 @@ pub fn pending_in(
         .map_err(|e| e.to_string())?
         .unwrap_or_default();
     let since = now_ms.saturating_sub(mine::REPLY_WINDOW_MS);
-    Ok(considered::unconsidered(&turns, &seen, since))
+    Ok(considered::unconsidered_sources(&turns, &seen, since))
 }
 
 /// Run `start` on the `pending` corrections: list them in `pinned` for the

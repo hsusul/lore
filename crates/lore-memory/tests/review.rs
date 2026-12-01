@@ -54,6 +54,8 @@ fn new_vault() -> (tempfile::TempDir, Vault) {
 
 fn proposal(id: &str, agent: AgentKind, session: &str, body: &str) -> Proposal {
     Proposal {
+        source_agent: None,
+        receipt_ids: Vec::new(),
         id: NoteId::parse(id).unwrap(),
         agent,
         session: SessionId::parse(session).unwrap(),
