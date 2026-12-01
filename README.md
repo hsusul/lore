@@ -64,7 +64,7 @@ In Claude Code, install the plugin.
 /plugin install lore@lore
 ```
 
-At session end, the hook starts a background learner that reads the transcript and updates repository notes after verifying the quoted receipts. To run the lesson skill yourself, use `/lore:lore-lessons`. To review outstanding proposals in your terminal, run:
+At session end, the hook starts a background learner that reads the transcript and updates repository notes after verifying the quoted receipts. To review outstanding proposals in your terminal, run:
 
 ```bash
 lorectl init --review
@@ -308,9 +308,9 @@ For a directly usable recovery copy, run `lorectl archive snapshot /absolute/pat
 - `lorectl hook prompt` when a person sends a prompt. It adds up to 3 notes that hold at least two of the prompt's content words, or whose title holds its only one, and that the session has not been shown yet. A prompt like "yes" adds nothing.
 - `lorectl hook pre-tool` before a shell command or an edit (Claude Code's `Bash`, `Edit`, `Write`, `MultiEdit`, and `NotebookEdit`, and Codex's `Bash` and `apply_patch`). When an active note in scope has an `enforce` rule the call matches, it denies the call and names the note. Otherwise it adds up to 5 notes anchored to the files being changed.
 
-- `lorectl hook session-end` queues the transcript when the archive is available and wakes a detached ingest worker. A missing transcript path also wakes recovery. A later session start or end reconciles configured roots with committed archive state, including sessions that ended while the SSD was unavailable.
+- `lorectl hook session-end` starts a detached learner for the native transcript. Session start catches up on transcripts missed by an end hook.
 
-The prompt and pre-tool hooks read scoped notes. The session-start hook also wakes ingest recovery. Hook failures exit quietly so the host can continue. Run `lorectl help hook` for the event contract.
+The prompt and pre-tool hooks read scoped notes. Hook failures exit quietly so the host can continue. Run `lorectl help hook` for the event contract.
 
 A note's `enforce` rules are for mechanical lessons whose violation shows in one tool call. Each has a `tool` (`bash` for a shell command, `write` for text written to a file, `path` for the path written), a `pattern` regex, and an optional `unless` regex that exempts a call it also matches. A `write` rule looks only at the lines a call adds: the lines of a `Write` that the file on disk does not already hold, the lines of an `Edit`'s `new_string` not in its `old_string`, and the `+` lines of an `apply_patch`, so rewriting text that is already in a file is never denied:
 
@@ -325,8 +325,6 @@ A rule that does not parse (a pattern that does not compile, matches empty text,
 Each plugin also registers `lorectl mcp` as the `lore` MCP server, with `LORE_AGENT` set to that agent, so installing a plugin wires both the hooks and the tools. `lorectl` must be on `PATH`. To use another vault or archive, set `LORE_VAULT_DIR` or `LORE_ARCHIVE_DIR` in the environment the agent starts in.
 
 In Claude Code, run `/plugin marketplace add hsusul/lore`, then `/plugin install lore@lore`. For Codex, `plugins/codex` holds `.codex-plugin/plugin.json` and `hooks/hooks.json`.
-
-Each plugin also ships the `lore-lessons` skill (`/lore:lore-lessons` in Claude Code). The agent reads every `mine_candidates` page, groups your past corrections by meaning, and files each rule once with its receipts as a proposal. You can review the proposals in a terminal with `lorectl init --review`.
 
 ### Tools
 
@@ -429,7 +427,6 @@ For a comparison run, build Lore at `54eaaac`. Replaying the captured responses 
 ```text
 crates/lore-core/    archive: discovery, parsing, ingest, secret scanning, search, git evidence
 crates/lore-memory/  vault, notes, index, anchors, recall, inbox, review
-crates/lore-lessons/ provider discovery and execution on pinned corrections
 crates/lore-skills/  skill inventory and doctor
 crates/lore-ipc/     shared Rust wire types
 crates/lorectl/      the lorectl command line and MCP server

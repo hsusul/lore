@@ -5,6 +5,5 @@
   "repository": "https://github.com/hsusul/lore",
   "license": "Apache-2.0",
   "hooks": "./hooks/hooks.json",
-  "mcpServers": "./.mcp.json",
-  "skills": "./skills/"
+  "mcpServers": "./.mcp.json"
 }

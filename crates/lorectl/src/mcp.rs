@@ -16,7 +16,7 @@
 //!
 //! Memory notes are different: a person writes them by hand and nothing scans
 //! them, so `recall_memory` and `read_note` pass every title, excerpt, and body
-//! through [`inbox::redact`] on the way out.
+//! through [`lore_memory::redact()`] on the way out.
 //!
 //! `remember` writes via the learner using an owner receipt from the calling native session.
 //! `propose_memory` files a proposal through
@@ -1443,5 +1443,11 @@ fn proposed_anchors(anchors: Option<&Value>) -> Result<Vec<Anchor>, Value> {
 }
 
 fn redact(text: &str) -> Result<String, Value> {
-    inbox::redact(text).map_err(|e| tool_error("internal", e, INTERNAL_FIX))
+    lore_memory::redact(text).map_err(|_| {
+        tool_error(
+            "internal",
+            "the secret scan failed, so nothing was written",
+            INTERNAL_FIX,
+        )
+    })
 }
