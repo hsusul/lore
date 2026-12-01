@@ -26,7 +26,7 @@ pub mod export;
 pub mod folders;
 pub mod forget;
 pub mod git;
-pub mod hash;
+pub use lore_transcripts::hash;
 pub mod ingest;
 pub mod jobs;
 pub mod landing;

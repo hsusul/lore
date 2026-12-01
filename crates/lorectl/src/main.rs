@@ -17,6 +17,7 @@ mod activation;
 mod archive;
 mod cli;
 mod connect;
+mod consolidate;
 mod doctor;
 mod enforce_check;
 mod eval;
