@@ -12,6 +12,8 @@ use crate::exit::{self, CliError};
 
 #[path = "install/cursor.rs"]
 mod cursor;
+#[path = "install/opencode.rs"]
+mod opencode;
 
 type Host = (&'static str, fn(&str) -> Result<bool, String>);
 
@@ -26,6 +28,7 @@ pub(crate) fn run() -> Result<u8, CliError> {
         ("Claude Code", claude),
         ("Codex", codex),
         ("Cursor", cursor::install),
+        ("OpenCode", opencode::install),
     ];
     let mut failures = Vec::new();
     let mut found = false;
