@@ -1,0 +1,33 @@
+class Lore < Formula
+  desc "Learn and recall project notes for coding agents"
+  homepage "https://github.com/hsusul/lore"
+  version "@VERSION@"
+  license "Apache-2.0"
+
+  on_macos do
+    on_arm do
+      url "@RELEASE@/lorectl-@TAG@-aarch64-apple-darwin.tar.gz"
+      sha256 "@aarch64-apple-darwin@"
+    end
+    on_intel do
+      url "@RELEASE@/lorectl-@TAG@-x86_64-apple-darwin.tar.gz"
+      sha256 "@x86_64-apple-darwin@"
+    end
+  end
+
+  on_linux do
+    depends_on arch: :x86_64
+    url "@RELEASE@/lorectl-@TAG@-x86_64-unknown-linux-gnu.tar.gz"
+    sha256 "@x86_64-unknown-linux-gnu@"
+  end
+
+  def install
+    bin.install "lore"
+    bin.install_symlink "lore" => "lorectl"
+  end
+
+  test do
+    assert_match(/\d+\.\d+\.\d+/, shell_output("#{bin}/lore --version"))
+    assert_equal shell_output("#{bin}/lore --version"), shell_output("#{bin}/lorectl --version")
+  end
+end
