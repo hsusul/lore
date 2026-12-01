@@ -28,11 +28,31 @@ fn tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     files
 }
 
+fn init_snapshot_vault(vault: &Path) {
+    let status = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .arg(vault)
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    // Vault commits during init. Disable its detached Git maintenance before
+    // that commit so the fixture can compare the full tree, including .git.
+    let status = std::process::Command::new("git")
+        .arg("-C")
+        .arg(vault)
+        .args(["config", "--local", "maintenance.auto", "false"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    Vault::init(vault).unwrap();
+}
+
 #[test]
 fn rollback_restores_the_entire_original_and_preserves_later_v2_edits() {
     let root = tempfile::tempdir().unwrap();
     let vault = root.path().join("Lore");
-    Vault::init(&vault).unwrap();
+    init_snapshot_vault(&vault);
     fs::write(vault.join(".lore/seen.json"), b"v1 ignored state").unwrap();
     fs::write(vault.join("untracked.md"), b"v1 hand edit").unwrap();
     let original = tree(&vault);
@@ -84,7 +104,7 @@ fn rollback_refuses_foreign_intent_and_linked_alternates() {
 
     let root = tempfile::tempdir().unwrap();
     let vault = root.path().join("Lore");
-    Vault::init(&vault).unwrap();
+    init_snapshot_vault(&vault);
     let original = tree(&vault);
     staging::publish(&vault, |_| Ok(())).unwrap();
     let published = tree(&vault);
