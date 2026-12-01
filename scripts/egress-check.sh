@@ -37,8 +37,7 @@ PACKAGES=(lore-transcripts lore-core lore-memory lore-skills lorectl)
 # Crates that can open an outbound connection and have no local-only purpose:
 # HTTP/WebSocket clients and servers, TLS-for-transport, DNS resolvers, QUIC.
 # Deliberately NOT listed are low-level IO primitives (mio, socket2, tokio,
-# async-io) — they have legitimate non-network uses and appear here anyway via
-# the file watcher on Linux (notify -> mio), so matching them would false-fail.
+# async-io) — they have legitimate non-network uses.
 NET_RE='(^| )(reqwest|hyper|h2|ureq|attohttpc|isahc|curl|surf|trust-dns|hickory|quinn|tonic|native-tls|rustls|warp|axum|actix-web|rocket|tungstenite)( |$)'
 
 echo "== egress check 1: no networking crate in the dependency graphs =="

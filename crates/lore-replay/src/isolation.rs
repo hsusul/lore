@@ -23,8 +23,7 @@ use crate::types::Action;
 /// that is not alphanumeric becomes `-`.
 ///
 /// The replay's folder under `projects/` is a symlink to the run directory.
-/// Lore's discovery never descends a symlinked directory and its watcher sees
-/// only resolved paths, so nothing written there reaches the archive.
+/// Archive discovery skips that symlinked directory.
 #[must_use]
 pub fn project_slug(path: &Path) -> String {
     path.to_string_lossy()
