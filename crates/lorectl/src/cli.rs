@@ -29,6 +29,8 @@ pub enum Command {
     Scan,
     /// Ingest one ended session, or catch up after the archive was away.
     Ingest,
+    /// Learn from a completed native transcript in the current repository.
+    Learn,
     /// Summarize archived agent work against the current repository.
     Status,
     /// Show one archived session in detail.
@@ -58,6 +60,7 @@ pub const COMMANDS: &[Command] = &[
     Command::Init,
     Command::Scan,
     Command::Ingest,
+    Command::Learn,
     Command::Status,
     Command::Inspect,
     Command::Search,
@@ -74,6 +77,7 @@ pub const COMMANDS: &[Command] = &[
 const VAULT_COMMANDS: &[Command] = &[
     Command::Init,
     Command::Mem,
+    Command::Learn,
     Command::Lessons,
     Command::Report,
     Command::Log,
@@ -88,6 +92,7 @@ impl Command {
             Command::Init => "init",
             Command::Scan => "scan",
             Command::Ingest => "ingest",
+            Command::Learn => "learn",
             Command::Status => "status",
             Command::Inspect => "inspect",
             Command::Search => "search",
@@ -110,6 +115,7 @@ impl Command {
             Command::Init => "First run: make the vault, scan recent sessions, show lessons",
             Command::Scan => "Ingest new agent sessions into the archive",
             Command::Ingest => "Ingest one transcript (--file) or catch up (--catch-up)",
+            Command::Learn => "Learn repository notes from one completed agent transcript",
             Command::Status => "Summarize archived work against the current repository",
             Command::Inspect => "Show one archived session in detail",
             Command::Search => "Full-text search across archived sessions",
@@ -135,6 +141,7 @@ impl Command {
             | Command::Init
             | Command::Scan
             | Command::Ingest
+            | Command::Learn
             | Command::Search
             | Command::Inspect
             | Command::Status
@@ -158,6 +165,7 @@ impl Command {
     pub fn operand(self) -> Option<&'static str> {
         match self {
             Command::Search => Some("QUERY"),
+            Command::Learn => Some("TRANSCRIPT"),
             Command::Inspect => Some("SESSION_ID"),
             Command::Hook => Some("EVENT"),
             Command::Skills => Some("SUBCOMMAND"),
@@ -523,8 +531,8 @@ mod tests {
         assert_eq!(
             implemented,
             [
-                "archive", "init", "scan", "ingest", "status", "inspect", "search", "hook", "mcp",
-                "skills", "mem", "connect", "lessons", "report", "log"
+                "archive", "init", "scan", "ingest", "learn", "status", "inspect", "search",
+                "hook", "mcp", "skills", "mem", "connect", "lessons", "report", "log"
             ]
         );
     }
@@ -667,7 +675,7 @@ mod tests {
         assert_eq!(exit::exit_code(&err), USAGE);
         assert_eq!(
             err.to_string(),
-            "--vault works only with `lorectl init`, `lorectl mem`, `lorectl lessons`, `lorectl report`, `lorectl log`"
+            "--vault works only with `lorectl init`, `lorectl mem`, `lorectl learn`, `lorectl lessons`, `lorectl report`, `lorectl log`"
         );
     }
 

@@ -22,6 +22,7 @@ pub fn usage_for(topic: Option<Command>) -> String {
         Some(Command::Skills) => SKILLS_USAGE.to_string(),
         Some(Command::Mcp) => MCP_USAGE.to_string(),
         Some(Command::Hook) => HOOK_USAGE.to_string(),
+        Some(Command::Learn) => "Usage: lorectl learn TRANSCRIPT [--vault DIR]\nRead a Claude Code or Codex transcript and learn notes for the current repository.\n".to_owned(),
         Some(Command::Connect) => CONNECT_USAGE.to_string(),
         Some(Command::Log) => crate::log::USAGE.to_string(),
         Some(Command::Report) => crate::report::USAGE.to_string(),
@@ -96,18 +97,17 @@ Hooks (lorectl hook <EVENT> [--archive <DIR>]):
                       `deny` naming the note. Otherwise prints what
                       pre-edit would. An unreadable vault or a rule that
                       does not parse blocks nothing.
-    session-end       When a session ends, queues the hook JSON's
-                      `transcript_path` in the archive and starts
-                      `lorectl ingest --catch-up` detached, then returns.
-                      With no transcript path it only starts the worker.
-                      session-start starts the same worker after its
-                      output. With no archive database it writes nothing.
+    session-end       Starts a detached learner for the hook JSON's absolute
+                      `transcript_path`. It reads the transcript in place
+                      and can add, update, or retire repository notes.
+                      When an archive exists, the hook also queues the path
+                      and starts `lorectl ingest --catch-up` detached.
+                      session-start also wakes archive catch-up.
     Notes are for `cwd` in the hook JSON on stdin, else the current
     directory. LORE_VAULT_DIR names the vault; otherwise ~/Lore.
-    Run by an agent, not a person. It never scans in the foreground. It
-    writes nothing but the vault's rebuildable index, under .lore/shown/
-    which notes each `session_id` was shown, and one entry per ended
-    session in the archive's ingest-queue/. Every failure, and any other
+    Agents run these hooks. Scans and learning run in the background.
+    Recall records which notes each `session_id` was shown under
+    .lore/shown/ and can rebuild the vault index. Every failure, and any other
     EVENT, exits 0 in silence, so a session never stalls on Lore.
 ";
 
