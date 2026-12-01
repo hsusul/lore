@@ -121,6 +121,9 @@ const SESSION_END: &str = "session-end";
 const PRE_EDIT: &str = "pre-edit";
 const PRE_TOOL: &str = "pre-tool";
 const PROMPT: &str = "prompt";
+const REFRESH_PROMPT_INDEX: &str = "refresh-prompt-index";
+const PROMPT_REFRESH_WORKER: &str = "LORE_PROMPT_REFRESH_WORKER";
+const PENDING_REFRESH: &str = "prompt-refresh.pending";
 
 /// At most this many notes before an edit, in at most this many bytes.
 const EDIT_NOTE_CAP: usize = 5;
@@ -247,6 +250,10 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
             let _ = writeln!(std::io::stdout().lock(), "{reply}");
         } else if let Some(text) = anchored_notes(&input) {
             reply("PreToolUse", &text);
+        }
+    } else if event == REFRESH_PROMPT_INDEX {
+        if std::env::var_os(PROMPT_REFRESH_WORKER).is_some() {
+            run_prompt_refresh();
         }
     } else if event == PROMPT {
         if let Some(text) = prompt_notes(&hook_input()) {
@@ -426,11 +433,29 @@ fn memory_notes(
 /// been shown, or `None` when there are none. See [`PROMPT_NOTE_CAP`].
 fn prompt_notes(input: &HookInput) -> Option<String> {
     let prompt = persons_words(input.prompt.as_deref()?)?;
-    let cwd = input.cwd.clone().or_else(|| std::env::current_dir().ok())?;
     let vault = Vault::open(&vault::resolve_dir(None).ok()?).ok()?;
+    prompt_notes_in(&vault, input, &prompt)
+}
+
+fn prompt_notes_in(vault: &Vault, input: &HookInput, prompt: &str) -> Option<String> {
+    let notes = if vault
+        .lore_dir()
+        .join(lore_memory::index::INDEX_FILE)
+        .is_file()
+    {
+        cached_prompt_notes(vault, input, prompt)
+    } else {
+        None
+    };
+    wake_prompt_index(vault);
+    notes
+}
+
+fn cached_prompt_notes(vault: &Vault, input: &HookInput, prompt: &str) -> Option<String> {
+    let cwd = input.cwd.clone().or_else(|| std::env::current_dir().ok())?;
     let context = worktree::discover(&cwd, WORKTREE_LIMIT).ok()?;
-    let mut shown = Shown::open(&vault, input.session_id.as_deref());
-    let notes = recall::for_prompt(&vault, &prompt, &context, PROMPT_CANDIDATES, |id| {
+    let mut shown = Shown::open(vault, input.session_id.as_deref());
+    let notes = recall::for_prompt(vault, prompt, &context, PROMPT_CANDIDATES, |id| {
         shown.contains(id)
     })
     .ok()?;
@@ -450,6 +475,66 @@ fn prompt_notes(input: &HookInput) -> Option<String> {
     }
     shown.record(ids);
     Some(out)
+}
+
+/// Only one worker per vault scans Markdown. Passing the lock as stdin keeps
+/// it held across spawn and releases it when the detached child exits.
+#[allow(
+    clippy::zombie_processes,
+    reason = "the detached worker outlives the hook"
+)]
+fn wake_prompt_index(vault: &Vault) -> Option<()> {
+    use std::fs::{self, OpenOptions};
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let dir = vault.lore_dir();
+    let mut options = OpenOptions::new();
+    options.create(true).truncate(false).write(true);
+    let lock = match options.open(dir.join("prompt-refresh.lock")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir_all(&dir).ok()?;
+            options.open(dir.join("prompt-refresh.lock")).ok()?
+        }
+        result => result.ok()?,
+    };
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => {
+            // The current scan may have already passed an edit. Ask it to scan
+            // again, or take over if it just released the lock to exit.
+            options.open(dir.join(PENDING_REFRESH)).ok()?;
+            lock.try_lock().ok()?;
+        }
+        Err(fs::TryLockError::Error(_)) => return None,
+    }
+    Command::new(std::env::current_exe().ok()?)
+        .args(["hook", REFRESH_PROMPT_INDEX])
+        .env(vault::VAULT_ENV, vault.root())
+        .env(PROMPT_REFRESH_WORKER, "1")
+        .stdin(Stdio::from(lock))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .ok()?;
+    Some(())
+}
+
+fn run_prompt_refresh() -> Option<()> {
+    use std::os::fd::AsFd;
+
+    let vault = Vault::open(&vault::resolve_dir(None).ok()?).ok()?;
+    let lock = std::fs::File::from(std::io::stdin().as_fd().try_clone_to_owned().ok()?);
+    let pending = vault.lore_dir().join(PENDING_REFRESH);
+    loop {
+        let _ = std::fs::remove_file(&pending);
+        let _ = vault.index();
+        lock.unlock().ok()?;
+        if !pending.exists() || lock.try_lock().is_err() {
+            return Some(());
+        }
+    }
 }
 
 /// The notes anchored to the files the hook JSON says a tool will change, a
@@ -588,6 +673,37 @@ fn count_at_risk(conn: &rusqlite::Connection, repository_id: &str) -> Result<usi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unavailable_repository_still_requests_index_refresh() {
+        let home = tempfile::tempdir().unwrap();
+        let repo = home.path().join("repo");
+        let (vault, _) = Vault::init(&home.path().join("vault")).unwrap();
+        let dir = vault.lore_dir();
+        // Hold the worker lease so each refresh request leaves a pending marker.
+        let lease = std::fs::File::create(dir.join("prompt-refresh.lock")).unwrap();
+        lease.lock().unwrap();
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let (started, entered) = std::sync::mpsc::channel();
+        assert!(worktree::within(&repo, Duration::ZERO, move || {
+            started.send(()).unwrap();
+            let _ = wait.recv();
+        })
+        .is_err());
+        entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        let input = HookInput {
+            cwd: Some(repo),
+            ..HookInput::default()
+        };
+        vault.reindex().unwrap();
+        let pending = dir.join(PENDING_REFRESH);
+        assert!(prompt_notes_in(&vault, &input, "retry migrations").is_none());
+        std::fs::remove_file(&pending).unwrap();
+        std::fs::remove_file(dir.join(lore_memory::index::INDEX_FILE)).unwrap();
+        assert!(prompt_notes_in(&vault, &input, "retry migrations").is_none());
+        assert!(pending.is_file());
+        release.send(()).unwrap();
+    }
 
     #[test]
     fn an_unknown_event_is_silently_accepted() {

@@ -6,6 +6,7 @@ mod context;
 mod enforcement;
 pub(crate) mod migration_baseline;
 mod provider;
+pub(crate) use provider::judge;
 mod remember;
 pub(crate) use remember::Remember;
 
@@ -56,7 +57,7 @@ pub(super) struct VerifiedOp {
     pub source: ReceiptSource,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub(super) struct ReceiptSource {
     turn_id: Option<String>,
     record_id: Option<String>,
@@ -70,7 +71,7 @@ pub(super) struct ReceiptSource {
 }
 
 impl ReceiptSource {
-    fn key(&self, repo: &str, agent: &str, session: &str) -> String {
+    pub(crate) fn key(&self, repo: &str, agent: &str, session: &str) -> String {
         // A physical line moves when a transcript gains a prefix. Keep it only as a locator.
         let record = match &self.record_id {
             Some(id) => json!(["id", id]),
