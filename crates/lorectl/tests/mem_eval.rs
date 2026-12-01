@@ -264,3 +264,70 @@ fn eval_with_archive_verifies_sessions_by_native_id() {
     assert_eq!(report["auto_accepted"], 1);
     assert_eq!(report["agreed"], 1);
 }
+
+#[test]
+fn pending_shadow_has_reasons_and_never_writes_decisions() {
+    let home = decided_home();
+    let decisions = home.path().join("vault/.lore/decisions.jsonl");
+    let before = std::fs::read(&decisions).unwrap();
+    let args = [
+        "mem",
+        "eval",
+        "--policy",
+        "own-words",
+        "--pending",
+        "--json",
+    ];
+    let output = ok(&lorectl(home.path(), &args, ""));
+    let report: serde_json::Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(report["policy_version"], "own-words/1");
+    let rows = report["predictions"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["verdict"], "hold");
+    assert!(rows[0]["reason"].is_string());
+    assert_eq!(before, std::fs::read(decisions).unwrap());
+}
+
+#[test]
+fn recording_freezes_only_pending_predictions_and_scoring_excludes_policy_labels() {
+    let home = decided_home();
+    let args = [
+        "mem",
+        "eval",
+        "--policy",
+        "own-words",
+        "--record-shadow",
+        "--json",
+    ];
+    let pending: serde_json::Value =
+        serde_json::from_str(&ok(&lorectl(home.path(), &args, ""))).unwrap();
+    let pid = pending["predictions"][0]["proposal_id"].as_str().unwrap();
+    let ledger = home.path().join("vault/.lore/own-words-shadow-v1.json");
+    let before = std::fs::read(&ledger).unwrap();
+    ok(&lorectl(home.path(), &args, ""));
+    assert_eq!(std::fs::read(&ledger).unwrap(), before);
+    ok(&person(home.path(), &["mem", "accept", pid]));
+    let score = || -> serde_json::Value {
+        serde_json::from_str(&ok(&lorectl(
+            home.path(),
+            &["mem", "eval", "--policy", "own-words", "--json"],
+            "",
+        )))
+        .unwrap()
+    };
+    assert_eq!(score()["cases"], 3);
+    assert_eq!(score()["scopes"]["global"]["eligible"], false);
+    let path = home.path().join("vault/.lore/decisions.jsonl");
+    let contents = std::fs::read_to_string(&path).unwrap();
+    let mut rows: Vec<serde_json::Value> = contents
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    rows[0]["by"] = serde_json::json!("policy:own-words");
+    std::fs::write(
+        path,
+        rows.iter().map(|v| format!("{v}\n")).collect::<String>(),
+    )
+    .unwrap();
+    assert_eq!(score()["cases"], 2);
+}

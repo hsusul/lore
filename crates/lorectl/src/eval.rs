@@ -12,15 +12,15 @@ use lexopt::prelude::*;
 use lore_core::paths::{self, ARCHIVE_DB_FILENAME};
 use lore_core::{query, storage};
 use lore_memory::eval::{self, Case, Gate, Policy, Report};
-use lore_memory::inbox;
 use lore_memory::policy::StartingBar;
 use lore_memory::vault::{self, Vault};
+use lore_memory::{inbox, own_words, review, shadow};
 use serde_json::json;
 
 use crate::cli::Invocation;
 use crate::exit::{self, CliError};
 
-const POLICIES: &str = "never, starting-bar";
+const POLICIES: &str = "never, starting-bar, own-words";
 
 /// Run `lorectl mem eval`.
 pub fn run(invocation: &Invocation, usage_text: &str) -> Result<u8, CliError> {
@@ -32,6 +32,8 @@ pub fn run(invocation: &Invocation, usage_text: &str) -> Result<u8, CliError> {
         invocation.json,
     );
     let mut archive_dir = invocation.archive.clone();
+    let mut pending = false;
+    let mut record = false;
     while let Some(arg) = parser.next().map_err(|e| usage(e.to_string()))? {
         match arg {
             Short('h') | Long("help") => {
@@ -51,10 +53,26 @@ pub fn run(invocation: &Invocation, usage_text: &str) -> Result<u8, CliError> {
                 archive_dir = Some(PathBuf::from(value));
             }
             Long("json") => json = true,
+            Long("pending") => pending = true,
+            Long("record-shadow") => record = true,
             other => return Err(usage(other.unexpected().to_string())),
         }
     }
     let vault = Vault::open(&vault::resolve_dir(vault_dir.as_deref())?)?;
+    if policy == "own-words" {
+        return own_words_eval(
+            &vault,
+            archive_dir.as_deref(),
+            pending || record,
+            record,
+            json,
+        );
+    }
+    if pending || record {
+        return Err(usage(
+            "--pending and --record-shadow require --policy own-words".into(),
+        ));
+    }
     let cases = eval::cases(&vault)?;
     let policy: Box<dyn Policy> = match policy.as_str() {
         "never" => Box::new(eval::Never),
@@ -70,6 +88,130 @@ pub fn run(invocation: &Invocation, usage_text: &str) -> Result<u8, CliError> {
         report_text(policy.name(), &report, &shortfalls)
     };
     let _ = out.write_all(text.as_bytes());
+    Ok(exit::OK)
+}
+
+struct OwnWordsAccepts(BTreeSet<String>);
+
+impl Policy for OwnWordsAccepts {
+    fn name(&self) -> &'static str {
+        "own-words"
+    }
+
+    fn decide(&self, p: &inbox::Proposal, _: &[&inbox::Proposal]) -> eval::Verdict {
+        if self.0.contains(p.id.as_str()) {
+            eval::Verdict::Accept
+        } else {
+            eval::Verdict::Hold
+        }
+    }
+}
+
+fn own_words_eval(
+    vault: &Vault,
+    archive: Option<&Path>,
+    pending: bool,
+    record: bool,
+    json_output: bool,
+) -> Result<u8, CliError> {
+    let archive = paths::archive_dir(archive)?;
+    let db = match storage::open_read_only(&archive.join(ARCHIVE_DB_FILENAME)) {
+        Ok(conn) => Some(conn),
+        Err(storage::StorageError::ArchiveMissing) => None,
+        Err(error) => return Err(error.into()),
+    };
+    let lock = if record { Some(vault.lock()?) } else { None };
+    let transaction = db
+        .as_ref()
+        .map(|db| db.unchecked_transaction())
+        .transpose()
+        .map_err(storage::StorageError::from)?;
+    let conn = transaction.as_deref();
+    let mut shadow = shadow::Shadow::read(vault)?;
+    let humans = if pending {
+        vec![]
+    } else {
+        shadow::human_cases(vault, eval::cases(vault)?)?
+    };
+    let cases: Vec<_> = humans
+        .iter()
+        .filter(|(c, _)| !shadow.has_observation(&c.proposal))
+        .map(|(c, _)| c.clone())
+        .collect();
+    let mut changed = false;
+    let pending_proposals = if pending {
+        review::inbox(vault)?.proposals
+    } else {
+        vec![]
+    };
+    let active: Vec<_> = if pending {
+        vault.notes()?.into_iter().map(|(_, note)| note).collect()
+    } else {
+        vec![]
+    };
+    let mut accepted = BTreeSet::new();
+    let mut rows = Vec::new();
+    let now = time::OffsetDateTime::now_utc();
+    for p in cases
+        .iter()
+        .map(|c| &c.proposal)
+        .chain(pending_proposals.iter())
+    {
+        let at = if pending { now } else { p.proposed_at };
+        let until = i64::try_from(at.unix_timestamp_nanos() / 1_000_000).unwrap_or(i64::MAX);
+        let mut prediction = own_words::predict(conn, p, until, &active);
+        if !pending && prediction.verdict == "accept" {
+            let old = own_words::historical_notes(vault, at)?;
+            prediction = own_words::predict(conn, p, until, &old);
+        }
+        if prediction.verdict == "accept" {
+            accepted.insert(p.id.as_str().to_owned());
+        }
+        let row = prediction.json(p);
+        if record {
+            changed |= shadow.observe(p, row.clone(), now);
+        }
+        rows.push(row);
+    }
+    if let Some(lock) = lock.as_ref().filter(|_| changed) {
+        shadow.save_locked(vault, lock)?;
+    }
+    let mut output = std::io::stdout().lock();
+    let mut value = json!({"policy":"own-words", "policy_version":own_words::VERSION});
+    if !pending {
+        let report = eval::score(&OwnWordsAccepts(accepted), &cases);
+        let shortfalls = report.shortfalls(&Gate::default());
+        value = report_json("own-words", &report, &shortfalls);
+        value["scopes"] = shadow.score(&humans, shortfalls.is_empty());
+        if !json_output {
+            let _ = write!(output, "{}", report_text("own-words", &report, &shortfalls));
+            if let Some(scopes) = value["scopes"].as_object() {
+                for (scope, readiness) in scopes {
+                    let _ = writeln!(
+                        output,
+                        "{}  {}/{} prospective accepts, {} false accepts",
+                        scope,
+                        readiness["shadow_accepts"],
+                        shadow::REQUIRED_ACCEPTS,
+                        readiness["shadow_false_accepts"]
+                    );
+                }
+            }
+        }
+    }
+    if json_output {
+        value["policy_version"] = json!(own_words::VERSION);
+        value["predictions"] = json!(rows);
+        let _ = writeln!(output, "{value}");
+    } else {
+        for row in rows {
+            let _ = writeln!(
+                output,
+                "{} {} {} ({})",
+                row["proposal_id"], row["verdict"], row["scope"], row["reason"]
+            );
+        }
+    }
     Ok(exit::OK)
 }
 
