@@ -526,6 +526,14 @@ fn look(app: &AppHandle) -> Result<AutoLessons, String> {
     let state = app.state::<AppState>();
     let archive = state.archive_dir.clone();
     let vault = lessons::open_vault();
+    let _cross_process = vault
+        .as_ref()
+        .map(|v| {
+            lessons::try_guard(v)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| lessons::BUSY.to_owned())
+        })
+        .transpose()?;
     work(
         &state.db,
         lore_core::now_ms,

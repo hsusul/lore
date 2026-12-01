@@ -47,6 +47,7 @@ pub enum Command {
     Mem,
     /// Whether Claude Code and Codex are connected to Lore, and how to.
     Connect,
+    Lessons,
 }
 
 /// Every command, in the order `--help` lists them.
@@ -63,6 +64,7 @@ pub const COMMANDS: &[Command] = &[
     Command::Skills,
     Command::Mem,
     Command::Connect,
+    Command::Lessons,
     Command::Report,
 ];
 
@@ -83,6 +85,7 @@ impl Command {
             Command::Mcp => "mcp",
             Command::Skills => "skills",
             Command::Mem => "mem",
+            Command::Lessons => "lessons",
             Command::Connect => "connect",
         }
     }
@@ -103,6 +106,7 @@ impl Command {
             Command::Mcp => "MCP server on stdin/stdout; run by an agent, not a person",
             Command::Skills => "`ls` every agent skill folder, or `doctor` to report problems",
             Command::Mem => "Memory notes in a git vault; see Memory below",
+            Command::Lessons => "Check whether lessons are due or read the run log",
             Command::Connect => "Show whether Claude Code and Codex use Lore, and how to connect",
         }
     }
@@ -123,6 +127,7 @@ impl Command {
             | Command::Mcp
             | Command::Skills
             | Command::Mem
+            | Command::Lessons
             | Command::Connect
             | Command::Report => true,
         }
@@ -140,7 +145,7 @@ impl Command {
             Command::Inspect => Some("SESSION_ID"),
             Command::Hook => Some("EVENT"),
             Command::Skills => Some("SUBCOMMAND"),
-            Command::Mem | Command::Archive => Some("SUBCOMMAND"),
+            Command::Lessons | Command::Mem | Command::Archive => Some("SUBCOMMAND"),
             Command::Init
             | Command::Scan
             | Command::Ingest
@@ -350,10 +355,13 @@ where
                     ));
                 }
                 if vault.is_some()
-                    && !matches!(command, Command::Init | Command::Mem | Command::Report)
+                    && !matches!(
+                        command,
+                        Command::Init | Command::Mem | Command::Lessons | Command::Report
+                    )
                 {
                     return Err(CliError::Usage(
-                        "--vault works only with `lorectl init`, `lorectl mem`, and \
+                        "--vault works only with `lorectl init`, `lorectl mem`, `lorectl lessons`, and \
                          `lorectl report`"
                             .into(),
                     ));
@@ -459,7 +467,7 @@ mod tests {
             implemented,
             [
                 "archive", "init", "scan", "ingest", "status", "inspect", "search", "hook", "mcp",
-                "skills", "mem", "connect", "report"
+                "skills", "mem", "connect", "lessons", "report"
             ]
         );
     }
@@ -602,7 +610,7 @@ mod tests {
         assert_eq!(exit::exit_code(&err), USAGE);
         assert_eq!(
             err.to_string(),
-            "--vault works only with `lorectl init`, `lorectl mem`, and `lorectl report`"
+            "--vault works only with `lorectl init`, `lorectl mem`, `lorectl lessons`, and `lorectl report`"
         );
     }
 

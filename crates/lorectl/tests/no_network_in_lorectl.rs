@@ -63,6 +63,10 @@ fn cli_source_has_no_network_apis() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut violations = Vec::new();
     scan_dir(&src, &mut violations);
+    scan_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../lore-lessons/src"),
+        &mut violations,
+    );
     assert!(
         violations.is_empty(),
         "lorectl (a surface over the archive) must not reference networking APIs:\n{}",

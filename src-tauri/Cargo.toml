@@ -36,6 +36,7 @@ path = "src/main.rs"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+lore-lessons = { path = "../crates/lore-lessons" }
 lore-core = { path = "../crates/lore-core" }
 lore-ipc = { path = "../crates/lore-ipc" }
 lore-memory = { path = "../crates/lore-memory" }

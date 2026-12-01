@@ -907,6 +907,20 @@ fn propose_memory(ctx: &Ctx, arguments: &Value) -> Result<Value, Value> {
         scope = Scope::Repo(key);
     }
     let vault = open_vault()?;
+    let batch = std::env::var_os("LORE_LESSON_RUN")
+        .map(|raw| {
+            NoteId::parse(&raw.to_string_lossy())
+                .map_err(|e| tool_error("internal", e, INTERNAL_FIX))
+        })
+        .transpose()?;
+    let private_inbox = batch.as_ref().map(|id| {
+        vault
+            .lore_dir()
+            .join("lesson-runs")
+            .join(id.as_str())
+            .join("staged")
+    });
+
     if let Some(Relation::Updates(target)) = &relation {
         vault.find(target.as_str()).map_err(|e| match e {
             VaultError::NotFound(_) => tool_error("note_not_found", e, NOTE_NOT_FOUND_FIX),
@@ -914,7 +928,7 @@ fn propose_memory(ctx: &Ctx, arguments: &Value) -> Result<Value, Value> {
         })?;
     } else {
         let title = string_arg(arguments, "title").unwrap_or_default();
-        if let Some(filed) = already_filed(&vault, &scope, title) {
+        if let Some(filed) = already_filed(&vault, &scope, title, private_inbox.as_deref()) {
             return Err(tool_error("already_filed", filed, ALREADY_FILED_FIX));
         }
     }
@@ -934,7 +948,11 @@ fn propose_memory(ctx: &Ctx, arguments: &Value) -> Result<Value, Value> {
         enforce,
         proposed_at: OffsetDateTime::now_utc(),
     };
-    let written = inbox::propose(&vault, proposal).map_err(|e| match e {
+    let written = match &private_inbox {
+        Some(dir) => inbox::append_in(dir, proposal),
+        None => inbox::propose(&vault, proposal),
+    }
+    .map_err(|e| match e {
         InboxError::Field { field, problem } => invalid_argument(
             if field == "session" {
                 "session_id"
@@ -948,7 +966,8 @@ fn propose_memory(ctx: &Ctx, arguments: &Value) -> Result<Value, Value> {
     })?;
     Ok(json!({
         "proposal_id": written.id.as_str(),
-        "inbox": format!("{}/{}", inbox::INBOX_DIR, written.file_name()),
+        "inbox": batch.as_ref().map_or_else(|| format!("{}/{}", inbox::INBOX_DIR, written.file_name()),
+            |id| format!("{}/lessons-{}/{}", inbox::INBOX_DIR, id.as_str(), written.file_name())) ,
         "session": written.session.as_str(),
         "source_verified": source_verified,
     }))
@@ -960,7 +979,12 @@ fn propose_memory(ctx: &Ctx, arguments: &Value) -> Result<Value, Value> {
 /// see only new corrections, so without this they file a rule again each
 /// time the person repeats it. A vault or inbox that cannot be read hides
 /// nothing: the proposal is filed and review shows both.
-fn already_filed(vault: &Vault, scope: &Scope, title: &str) -> Option<String> {
+fn already_filed(
+    vault: &Vault,
+    scope: &Scope,
+    title: &str,
+    private_inbox: Option<&Path>,
+) -> Option<String> {
     let covers = |other: &Scope| other == scope || *other == Scope::Global;
     let notes = vault.notes().unwrap_or_default();
     let note = notes.iter().find(|(_, note)| {
@@ -972,9 +996,12 @@ fn already_filed(vault: &Vault, scope: &Scope, title: &str) -> Option<String> {
         let id = note.id.as_str();
         return Some(format!("note {id} already says this: {}", note.title));
     }
-    let pending = review::inbox(vault)
+    let mut pending = review::inbox(vault)
         .map(|p| p.proposals)
         .unwrap_or_default();
+    if let Some((proposals, _)) = private_inbox.and_then(|dir| inbox::proposals_in(dir).ok()) {
+        pending.extend(proposals);
+    }
     pending
         .iter()
         .find(|p| covers(&p.scope) && near_identical(&p.title, title))

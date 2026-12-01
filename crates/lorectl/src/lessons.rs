@@ -1,0 +1,407 @@
+//! Lesson runs are claimed after ingest releases its writer lock. The run
+//! journal and the private proposal batch live on the vault's filesystem.
+use std::collections::BTreeSet;
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::Path;
+
+use lore_core::paths::ARCHIVE_DB_FILENAME;
+use lore_lessons::{Agent, Prepared};
+use lore_memory::considered::{self, CorrectionId};
+use lore_memory::inbox::INBOX_DIR;
+use lore_memory::note::NoteId;
+use lore_memory::vault::{self, Vault};
+use rusqlite::OptionalExtension;
+use rusqlite::{params, Connection};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+use crate::cli::Invocation;
+use crate::exit::{self, CliError};
+
+const HOUR: i64 = 3_600_000;
+const DAY: i64 = 24 * HOUR;
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+pub const USAGE: &str =
+    "lorectl lessons run [--json]   Check for new corrections and run when due.\n\
+lorectl lessons log [--json]   Show the 50 most recent attempts and reported costs.\n";
+
+pub fn run(invocation: &Invocation) -> std::result::Result<u8, CliError> {
+    let vault = Vault::open(&vault::resolve_dir(invocation.vault.as_deref())?)?;
+    let archive = invocation.archive_dir()?;
+    let result = match invocation.operand.as_deref() {
+        Some("run") => schedule(&archive, &vault, true),
+        Some("log") => log(&vault),
+        _ => return Err(CliError::Usage(USAGE.into())),
+    }
+    .map_err(|e| CliError::Lesson(e.to_string()))?;
+    if invocation.json {
+        println!("{result}");
+    } else if let Some(rows) = result.as_array() {
+        for row in rows {
+            println!(
+                "{} {} {} — {} corrections; cost USD {}",
+                row["id"].as_str().unwrap_or(""),
+                row["status"].as_str().unwrap_or(""),
+                row["agent"].as_str().unwrap_or("unavailable"),
+                row["candidates"],
+                row["cost_usd"]
+                    .as_f64()
+                    .map_or_else(|| "unknown".into(), |n| n.to_string())
+            );
+        }
+    } else {
+        println!("{}", result["status"].as_str().unwrap_or(""));
+    }
+    Ok(exit::OK)
+}
+
+/// Runs in the already-detached catch-up process, after the archive commit.
+/// A headless archive without a memory vault has no lessons to file.
+pub fn after_ingest(archive: &Path, changed: bool) {
+    if let Err(error) = maintain(archive) {
+        eprintln!("lorectl: archive maintenance deferred: {error}");
+    }
+    if let Some(vault) = lore_lessons::open_vault() {
+        if let Err(error) = schedule(archive, &vault, changed) {
+            eprintln!("lorectl: lessons: {error}");
+        }
+    }
+}
+
+fn journal(vault: &Vault) -> Result<Connection> {
+    let db = Connection::open(vault.lore_dir().join("lesson-runs.db"))?;
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS run(
+        id TEXT PRIMARY KEY, agent TEXT, started INTEGER NOT NULL, ended INTEGER,
+        status TEXT NOT NULL, candidates INTEGER NOT NULL, cost_usd REAL);
+        CREATE TABLE IF NOT EXISTS empty_check(at INTEGER NOT NULL, checkpoint BLOB NOT NULL);",
+    )?;
+    Ok(db)
+}
+
+fn log(vault: &Vault) -> Result<Value> {
+    if !vault.lore_dir().join("lesson-runs.db").exists() {
+        return Ok(json!([]));
+    }
+    let db = Connection::open_with_flags(
+        vault.lore_dir().join("lesson-runs.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let mut statement = db.prepare(
+        "SELECT id,agent,started,ended,status,candidates,cost_usd
+        FROM run ORDER BY started DESC,id DESC LIMIT 50",
+    )?;
+    let rows = statement
+        .query_map([], |r| {
+            Ok(json!({
+                "id":r.get::<_,String>(0)?, "agent":r.get::<_,Option<String>>(1)?,
+                "started_ms":r.get::<_,i64>(2)?, "ended_ms":r.get::<_,Option<i64>>(3)?,
+                "status":r.get::<_,String>(4)?, "candidates":r.get::<_,usize>(5)?,
+                "cost_usd":r.get::<_,Option<f64>>(6)?
+            }))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(json!(rows))
+}
+
+fn schedule(archive: &Path, vault: &Vault, changed: bool) -> Result<Value> {
+    let conn = lore_core::storage::open_read_only(&archive.join(ARCHIVE_DB_FILENAME))?;
+    let Some(guard) = lore_lessons::try_guard(vault)? else {
+        return Ok(json!({"status":"busy"}));
+    };
+    let db = journal(vault)?;
+    recover(&db, vault)?;
+    let preferences: Value = lore_core::settings::get(&conn, "lessons.auto")?
+        .map(|raw| serde_json::from_str(&raw))
+        .transpose()?
+        .unwrap_or_default();
+    if preferences["enabled"].as_bool() == Some(false) {
+        return Ok(json!({"status":"disabled"}));
+    }
+    let now = lore_core::now_ms();
+    if let Some(next) = next_due(&db, &preferences, now)? {
+        return Ok(json!({"status":"not_due","next_ms":next}));
+    }
+    // Compare the exact set of committed parser checkpoints. A worker can
+    // die after committing input and before it wakes lessons. The next empty
+    // catch-up must still notice that commit despite a recent empty check.
+    let snapshot = conn.unchecked_transaction()?;
+    let checkpoint = checkpoint(&snapshot)?;
+    let checked: Option<i64> = db
+        .query_row(
+            "SELECT at FROM empty_check WHERE checkpoint=?1",
+            [&checkpoint],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if !changed && checked.is_some_and(|at| now < at.saturating_add(HOUR)) {
+        return Ok(json!({"status":"no_new_corrections"}));
+    }
+    let ids = lore_lessons::pending_in(&snapshot, Some(vault), now)?;
+    snapshot.commit()?;
+    drop(conn);
+    if ids.is_empty() {
+        let tx = db.unchecked_transaction()?;
+        tx.execute("DELETE FROM empty_check", [])?;
+        tx.execute(
+            "INSERT INTO empty_check(at,checkpoint) VALUES(?1,?2)",
+            params![now, checkpoint],
+        )?;
+        tx.commit()?;
+        return Ok(json!({"status":"no_new_corrections"}));
+    }
+    let id = NoteId::generate();
+    let id = id.as_str();
+    db.execute(
+        "INSERT INTO run(id,started,status,candidates) VALUES(?1,?2,'running',?3)",
+        params![id, now, ids.len()],
+    )?;
+    let scratch = vault.lore_dir().join("lesson-runs").join(id);
+    let run = || -> Result<()> {
+        let last = preferences["agent"].as_str().and_then(Agent::parse);
+        let agent =
+            lore_lessons::pick(last, lore_lessons::ready).ok_or("no signed-in lesson provider")?;
+        db.execute(
+            "UPDATE run SET agent=?1 WHERE id=?2",
+            params![agent.id(), id],
+        )?;
+        fs::create_dir_all(scratch.join("staged"))?;
+        let mut pinned = File::create(scratch.join("find-lessons.candidates.txt"))?;
+        for correction in &ids {
+            writeln!(pinned, "{correction}")?;
+        }
+        pinned.sync_all()?;
+        let prepared = Prepared::for_batch(
+            agent,
+            &std::env::current_exe()?,
+            archive,
+            &scratch,
+            vault,
+            id,
+        )?;
+        prepared.run_batch(&guard)?;
+        for entry in fs::read_dir(scratch.join("staged"))? {
+            File::open(entry?.path())?.sync_all()?;
+        }
+        File::open(scratch.join("staged"))?.sync_all()?;
+        File::open(&scratch)?.sync_all()?;
+        File::open(scratch.parent().ok_or("missing run directory")?)?.sync_all()?;
+        let cost = match fs::read_to_string(scratch.join("cost-usd")) {
+            Ok(raw) => Some(raw.parse::<f64>()?),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        db.execute(
+            "UPDATE run SET status='ready',cost_usd=?1 WHERE id=?2",
+            params![cost, id],
+        )?;
+        Ok(())
+    };
+    if let Err(error) = run() {
+        finish_failed(&db, vault, id, "failed")?;
+        return Err(error);
+    }
+    fault("ready");
+    finalize(&db, vault, id)?;
+    Ok(json!({"status":"finished","run":id,"candidates":ids.len()}))
+}
+
+fn checkpoint(snapshot: &Connection) -> Result<Vec<u8>> {
+    let mut hash = Sha256::new();
+    let mut query=snapshot.prepare("SELECT source_artifact_id,generation,last_offset,last_line,updated_at,coalesce(prefix_hash,''),state
+        FROM ingest_state ORDER BY source_artifact_id")?;
+    let mut rows = query.query([])?;
+    while let Some(row) = rows.next()? {
+        for i in [0, 5, 6] {
+            let value = row.get_ref(i)?.as_str()?.as_bytes();
+            hash.update((value.len() as u64).to_be_bytes());
+            hash.update(value);
+        }
+        for i in 1..5 {
+            hash.update(row.get::<_, i64>(i)?.to_be_bytes());
+        }
+    }
+    Ok(hash.finalize().to_vec())
+}
+
+/// Archive maintenance never holds the lesson lock. A competing writer
+/// wins and the next completed run or scan can perform the maintenance.
+fn maintain(archive: &Path) -> Result<()> {
+    const KEY: &str = "maintenance.headless.completed_ms";
+    let recent = |conn: &Connection| -> Result<bool> {
+        Ok(lore_core::settings::get(conn, KEY)?
+            .and_then(|s| s.parse::<i64>().ok())
+            .is_some_and(|t| lore_core::now_ms().saturating_sub(t) < HOUR))
+    };
+    let path = archive.join(ARCHIVE_DB_FILENAME);
+    if recent(&lore_core::storage::open_read_only(&path)?)? {
+        return Ok(());
+    }
+    let _writer = match lore_core::lock::ScanLock::acquire(archive) {
+        Ok(lock) => lock,
+        Err(lore_core::lock::LockError::Held) => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    let conn = lore_core::storage::open(&path)?;
+    if recent(&conn)? {
+        return Ok(());
+    }
+    lore_core::backup::run_scheduled_backup(
+        &conn,
+        &archive.join(lore_core::paths::BACKUPS_DIRNAME),
+        lore_core::now_ms(),
+    )?;
+    lore_core::compact::compact(&conn, &std::sync::atomic::AtomicBool::new(false))?;
+    lore_core::settings::set(&conn, KEY, &lore_core::now_ms().to_string())?;
+    Ok(())
+}
+
+/// Honor existing app preferences and cooldown on upgrade. Three recent
+/// failures exhaust the retry budget until the oldest falls outside 24h.
+fn next_due(db: &Connection, settings: &Value, now: i64) -> Result<Option<i64>> {
+    let finished: Option<i64> = db.query_row(
+        "SELECT max(ended) FROM run WHERE status='finished'",
+        [],
+        |r| r.get(0),
+    )?;
+    let legacy = settings["last_run_ms"].as_i64();
+    let legacy_finished = settings["last_outcome"]
+        .as_str()
+        .is_some_and(|s| s.contains(" new correction") && s.contains(" and filed "));
+    let app_finish = settings["last_finished_ms"]
+        .as_i64()
+        .or(legacy.filter(|_| legacy_finished));
+    let finish = finished.max(app_finish);
+    let mut next = finish.map(|t| t.saturating_add(DAY));
+    let since = finish.unwrap_or(i64::MIN).max(now.saturating_sub(DAY));
+    let mut statement = db.prepare("SELECT ended FROM run WHERE status IN ('failed','interrupted') AND ended > ?1 ORDER BY ended DESC LIMIT 3")?;
+    let mut failures = statement
+        .query_map([since], |r| r.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let count = settings["consecutive_failures"]
+        .as_u64()
+        .unwrap_or(1)
+        .min(3);
+    if let Some(last) = settings["last_attempt_ms"]
+        .as_i64()
+        .or(legacy.filter(|_| !legacy_finished))
+        .filter(|t| *t > since && count > 0)
+    {
+        failures.push(last);
+        let first = settings["failing_since_ms"].as_i64().unwrap_or(last);
+        if first > since {
+            failures.extend(std::iter::repeat_n(first, count.saturating_sub(1) as usize));
+        }
+    }
+    failures.sort_unstable_by(|a, b| b.cmp(a));
+    if let Some(t) = failures.first() {
+        next = next.max(Some(t.saturating_add(HOUR)));
+    }
+    if let Some(t) = failures.get(2) {
+        next = next.max(Some(t.saturating_add(DAY)));
+    }
+    Ok(next.filter(|n| *n > now))
+}
+
+fn recover(db: &Connection, vault: &Vault) -> Result<()> {
+    let mut statement = db.prepare(
+        "SELECT id,status FROM run WHERE status IN ('running','ready') ORDER BY started",
+    )?;
+    let runs = statement
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, status) in runs {
+        NoteId::parse(&id)?;
+        if status == "ready" {
+            finalize(db, vault, &id)?;
+        } else {
+            finish_failed(db, vault, &id, "interrupted")?;
+        }
+    }
+    Ok(())
+}
+
+fn finish_failed(db: &Connection, vault: &Vault, id: &str, status: &str) -> Result<()> {
+    let scratch = vault.lore_dir().join("lesson-runs").join(id);
+    match fs::remove_dir_all(scratch) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    db.execute(
+        "UPDATE run SET status=?1,ended=?2 WHERE id=?3",
+        params![status, lore_core::now_ms(), id],
+    )?;
+    Ok(())
+}
+
+fn finalize(db: &Connection, vault: &Vault, id: &str) -> Result<()> {
+    let scratch = vault.lore_dir().join("lesson-runs").join(id);
+    let count: usize =
+        db.query_row("SELECT candidates FROM run WHERE id=?1", [id], |r| r.get(0))?;
+    let ids: BTreeSet<CorrectionId> =
+        considered::read_ids(&scratch.join("find-lessons.candidates.txt"))?;
+    if ids.len() != count || ids.is_empty() {
+        return Err("the run's pinned corrections are incomplete".into());
+    }
+    let inbox = vault.root().join(INBOX_DIR);
+    fs::create_dir_all(&inbox)?;
+    let published = inbox.join(format!("lessons-{id}"));
+    if !published.is_dir() {
+        fs::rename(scratch.join("staged"), published)?;
+    }
+    File::open(&inbox)?.sync_all()?;
+    fault("published");
+    let seen = considered::considered(vault)?;
+    considered::record(vault, ids.difference(&seen), id)?;
+    File::open(vault.lore_dir().join(considered::CONSIDERED_FILE))?.sync_all()?;
+    fault("considered");
+    db.execute(
+        "UPDATE run SET status='finished',ended=?1 WHERE id=?2",
+        params![lore_core::now_ms(), id],
+    )?;
+    // Cleanup is optional once the durable receipt has been written.
+    let _ = fs::remove_dir_all(scratch);
+    Ok(())
+}
+
+fn fault(point: &str) {
+    if cfg!(debug_assertions)
+        && std::env::var("LORE_TEST_LESSON_FAULT").is_ok_and(|value| value == point)
+    {
+        std::process::exit(86);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[test]
+    fn retry_budget_and_daily_completion_use_exact_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let (vault, _) = Vault::init(dir.path()).unwrap();
+        let db = journal(&vault).unwrap();
+        let pref = Value::Null;
+        let failed = |t| {
+            db.execute(
+                "INSERT INTO run(id,started,ended,status,candidates) VALUES(?1,?2,?2,'failed',1)",
+                params![format!("r-{t}"), t],
+            )
+            .unwrap()
+        };
+        failed(0);
+        assert_eq!(next_due(&db, &pref, HOUR - 1).unwrap(), Some(HOUR));
+        assert_eq!(next_due(&db, &pref, HOUR).unwrap(), None);
+        failed(HOUR);
+        failed(2 * HOUR);
+        assert_eq!(next_due(&db, &pref, 3 * HOUR).unwrap(), Some(DAY));
+        assert_eq!(next_due(&db, &pref, DAY).unwrap(), None);
+        db.execute("INSERT INTO run(id,started,ended,status,candidates) VALUES('success',?1,?1,'finished',1)",[DAY]).unwrap();
+        assert_eq!(next_due(&db, &pref, 2 * DAY - 1).unwrap(), Some(2 * DAY));
+        assert_eq!(next_due(&db, &pref, 2 * DAY).unwrap(), None);
+    }
+}
