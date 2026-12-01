@@ -27,7 +27,6 @@
 use std::path::Path;
 
 use crate::duplicates::near_identical;
-use crate::inbox;
 use crate::index::Index;
 use crate::note::Scope;
 use crate::recall::{self, Recalled};
@@ -166,7 +165,7 @@ pub fn line(recalled: &Recalled) -> String {
 
 /// A note title fit for an agent's context: secrets masked, on one line.
 pub fn title(text: &str) -> String {
-    inbox::redact(text)
+    crate::redact::redact(text)
         .unwrap_or_else(|_| "(title withheld)".to_owned())
         .replace(char::is_control, " ")
 }
@@ -294,6 +293,21 @@ mod tests {
         let (kept, collapsed) = collapse(titles.clone(), |t| t);
         assert_eq!(kept, vec![titles[0], titles[1], titles[3]]);
         assert_eq!(collapsed, 1);
+    }
+
+    #[test]
+    fn session_start_masks_a_secret_in_an_active_note() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let (vault, _) = Vault::init(&dir.path().join("vault"))?;
+        let key = concat!("AKIA", "Z7Q4R2T6Y8U1W3E5");
+        vault.add(&format!(
+            "---\nid: 01J0000000000000000000000A\ntype: fact\ntitle: Rotate {key}\n\
+             scope: global\nstatus: active\n---\nUse the test account.\n"
+        ))?;
+        let section = session_start(&vault, dir.path())?.ok_or("missing active note")?;
+        assert!(section.text.contains("Rotate «redacted:aws-access-key-id»"));
+        assert!(!section.text.contains(key));
+        Ok(())
     }
 
     #[test]
