@@ -166,6 +166,22 @@ struct NoticeEvent<'a> {
     op: Option<&'a str>,
 }
 
+struct CursorLock(File);
+
+impl CursorLock {
+    fn try_acquire(file: File) -> Option<Self> {
+        file.try_lock().ok()?;
+        Some(Self(file))
+    }
+}
+
+impl Drop for CursorLock {
+    fn drop(&mut self) {
+        // A fork can retain the same open file description after we close our handle.
+        let _ = self.0.unlock();
+    }
+}
+
 /// Deliver the unread journal suffix for one host and repo. A busy cursor or
 /// index defers notices to the next session; ordinary recall is independent.
 pub(crate) fn write_notices(
@@ -187,7 +203,7 @@ pub(crate) fn write_notices(
         .write(true)
         .open(dir.join(format!("{stem}.lock")))
         .ok()?;
-    lock.try_lock().ok()?;
+    let _lock = CursorLock::try_acquire(lock)?;
     let path = dir.join(format!("{stem}.json"));
     let cursor = match File::open(&path) {
         Ok(file) => serde_json::from_reader(file).ok()?,
@@ -274,6 +290,21 @@ mod notices_tests {
     use super::*;
 
     #[test]
+    fn releasing_a_cursor_unlocks_outstanding_duplicate_handles() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let owner = file.reopen().unwrap();
+        let duplicate = owner.try_clone().unwrap();
+        let lock = CursorLock::try_acquire(owner).unwrap();
+        assert!(matches!(
+            file.as_file().try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        drop(lock);
+        file.as_file().try_lock().unwrap();
+        drop(duplicate);
+    }
+
+    #[test]
     fn failed_delivery_keeps_the_notice_pending_and_a_busy_cursor_never_waits() {
         struct BrokenPipe;
         impl Write for BrokenPipe {
@@ -302,7 +333,7 @@ mod notices_tests {
             .write(true)
             .open(vault.lore_dir().join("notices/codex-global.lock"))
             .unwrap();
-        lock.try_lock().unwrap();
+        let lock = CursorLock::try_acquire(lock).unwrap();
         let mut out = Vec::new();
         assert!(
             write_notices(&vault, &RepoContext::NoRepo, "codex", Some("one"), &mut out).is_none()
