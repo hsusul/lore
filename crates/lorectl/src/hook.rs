@@ -125,6 +125,8 @@ const PRE_EDIT: &str = "pre-edit";
 const PRE_TOOL: &str = "pre-tool";
 const PROMPT: &str = "prompt";
 const REFRESH_PROMPT_INDEX: &str = "refresh-prompt-index";
+const PROMPT_REFRESH_WORKER: &str = "LORE_PROMPT_REFRESH_WORKER";
+const PENDING_REFRESH: &str = "prompt-refresh.pending";
 
 /// At most this many notes before an edit, in at most this many bytes.
 const EDIT_NOTE_CAP: usize = 5;
@@ -241,8 +243,8 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
             reply("PreToolUse", &text);
         }
     } else if event == REFRESH_PROMPT_INDEX {
-        if let Ok(vault) = vault::resolve_dir(None).and_then(|dir| Vault::open(&dir)) {
-            let _ = vault.index();
+        if std::env::var_os(PROMPT_REFRESH_WORKER).is_some() {
+            run_prompt_refresh();
         }
     } else if event == PROMPT {
         if let Some(text) = prompt_notes(&hook_input()) {
@@ -466,10 +468,20 @@ fn wake_prompt_index(vault: &Vault) -> Option<()> {
         }
         result => result.ok()?,
     };
-    lock.try_lock().ok()?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => {
+            // The current scan may have already passed an edit. Ask it to scan
+            // again, or take over if it just released the lock to exit.
+            options.open(dir.join(PENDING_REFRESH)).ok()?;
+            lock.try_lock().ok()?;
+        }
+        Err(fs::TryLockError::Error(_)) => return None,
+    }
     Command::new(std::env::current_exe().ok()?)
         .args(["hook", REFRESH_PROMPT_INDEX])
         .env(vault::VAULT_ENV, vault.root())
+        .env(PROMPT_REFRESH_WORKER, "1")
         .stdin(Stdio::from(lock))
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -477,6 +489,22 @@ fn wake_prompt_index(vault: &Vault) -> Option<()> {
         .spawn()
         .ok()?;
     Some(())
+}
+
+fn run_prompt_refresh() -> Option<()> {
+    use std::os::fd::AsFd;
+
+    let vault = Vault::open(&vault::resolve_dir(None).ok()?).ok()?;
+    let lock = std::fs::File::from(std::io::stdin().as_fd().try_clone_to_owned().ok()?);
+    let pending = vault.lore_dir().join(PENDING_REFRESH);
+    loop {
+        let _ = std::fs::remove_file(&pending);
+        let _ = vault.index();
+        lock.unlock().ok()?;
+        if !pending.exists() || lock.try_lock().is_err() {
+            return Some(());
+        }
+    }
 }
 
 /// The notes anchored to the files the hook JSON says a tool will change, a

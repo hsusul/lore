@@ -426,11 +426,13 @@ pub fn for_prompt(
     let tree = context.root().map(WorkTree::new);
     let mut notes = Vec::new();
     for hit in hits {
+        if !vault.indexed_file_is_current(&index, &hit.path)? {
+            continue;
+        }
         let Some(Ok(note)) = parse_file(vault, &hit.path)? else {
             continue;
         };
-        if !vault.indexed_file_is_current(&index, &hit.path)?
-            || note.id.as_str() != hit.id
+        if note.id.as_str() != hit.id
             || note.status != crate::note::Status::Active
             || matches!(&note.scope, Scope::Repo(key) if Some(key) != context.key())
             || note.contested_in(context.key())
