@@ -101,7 +101,7 @@ fn each_string(value: &Value, f: &mut dyn FnMut(&str)) {
 }
 
 /// Each `/Users/...` or `/Volumes/...` path in `text` that starts a word, up
-/// to the first quote, space, or shell operator.
+/// to the closing quote when quoted, or the next word boundary otherwise.
 fn absolute_paths(text: &str) -> impl Iterator<Item = &str> {
     const ROOTS: [&str; 2] = ["/Users/", "/Volumes/"];
     let is_path_char = |c: char| c.is_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '~');
@@ -115,7 +115,14 @@ fn absolute_paths(text: &str) -> impl Iterator<Item = &str> {
         if !starts_word || !ROOTS.iter().any(|root| rest.starts_with(root)) {
             return None;
         }
-        let len = rest.find(ends).unwrap_or(rest.len());
+        let quote = text[..i]
+            .chars()
+            .next_back()
+            .filter(|c| matches!(c, '\'' | '"'));
+        let len = quote
+            .and_then(|q| rest.find(q))
+            .or_else(|| rest.find(ends))
+            .unwrap_or(rest.len());
         Some(&rest[..len])
     })
 }
@@ -263,7 +270,11 @@ mod tests {
         let top = Path::new("/Users/me/repo");
         assert_eq!(
             foreign_paths(&actions, Some(top)),
-            vec!["/Users/me/notes.md", "/Users/me/repo-two/a", "/Volumes/990"]
+            vec![
+                "/Users/me/notes.md",
+                "/Users/me/repo-two/a",
+                "/Volumes/990 Pro"
+            ]
         );
         assert!(foreign_paths(&actions, None).contains(&"/Users/me/repo/src".to_owned()));
     }

@@ -99,7 +99,17 @@ lorectl init --review
 
 It offers each proposal to accept, reject, or skip, then each lesson it mined itself to accept, edit, or skip. `--no-review` only lists them. From the next session on, the plugin's hooks show the accepted notes to the agent, each with a freshness label: at session start, next to a prompt they match, and before an edit to a file they are anchored to. [Plugins](#plugins) says what each hook does.
 
-Without the plugin, or for Codex, run `lorectl connect`. It says whether each agent runs the MCP server and the three hooks, and prints the exact command or config to add for each one missing. A piece an enabled plugin runs reads as `connected (plugin <name>)`, with nothing to add. Codex runs a hook only after you approve it, so a Codex hook that is configured but not yet approved reads as `configured but not approved (Codex skips it)`; approve it by starting `codex` and choosing "Trust all and continue" (or "Review hooks") at the "Hooks need review" prompt, or with `/hooks` in a running session. It reads the agents' config files and writes none. `lorectl help mem` prints the memory commands alone.
+Without the plugin, or for Codex, run `lorectl connect`. It says whether each agent runs the MCP server and the four hooks, and prints the exact command or config to add for each one missing. A piece an enabled plugin runs reads as `connected (plugin <name>)`, with nothing to add. Codex runs a hook only after you approve it, so a Codex hook that is configured but not yet approved reads as `configured but not approved (Codex skips it)`; approve it by starting `codex` and choosing "Trust all and continue" (or "Review hooks") at the "Hooks need review" prompt, or with `/hooks` in a running session. Use `lorectl connect --dry-run` to preview the missing Codex entries. `lorectl connect --apply` backs up the current config and adds those entries. Approve new hooks in Codex. `lorectl help mem` prints the memory commands alone.
+
+### Moving existing agent launchers
+
+Install the standalone binary first. Check that the executable on the agents' `PATH` and the binary you pass below both resolve outside `Lore.app`. Use Python 3.11 or later from the source checkout (release archives place the helper beside the binary) to preview one existing config file at a time.
+
+```sh
+python3 scripts/migrate-bundle-launcher.py ~/.codex/config.toml --binary /absolute/path/to/lorectl
+```
+
+Check Claude Code's `~/.claude.json` and `~/.claude/settings.json` and Codex's `config.toml` and `hooks.json` under its configured home. The helper replaces direct bundle commands in MCP servers and hook entries. Use the same invocation with `--apply --backup-dir /absolute/path/on/your/backup-volume` to apply a preview. It saves the original file with private permissions. Custom shell wrappers require a manual edit. Restart both agents, review changed hooks in Codex, and run `lorectl connect`. Keep the old app until both agents work on the standalone installation.
 
 ### The desktop app
 
@@ -298,6 +308,8 @@ The vault is `~/Lore` by default. For another vault, set `LORE_VAULT_DIR` to an 
 ### Archive maintenance
 
 Run `lorectl help archive` for database backups, scheduled maintenance, custom transcript roots, and single-session removal. For example, `lorectl archive roots codex` lists custom Codex roots. `lorectl archive backup` prints the verified database snapshot path. Preserve the separate `blobs/` directory with the snapshot to recover external attachment bodies. `lorectl archive maintain` runs a due scheduled database backup and compaction. Archive writes require the writer lock. Quit the desktop app if it holds that lock.
+
+For a directly usable recovery copy, run `lorectl archive snapshot /absolute/path/to/new-archive`. The new directory receives the database with committed WAL changes and every referenced blob. Open it with `lorectl status --archive /absolute/path/to/new-archive`. Store your vault and its Git history separately.
 
 ### Plugins
 

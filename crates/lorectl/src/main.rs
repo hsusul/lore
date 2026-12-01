@@ -88,7 +88,7 @@ fn run() -> Result<u8, CliError> {
         Action::Run(cli::Command::Search) => query::search(&invocation),
         Action::Run(cli::Command::Inspect) => query::inspect(&invocation),
         Action::Run(cli::Command::Skills) => skills::run(&invocation),
-        Action::Run(cli::Command::Connect) => Ok(connect::run()),
+        Action::Run(cli::Command::Connect) => connect::run(&invocation),
         Action::Run(cli::Command::Report) => report::run(&invocation),
     }
 }
