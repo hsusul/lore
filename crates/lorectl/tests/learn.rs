@@ -485,3 +485,96 @@ exec /usr/bin/git "$@"
     assert_eq!(f.seen(), f.file.metadata().unwrap().len());
     assert_eq!(f.vault.notes().unwrap().len(), 2);
 }
+
+#[test]
+fn undo_recovers_and_suppresses_only_the_selected_source_across_model_operations() {
+    let f = Fixture::new("claude");
+    let first = "Use sentence case for release notes.";
+    let newer = "Use title case for release notes.";
+    f.turn(first);
+    f.answer(json!({"op":"add","title":"Release notes","body":first,"receipt":first}));
+    success(f.learn());
+    let original = f.events().remove(0);
+    let id = original["id"].as_str().unwrap();
+    let before = f.vault.read(&f.vault.notes().unwrap()[0].0).unwrap();
+    f.turn(newer);
+    f.answer(json!({"op":"update","id":id,"title":"Release notes","body":newer,"receipt":newer}));
+    success(f.learn());
+    let update = f.events().remove(1);
+    let key = update["key"].as_str().unwrap();
+    let journal = f.vault.lore_dir().join("log.jsonl");
+    let pre_undo = fs::read(&journal).unwrap();
+    success(f.command().args(["undo", id]).output().unwrap());
+    assert_eq!(
+        f.vault.read(&f.vault.notes().unwrap()[0].0).unwrap(),
+        before
+    );
+    let undone = f.events().remove(2);
+    assert_eq!(undone["undo_of"], key);
+    assert_ne!(undone["key"], key);
+    assert_eq!(undone["outcome"], "reverted");
+    assert_eq!(undone["receipt_key"], update["receipt_key"]);
+
+    // Recreate the crash boundary between the Git inverse and its log publication.
+    fs::write(&journal, pre_undo).unwrap();
+    fs::write(
+        f.vault.lore_dir().join("undo-event-pending.json"),
+        json!({"target":key,"date":undone["date"]}).to_string(),
+    )
+    .unwrap();
+    fs::remove_file(f.vault.lore_dir().join("seen.json")).unwrap();
+    f.answer(
+        json!({"op":"retire","id":id,"receipt":newer,"reason":"same source, different operation"}),
+    );
+    success(f.learn());
+    assert_eq!(f.events().len(), 3);
+    assert_eq!(f.events()[2], undone);
+    assert_eq!(f.vault.notes().unwrap()[0].1.status, Status::Active);
+    assert!(!f.vault.lore_dir().join("undo-event-pending.json").exists());
+
+    // A fresh owner turn uses the same words, date, repository and session.
+    f.turn(newer);
+    f.answer(
+        json!({"op":"update","id":id,"title":"Revised release notes","body":newer,"receipt":newer}),
+    );
+    success(f.learn());
+    let fresh = f.events().remove(3);
+    assert_ne!(fresh["receipt_key"], update["receipt_key"]);
+    success(f.command().args(["undo", key]).output().unwrap());
+    assert_eq!(f.events().len(), 4);
+    assert_eq!(f.vault.notes().unwrap()[0].1.title, "Revised release notes");
+    success(f.command().arg("undo").output().unwrap());
+    assert_eq!(f.events()[4]["undo_of"], fresh["key"]);
+}
+
+#[test]
+fn undo_conflict_keeps_owner_bytes_and_suppresses_a_legacy_source() {
+    let f = Fixture::new("claude");
+    let receipt = "Retain signing instructions for releases.";
+    f.turn(receipt);
+    f.answer(json!({"op":"add","title":"Signing instructions","body":receipt,"receipt":receipt}));
+    success(f.learn());
+    let mut legacy = f.events().remove(0);
+    for field in ["receipt_source", "receipt_key", "receipt_version"] {
+        legacy.as_object_mut().unwrap().remove(field);
+    }
+    fs::write(f.vault.lore_dir().join("log.jsonl"), format!("{legacy}\n")).unwrap();
+    let (rel, _) = f.vault.notes().unwrap().remove(0);
+    let edited = format!("{}\nOwner edit.\n", f.vault.read(&rel).unwrap());
+    fs::write(f.vault.root().join(&rel), &edited).unwrap();
+    let id = legacy["id"].as_str().unwrap();
+    for _ in 0..2 {
+        let out = f.command().args(["undo", "--json", id]).output().unwrap();
+        assert_eq!(out.status.code(), Some(7));
+        let row: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(row["undo_of"], legacy["key"]);
+        assert_eq!(row["outcome"], "conflict");
+        assert!(row["commit"].is_null());
+        assert_eq!(f.vault.read(&rel).unwrap(), edited);
+    }
+    fs::remove_file(f.vault.lore_dir().join("seen.json")).unwrap();
+    f.answer(json!({"op":"retire","id":id,"reason":"Same source","receipt":receipt}));
+    success(f.learn());
+    assert_eq!(f.events().len(), 2);
+    assert_eq!(f.vault.read(&rel).unwrap(), edited);
+}

@@ -14,7 +14,7 @@ use std::io::{ErrorKind, Write};
 use std::path::Path;
 
 const PENDING: &str = "learn-pending.json";
-const LOG: &str = "log.jsonl";
+pub(crate) const LOG: &str = "log.jsonl";
 const RECEIPTS: &str = "\n\n## Learner receipts\n";
 
 fn hash(text: &str) -> String {
@@ -92,7 +92,7 @@ struct Change {
     event: Value,
 }
 
-fn optional_file(path: &Path) -> Result<Option<String>, String> {
+pub(crate) fn optional_file(path: &Path) -> Result<Option<String>, String> {
     match fs::symlink_metadata(path) {
         Ok(m) if !m.is_file() => Err(format!("expected a regular file at {}", path.display())),
         Ok(_) => fs::read_to_string(path).map(Some).map_err(err),
@@ -101,7 +101,7 @@ fn optional_file(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
-fn replace(vault: &Vault, name: &str, content: &str) -> Result<(), String> {
+pub(crate) fn replace(vault: &Vault, name: &str, content: &str) -> Result<(), String> {
     let mut temp = tempfile::NamedTempFile::new_in(vault.lore_dir()).map_err(err)?;
     temp.write_all(content.as_bytes()).map_err(err)?;
     temp.as_file().sync_all().map_err(err)?;
@@ -109,7 +109,7 @@ fn replace(vault: &Vault, name: &str, content: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn log(vault: &Vault) -> Result<(String, Vec<Value>), String> {
+pub(crate) fn log(vault: &Vault) -> Result<(String, Vec<Value>), String> {
     let raw = optional_file(&vault.lore_dir().join(LOG))?.unwrap_or_default();
     let events = raw
         .lines()
@@ -122,7 +122,8 @@ fn log(vault: &Vault) -> Result<(String, Vec<Value>), String> {
 
 // Persist each note commit before its log event. The journal retains the intended
 // bytes so recovery never needs another model call to reconstruct a partial batch.
-fn finish_pending(vault: &Vault, lock: &WriteLock) -> Result<(), String> {
+pub(crate) fn finish_pending(vault: &Vault, lock: &WriteLock) -> Result<(), String> {
+    crate::undo::recover(vault, lock)?;
     let pending = vault.lore_dir().join(PENDING);
     let Some(raw) = optional_file(&pending)? else {
         return Ok(());
@@ -175,6 +176,11 @@ pub(super) fn write(
     finish_pending(vault, &lock)?;
     let all = vault.notes().map_err(err)?;
     let (_, events) = log(vault)?;
+    let reverted: HashSet<&str> = events
+        .iter()
+        .filter(|event| event["op"] == "undo" && event["outcome"] == "reverted")
+        .filter_map(|event| event["undo_of"].as_str())
+        .collect();
     let mut changes: Vec<Change> = Vec::new();
     let mut paths = HashSet::new();
     let mut batch_keys = HashSet::new();
@@ -203,6 +209,17 @@ pub(super) fn write(
             .to_string(),
         );
         let receipt_key = v.source.key(key.as_str(), agent, session);
+        if crate::undo::suppressed(
+            &events,
+            &receipt_key,
+            key.as_str(),
+            agent,
+            session,
+            &v.date,
+            receipt,
+        ) {
+            continue;
+        }
         let op_key = hash(&json!(["lore-operation-v2", receipt_key, kind, target]).to_string());
         if events.iter().any(|e| {
             e["key"] == op_key || (e.get("receipt_key").is_none() && e["key"] == legacy_key)
@@ -275,7 +292,11 @@ pub(super) fn write(
                 && events
                     .iter()
                     .rev()
-                    .find(|e| e["id"] == id && e["after_hash"].is_string())
+                    .find(|e| {
+                        e["id"] == id
+                            && e["after_hash"].is_string()
+                            && !e["key"].as_str().is_some_and(|key| reverted.contains(key))
+                    })
                     .is_none_or(|e| e["after_hash"] != digest)
             {
                 if duplicate.is_some() {
