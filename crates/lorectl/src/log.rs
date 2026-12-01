@@ -164,6 +164,7 @@ struct NoticeEvent<'a> {
     id: Option<&'a str>,
     key: Option<&'a str>,
     op: Option<&'a str>,
+    undo_of: Option<&'a str>,
 }
 
 struct CursorLock(File);
@@ -243,7 +244,14 @@ pub(crate) fn write_notices(
                     latest.insert(id.to_owned(), (sequence, key.to_owned()));
                 }
             }
-            Some("undo" | "retire") => {
+            Some("undo")
+                if row
+                    .undo_of
+                    .is_none_or(|target| latest.get(id).is_some_and(|(_, key)| key == target)) =>
+            {
+                latest.remove(id);
+            }
+            Some("retire") => {
                 latest.remove(id);
             }
             _ => {}
@@ -302,6 +310,42 @@ mod notices_tests {
         drop(lock);
         file.as_file().try_lock().unwrap();
         drop(duplicate);
+    }
+
+    #[test]
+    fn undo_only_suppresses_the_pending_notice_it_targets() {
+        let temp = tempfile::tempdir().unwrap();
+        let (vault, _) = Vault::init(temp.path()).unwrap();
+        let (note, _) = vault.add("---\ntype: fact\ntitle: Pin build images\nscope: global\n---\nUse immutable tags.\n").unwrap();
+        let id = note.id.as_str();
+        let older = "a".repeat(64);
+        let newer = "b".repeat(64);
+        let add = serde_json::json!({"op":"add","id":id,"key":older});
+        let update = serde_json::json!({"op":"update","id":id,"key":newer});
+        let journal = vault.lore_dir().join("log.jsonl");
+        let notice = format!("Lore learned: Pin build images (undo: lore undo {newer})\n");
+        for (client, target, outcome, expected) in [
+            ("older-reverted", Some(&older), "reverted", notice.as_str()),
+            ("older-conflict", Some(&older), "conflict", notice.as_str()),
+            ("newer-reverted", Some(&newer), "reverted", ""),
+            ("newer-conflict", Some(&newer), "conflict", ""),
+            ("legacy", None, "", ""),
+        ] {
+            let undo = match target {
+                Some(key) => {
+                    serde_json::json!({"op":"undo","id":id,"undo_of":key,"outcome":outcome})
+                }
+                None => serde_json::json!({"op":"undo","id":id}),
+            };
+            fs::write(&journal, format!("{add}\n{update}\n{undo}\n")).unwrap();
+            let mut out = Vec::new();
+            write_notices(&vault, &RepoContext::NoRepo, client, Some("one"), &mut out).unwrap();
+            assert_eq!(String::from_utf8(out).unwrap(), expected, "{client}");
+
+            let mut out = Vec::new();
+            write_notices(&vault, &RepoContext::NoRepo, client, Some("two"), &mut out).unwrap();
+            assert!(out.is_empty(), "{client} replayed its notice");
+        }
     }
 
     #[test]
