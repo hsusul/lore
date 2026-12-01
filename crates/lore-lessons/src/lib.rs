@@ -54,6 +54,10 @@ const CODEX_OFF: [&str; 4] = [
 
 /// A run reads every candidate and may take a while; past this it is stopped.
 const LIMIT: Duration = Duration::from_secs(20 * 60);
+/// A blocked keychain or login helper must not hold the archive's runner lock.
+const LOGIN_PROBE_LIMIT: Duration = Duration::from_secs(5);
+/// A login response is a short status message. A longer reply is invalid.
+const LOGIN_REPLY_BYTES: usize = 32 * 1024;
 /// How long a run's processes have to exit on SIGTERM before SIGKILL.
 const GRACE: Duration = Duration::from_secs(3);
 
@@ -456,15 +460,47 @@ fn found() -> Result<Found, String> {
 /// says it is signed in.
 fn status(agent: Agent, dirs: &[PathBuf], path: &std::ffi::OsStr) -> (Option<PathBuf>, bool) {
     let binary = find(agent.binary(), dirs);
-    let signed_in = binary.as_ref().is_some_and(|bin| {
-        Command::new(bin)
-            .args(agent.status_args())
-            .env("PATH", path)
-            .stdin(Stdio::null())
-            .output()
-            .is_ok_and(|o| agent.signed_in(o.status.success(), &String::from_utf8_lossy(&o.stdout)))
-    });
+    let signed_in = binary
+        .as_ref()
+        .is_some_and(|bin| login_probe(agent, bin, path));
     (binary, signed_in)
+}
+
+fn login_probe(agent: Agent, binary: &Path, path: &std::ffi::OsStr) -> bool {
+    let mut command = Command::new(binary);
+    command
+        .args(agent.status_args())
+        .env("PATH", path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let Ok(mut child) = command.spawn() else {
+        return false;
+    };
+    let reply = drain(
+        child
+            .stdout
+            .take()
+            .map(|pipe| pipe.take(LOGIN_REPLY_BYTES as u64 + 1)),
+    );
+    let deadline = Instant::now() + LOGIN_PROBE_LIMIT;
+    let finished = loop {
+        match child.try_wait() {
+            Ok(Some(status)) if !status.success() || reply.is_finished() => break Some(status),
+            Err(_) => break None,
+            _ if Instant::now() >= deadline => break None,
+            _ => std::thread::sleep(Duration::from_millis(50)),
+        }
+    };
+    stop_group(&mut child);
+    finished.is_some_and(|status| {
+        status.success()
+            && reply
+                .join()
+                .is_ok_and(|text| text.len() <= LOGIN_REPLY_BYTES && agent.signed_in(true, &text))
+    })
 }
 
 /// Whether `agent` is installed and signed in, so it can write lessons now.
@@ -479,7 +515,7 @@ pub fn ready(agent: Agent) -> bool {
 /// with, else Claude Code, else Codex; each only when `ready`.
 pub fn pick(last: Option<Agent>, ready: impl Fn(Agent) -> bool) -> Option<Agent> {
     last.into_iter()
-        .chain(Agent::ALL)
+        .chain(Agent::ALL.into_iter().filter(|agent| Some(*agent) != last))
         .find(|&agent| ready(agent))
 }
 

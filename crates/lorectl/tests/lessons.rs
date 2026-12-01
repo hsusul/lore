@@ -24,6 +24,10 @@ def save_error(kind, value, frames):
 sys.excepthook = save_error
 claude = pathlib.Path(sys.argv[0]).name == "claude"
 if sys.argv[1:3] == ["auth","status"]:
+    if (root/"slow-login").exists():
+        with (root/"probes").open("a") as f:
+            print("claude",file=f)
+        time.sleep(8)
     print(json.dumps({"loggedIn": not (root/"use-codex").exists()}))
     sys.exit(0)
 if sys.argv[1:3] == ["login","status"]:
@@ -271,6 +275,27 @@ fn catch_up_recovers_a_withdrawal_committed_before_its_callback() {
     assert_eq!(in_scope(), 0);
     assert_eq!(expirations(), 1);
     assert_eq!(f.calls(), 0);
+}
+
+#[test]
+fn an_unresponsive_preferred_login_probe_falls_back_once() {
+    let f = Fixture::new();
+    f.ingest();
+    fs::write(f.root().join("slow-login"), "").unwrap();
+    f.ok(&["lessons", "settings", "--agent", "claude-code", "--json"]);
+    assert_eq!(f.run()["status"], "finished");
+    assert_eq!(
+        fs::read_to_string(f.root().join("calls")).unwrap(),
+        "codex\n"
+    );
+    assert_eq!(
+        fs::read_to_string(f.root().join("probes")).unwrap(),
+        "claude\n"
+    );
+    assert_eq!(f.log()[0]["agent"], "codex");
+    assert_eq!(considered::considered(&f.vault).unwrap().len(), 1);
+    assert_eq!(f.run()["status"], "not_due");
+    assert_eq!(f.calls(), 1);
 }
 
 #[test]

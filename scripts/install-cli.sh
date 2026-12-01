@@ -10,8 +10,14 @@ fi
 binary=$1
 mkdir -p "$2"
 dest=$(cd "$2" && pwd -P)
-if [ -L "$dest/lore" ] || { [ -e "$dest/lore" ] && {
-    [ ! -f "$dest/lore" ] || [ "$(readlink "$dest/lorectl" || :)" != lore ]
+alias_target=$(readlink "$dest/lorectl" || :)
+same_binary=false
+if [ "$alias_target" != lore ] && [ ! -L "$dest/lore" ] && [ -f "$dest/lore" ] &&
+    [ -x "$dest/lore" ] && cmp -s "$binary" "$dest/lore"; then
+    # A previous run may already have published lore before replacing the alias.
+    same_binary=true
+elif [ -L "$dest/lore" ] || { [ -e "$dest/lore" ] && {
+    [ ! -f "$dest/lore" ] || [ "$alias_target" != lore ]
 }; }; then
     echo "install-cli: $dest/lore is already in use" >&2
     exit 1
@@ -23,7 +29,9 @@ fi
 
 stage=$(mktemp -d "$dest/.lore-install.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
-install -m 755 "$binary" "$stage/lore"
 ln -s lore "$stage/lorectl"
-mv -f "$stage/lore" "$dest/lore"
+if [ "$same_binary" = false ]; then
+    install -m 755 "$binary" "$stage/lore"
+    mv -f "$stage/lore" "$dest/lore"
+fi
 mv -f "$stage/lorectl" "$dest/lorectl"
