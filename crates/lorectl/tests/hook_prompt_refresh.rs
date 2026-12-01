@@ -157,6 +157,7 @@ fn one_cold_prompt_during_age_collection_wakes_a_refresh() {
     vault
         .add("---\ntype: fact\ntitle: Retry migrations\n---\nRetry migrations once.\n")
         .unwrap();
+    fs::create_dir_all(vault.lore_dir().join(lore_memory::shown::DIR)).unwrap();
     let index = vault.lore_dir().join(INDEX_FILE);
     fs::remove_file(&index).unwrap();
     let git = home.path().join("git");
