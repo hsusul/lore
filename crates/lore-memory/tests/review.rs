@@ -994,7 +994,9 @@ fn policy_filing_recovers_after_commit_and_keeps_human_labels_separate() {
     )
     .unwrap();
     drop(db);
-    policy_log::recover(&vault, now).unwrap();
+    let recovered_at = now + time::Duration::days(30);
+    policy_log::recover(&vault, recovered_at).unwrap();
+    assert!(policy_log::undo(&vault, Some(P1), "global", false, recovered_at).is_err());
     let retried = policy_log::file(&vault, P1, now, |_| {
         panic!("committed filing must not be scored again")
     })

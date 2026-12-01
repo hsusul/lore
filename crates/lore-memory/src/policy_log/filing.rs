@@ -53,7 +53,9 @@ fn finish(vault: &Vault, prepared: &Value, sha: &str, now: OffsetDateTime) -> Re
     row["note_id"] = filed.id.as_str().into();
     row["commit"] = sha.into();
     row["filed_revision"] = sha.into();
-    row["at"] = stamp(now)?.into();
+    // Keep the original decision time for the noninteractive undo deadline,
+    // even if recovery publishes the journal weeks after the note commit.
+    row["recorded_at"] = stamp(now)?.into();
     append(vault, Some(&format!("filed:{id}")), &row)?;
     vault.refresh_locked()?;
     Ok(row)
