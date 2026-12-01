@@ -259,3 +259,110 @@ fn both_session_end_hooks_file_update_and_retire_through_the_model() {
         f.wait_seen();
     }
 }
+
+#[test]
+fn pause_keeps_recall_available_and_resume_omits_paused_turns_and_context() {
+    let f = Fixture::new("claude");
+    let seed = "Keep migration retries idempotent.";
+    f.turn(seed);
+    f.answer(json!({"op":"add","title":"Migration retries","body":seed,"receipt":seed}));
+    success(f.learn());
+    f.turn("Keep release tags annotated.");
+    for _ in 0..2 {
+        success(f.command().arg("pause").output().unwrap());
+    }
+    let timestamp = time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
+    let paused = "Keep the private paused example.";
+    f.record(json!({"type":"user","userType":"external","sessionId":SESSION,"timestamp":timestamp,"cwd":f.repo,"message":{"role":"user","content":paused}}));
+    f.record(json!({"type":"assistant","sessionId":SESSION,"timestamp":timestamp,"cwd":f.repo,"message":{"role":"assistant","content":paused}}));
+    let partial = json!({"type":"user","userType":"external","sessionId":SESSION,"timestamp":timestamp,"cwd":f.repo,"message":{"role":"user","content":paused}}).to_string();
+    let (prefix, suffix) = partial.split_at(partial.len() / 2);
+    let mut transcript = OpenOptions::new().append(true).open(&f.file).unwrap();
+    transcript.write_all(prefix.as_bytes()).unwrap();
+    let before = f.seen();
+    success(f.learn());
+    assert_eq!(f.seen(), before);
+    assert_eq!(
+        fs::read_to_string(f.home.join("calls"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+
+    let mut hook = f
+        .command()
+        .args(["hook", "prompt"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    write!(hook.stdin.take().unwrap(), "{}", json!({"session_id":"recall-paused","cwd":f.repo,"prompt":"Describe our migration retries."})).unwrap();
+    let output = hook.wait_with_output().unwrap();
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Migration retries"));
+
+    for _ in 0..2 {
+        success(f.command().arg("resume").output().unwrap());
+    }
+    writeln!(transcript, "{suffix}").unwrap();
+    let after = time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
+    let resumed_turn = "Keep signed tags available for audits.";
+    f.record(json!({"type":"user","userType":"external","sessionId":SESSION,"timestamp":after,"cwd":f.repo,"message":{"role":"user","content":resumed_turn}}));
+    let fake = f.bin.join("claude");
+    let original = fs::read_link(&fake).unwrap();
+    fs::remove_file(&fake).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(&fake, "#!/bin/sh\ncat > \"$LORE_TEST_MODEL_DIR/prompt\"\nexec \"$TEST_PROVIDER\" \"$@\" < \"$LORE_TEST_MODEL_DIR/prompt\"\n").unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    f.answer(json!({"op":"add","title":"Annotated tags","body":"Keep release tags annotated.","receipt":"Keep release tags annotated."}));
+    success(
+        f.command()
+            .env("TEST_PROVIDER", original)
+            .arg("learn")
+            .arg(&f.file)
+            .output()
+            .unwrap(),
+    );
+    let input = fs::read_to_string(f.home.join("prompt")).unwrap();
+    assert!(input.contains("Keep release tags annotated."));
+    assert!(input.contains(resumed_turn));
+    assert!(!input.contains(paused));
+    assert_eq!(f.events().len(), 2);
+    f.wait_seen();
+}
+
+#[test]
+fn a_pause_and_fast_resume_invalidate_an_inflight_provider_result() {
+    let f = Fixture::new("claude");
+    let text = "Keep release notes concise.";
+    f.turn(text);
+    f.answer(json!({"op":"add","title":"Release notes","body":text,"receipt":text}));
+    fs::write(f.home.join("hold"), "").unwrap();
+    let child = f
+        .command()
+        .arg("learn")
+        .arg(&f.file)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    while !f.vault.lore_dir().join("seen.json").exists() {
+        assert!(started.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    success(f.command().arg("pause").output().unwrap());
+    success(f.command().arg("resume").output().unwrap());
+    fs::remove_file(f.home.join("hold")).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("paused during this batch"));
+    assert_eq!(f.seen(), 0);
+    assert!(f.events().is_empty());
+    success(f.learn());
+    assert_eq!(f.events().len(), 1);
+}
