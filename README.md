@@ -194,22 +194,6 @@ Each recalled note carries a freshness label.
 
 You can edit, rename, or delete notes by hand, in an editor or in Obsidian. Search and show pick up the change. `lorectl mem reindex` rebuilds the index from the vault files alone. It also names any two active notes with near-identical titles, since session start shows only one of them; retire the other.
 
-### Automatic filing by scope
-
-You can inspect past shadow predictions and filing decisions in the bound decision store. To inspect or change one repository, use its `repo:<key>` value from the evaluation report. Use `global` for cross-repository rules. Enabling or disabling a scope requires a terminal.
-
-```bash
-lorectl mem eval --policy own-words --json
-lorectl mem auto status --scope 'repo:<key>'
-lorectl mem policy-store '/Volumes/990 Pro/Lore/policy'  # existing SSD directory
-lorectl mem auto enable --scope 'repo:<key>' --replay evidence.json
-lorectl mem auto disable --scope 'repo:<key>'
-```
-
-Enabling requires an explicitly configured, reachable policy store. Filing waits for that store when its volume is unavailable. Enabling also requires passing historical and prospective gates for the current policy and a held-out behavioral replay. The evidence JSON contains `scope`, `policy_version` from the evaluation, `exception_cases` as a list of case IDs, and `report` as the complete JSON output of `lore-replay report --json`. Include measured `none` and `lore` arms for each case. Lore checks for a reduction in repeated mistakes on the ordinary cases, checks each exception for regressions, and rejects overlapping evaluation cases. The activation audit retains the report digest and gate counts.
-
-A fresh proposal with a verbatim standing instruction uses the complete user turn as both title and body and cites mined `receipt_ids` separately. Lore independently resolves those corrections from the archive immediately before filing. A pinned batch can cite a correction from either host. The proposal retains the filing agent and the note cites the archived source agent. A policy version change returns the scope to shadow. Enabling a scope leaves earlier shadow predictions in place.
-
 ### Managing existing notes and decisions
 
 Use `lorectl mem retire <NOTE> --reason "<TEXT>"` from a terminal to retire a note.
@@ -219,8 +203,6 @@ An unreviewed proposal held by the filing policy expires 30 days after its first
 Suspend a note with `mem contest <NOTE> --scope global|repo:<key> --reason <TEXT>`. A contest remains effective until you resolve it. The 14-day limit applies to non-interactive undo of a policy filing. A global note can be suspended in one repository and continue to apply elsewhere. To restore delivery, run `mem resolve-contest` with the same note, scope and a reason. Both commands require a terminal. The note records contested scopes in its frontmatter and the reason in its timeline. Session start, prompt recall, anchored edit hints, MCP and tool enforcement honor these scopes after reindexing and while the archive is offline. When a possible rewording cannot be ruled out, proposals in an overlapping scope stay in review.
 
 `mem contest-sync` reconciles complete, archived human withdrawals in an identified repository. The exact instruction `Stop applying Lore note <ID> in this repository.` names the note and scope. `Stop applying this rule: <exact note title>` also requires delivery or enforcement of that note in the same session before the withdrawal. Ambiguous titles stay unchanged. An explicit resolution takes precedence over earlier receipts.
-
-`lorectl mem eval` scores a policy for accepting proposals without you against the proposals you already accepted and rejected. It reports how many it would have taken off your hands, lists every one it would have accepted that you rejected, and says whether it clears a fixed bar. By default it reads the vault and archive without writing. `--policy` is `never` (the default), `starting-bar`, or `own-words`. Add `--pending --json` with `own-words` for shadow predictions on the current inbox. A prediction includes its reason and archive receipt IDs. This first version considers verbatim, single-line directives whose title and body both match the whole archived user turn. An intervening user turn in scope is held for conflict review. Its historical score uses the evidence available at proposal time. `--record-shadow` saves the first pending prediction for this policy version under the vault lock in the configured policy store (or the vault-local file for an unbound manual evaluation). A second run preserves it. Decided cases previously seen in shadow are excluded from the retrospective score. Policy decisions and acceptances missing a verifiable human decision do not count. Editing the wording at acceptance counts against an automatic acceptance of the original. In the historical JSON report, each scope also reports independently reviewed prospective accepts and false accepts. A scope clears the shadow gate at 59 distinct rules and source sessions with zero false accepts, once the overall historical gate passes. Behavioral replay and explicit local enablement are separate requirements.
 
 ### Report
 

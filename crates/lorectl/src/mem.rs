@@ -21,7 +21,6 @@ use crate::exit::{self, CliError};
 /// `lorectl mem --help`, and `lorectl mem <SUB> --help`.
 pub const USAGE: &str = "\
 Memory (lorectl mem <SUBCOMMAND> [--vault <DIR>]):
-    auto              status, enable or disable a policy scope (see `mem auto --help`)
     init              Create the vault, a git repository Obsidian can open
     add <FILE>        Add a note file (`-` reads stdin); id, created, status,
                       and scope may be left out. The same file twice is one
@@ -49,11 +48,6 @@ Memory (lorectl mem <SUBCOMMAND> [--vault <DIR>]):
     resolve-contest <NOTE>  Resume it in that scope; both commands need a terminal
     retire <NOTE>     Mark a note retired --reason <TEXT>, one commit; needs
                       a terminal on stdin
-    eval              Score a policy for accepting proposals without you
-                      against your own accepts and rejects; writes nothing
-                      [--policy never|starting-bar|own-words, default never] [--json]
-                      --pending: predict undecided proposals with own-words
-                      --record-shadow: save the first pending prediction for evaluation
     enforce-check     Each active note's `enforce` rule, and matches among native
                       tool observations from the last 30 days, with examples. Names
                       notes whose rule does not parse (exit 7)
@@ -136,7 +130,12 @@ fn parse(
             other => return Err(usage(other.unexpected().to_string())),
         }
     }
-    if help {
+    if help
+        && matches!(
+            sub,
+            "init" | "add" | "show" | "search" | "recall" | "reindex"
+        )
+    {
         return Ok(MemArgs {
             sub: None,
             vault,
@@ -176,12 +175,6 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
     let sub = invocation.operand.as_deref().unwrap_or_default();
     if matches!(sub, "log" | "undo" | "allow-refiling" | "policy-store") {
         return crate::policy_history::run(sub, invocation);
-    }
-    if sub == "auto" {
-        return crate::activation::command(invocation);
-    }
-    if sub == "eval" {
-        return crate::eval::run(invocation, USAGE);
     }
     if sub == "enforce-check" {
         return crate::enforce_check::run(invocation, USAGE);
