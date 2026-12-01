@@ -2,7 +2,8 @@
 //! proposals they already accepted and rejected, with nothing written.
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-mod common;
+use lore_memory::{inbox, note::NoteId, review, vault::Vault};
+use serde_json::json;
 
 use std::io::Write;
 use std::path::Path;
@@ -22,11 +23,6 @@ fn command(home: &Path, args: &[&str]) -> Command {
         .env_remove("LORE_VAULT_DIR")
         .env_remove("LORE_ARCHIVE_DIR");
     command
-}
-
-/// `lorectl args` as a person runs it, at a terminal.
-fn person(home: &Path, args: &[&str]) -> Output {
-    common::on_a_terminal(&mut command(home, args), "")
 }
 
 fn lorectl(home: &Path, args: &[&str], stdin: &str) -> Output {
@@ -56,41 +52,30 @@ fn ok(o: &Output) -> String {
 }
 
 /// File a proposal and return its id.
-fn propose(home: &Path, session: &str, title: &str) -> String {
-    let out = ok(&lorectl(
-        home,
-        &[
-            "mem",
-            "propose",
-            "--agent",
-            "codex",
-            "--session",
-            session,
-            "--type",
-            "fact",
-            "--title",
-            title,
-        ],
-        "Body.\n",
-    ));
-    out.split_whitespace().nth(1).unwrap().to_owned()
+fn propose(vault: &Vault, session: &str, title: &str) -> NoteId {
+    let proposal = inbox::Proposal::from_line(
+        &json!({
+            "id": NoteId::generate().as_str(), "agent": "codex", "session": session,
+            "type": "fact", "scope": "global", "title": title, "body": "Body.\n",
+            "proposed_at": "2024-10-01T00:00:00Z",
+        })
+        .to_string(),
+    )
+    .unwrap();
+    inbox::propose(vault, proposal).unwrap().id
 }
 
 /// A vault with two accepted proposals, one rejected, and one pending.
 fn decided_home() -> tempfile::TempDir {
     let home = tempfile::tempdir().unwrap();
-    ok(&lorectl(home.path(), &["mem", "init"], ""));
-    let a = propose(home.path(), "s-1", "First fact");
-    let b = propose(home.path(), "s-2", "Second fact");
-    let c = propose(home.path(), "s-3", "Wrong fact");
-    propose(home.path(), "s-4", "Pending fact");
-    ok(&person(home.path(), &["mem", "accept", &a]));
-    ok(&person(home.path(), &["mem", "accept", &b]));
-    ok(&lorectl(
-        home.path(),
-        &["mem", "reject", &c, "--reason", "wrong"],
-        "",
-    ));
+    let (vault, _) = Vault::init(&home.path().join("vault")).unwrap();
+    let a = propose(&vault, "s-1", "First fact");
+    let b = propose(&vault, "s-2", "Second fact");
+    let c = propose(&vault, "s-3", "Wrong fact");
+    propose(&vault, "s-4", "Pending fact");
+    review::accept(&vault, a.as_str(), None).unwrap();
+    review::accept(&vault, b.as_str(), None).unwrap();
+    review::reject(&vault, c.as_str(), "wrong").unwrap();
     home
 }
 
@@ -250,14 +235,8 @@ fn eval_with_archive_verifies_sessions_by_native_id() {
 
     lore_memory::inbox::propose(&vault, p1).unwrap();
     lore_memory::inbox::propose(&vault, p2).unwrap();
-    ok(&person(
-        home.path(),
-        &["mem", "accept", "01JD0000000000000000000001"],
-    ));
-    ok(&person(
-        home.path(),
-        &["mem", "accept", "01JD0000000000000000000002"],
-    ));
+    review::accept(&vault, "01JD0000000000000000000001", None).unwrap();
+    review::accept(&vault, "01JD0000000000000000000002", None).unwrap();
 
     let out = ok(&lorectl(
         home.path(),
@@ -310,7 +289,8 @@ fn recording_freezes_only_pending_predictions_and_scoring_excludes_policy_labels
     let before = std::fs::read(&ledger).unwrap();
     ok(&lorectl(home.path(), &args, ""));
     assert_eq!(std::fs::read(&ledger).unwrap(), before);
-    ok(&person(home.path(), &["mem", "accept", pid]));
+    let vault = Vault::open(&home.path().join("vault")).unwrap();
+    review::accept(&vault, pid, None).unwrap();
     let score = || -> serde_json::Value {
         serde_json::from_str(&ok(&lorectl(
             home.path(),

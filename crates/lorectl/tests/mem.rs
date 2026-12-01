@@ -707,7 +707,6 @@ fn mem_subcommands_accept_trailing_archive_flag() {
     for sub in [
         vec!["show", "worktrees-share-refs"],
         vec!["eval"],
-        vec!["inbox"],
         vec!["enforce-check"],
     ] {
         let mut args = sub.clone();
@@ -718,11 +717,17 @@ fn mem_subcommands_accept_trailing_archive_flag() {
 }
 
 #[test]
-fn mem_mine_is_no_longer_a_subcommand() {
+fn legacy_proposal_commands_are_no_longer_available() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path().join("vault");
-    let out = lorectl(&vault, &["mine"]);
-    assert_eq!(code(&out), 1);
-    assert!(stderr(&out).contains("unknown mem subcommand `mine`"));
+    let help = stdout(&lorectl(&vault, &["--help"]));
+    for sub in ["mine", "propose", "inbox", "accept", "reject"] {
+        let out = lorectl(&vault, &[sub]);
+        assert_eq!(code(&out), 1, "{sub}: {}", stderr(&out));
+        assert!(stderr(&out).contains(&format!("unknown mem subcommand `{sub}`")));
+        assert!(!help
+            .lines()
+            .any(|line| line.split_whitespace().next() == Some(sub)));
+    }
     assert!(!vault.exists());
 }
