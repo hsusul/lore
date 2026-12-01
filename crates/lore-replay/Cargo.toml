@@ -22,18 +22,13 @@ workspace = true
 # scripts/egress-check.sh because the process it launches is not.
 [dependencies]
 lore-transcripts = { path = "../lore-transcripts" }
-# The archive, read only: where each session lives and HEAD at a past moment.
+# Stable session IDs and historical Git checkout fidelity.
 lore-core = { path = "../lore-core" }
-# The mined corrections, the same candidates `lorectl mem mine --all` lists.
-lore-memory = { path = "../lore-memory" }
 # Argument parsing, as in lorectl: a zero-dependency pull parser.
 lexopt = "0.3"
 # The labels' tool, file, and text patterns. Already in the graph.
 regex = "1"
 thiserror = "1"
-# `lore_core::storage` hands back a `rusqlite::Connection`; the native session
-# id is one read-only SELECT on it. Same version as lore-core, features theirs.
-rusqlite = "0.32"
 # cases.jsonl and run.json, field for field the prototype's shape.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

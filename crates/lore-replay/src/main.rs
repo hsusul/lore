@@ -1,4 +1,4 @@
-//! `lore-replay`: extract correction points from the Lore archive, and replay
+//! `lore-replay`: extract correction points from native transcripts, and replay
 //! one under one arm. `run` starts Claude Code or Codex, which talk to a model
 //! provider; `cases` only reads.
 
@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use lexopt::prelude::*;
-use lore_core::paths::ARCHIVE_DB_FILENAME;
 use lore_replay::grade::GradeOptions;
 use lore_replay::label::LabelOptions;
 use lore_replay::report::{self, Data};
@@ -18,12 +17,12 @@ const USAGE: &str = "\
 lore-replay: replay Claude Code and Codex sessions from the point a person corrected the agent.
 
 USAGE:
-  lore-replay cases [--archive DIR] [--out FILE]
-      Write one case per mined correction (JSON lines) to FILE, or stdout.
-      Claude Code and Codex corrections both become cases; each records its
-      `agent`. Reads the archive, ~/.claude/projects (or $CLAUDE_CONFIG_DIR),
-      and ~/.codex (or $CODEX_HOME), read only. Prints the case count per agent
-      and each skip reason.
+  lore-replay cases [--transcript FILE ...] [--out FILE]
+      Write short owner corrections and standing-rule replies following an assistant
+      action as candidate cases in JSON lines. The label command judges mistakes.
+      Supply Claude Code or Codex JSONL files, or discover them under
+      $CLAUDE_CONFIG_DIR/projects and $CODEX_HOME (defaults ~/.claude and ~/.codex).
+      Case IDs retain the session ID and zero-based correction line.
 
   lore-replay run --cases FILE --case ID --arm ARM --trial N --out DIR
                   [--arms FILE] [--model M] [--max-turns 6] [--trim N] [--keep]
@@ -171,10 +170,11 @@ fn text(parser: &mut lexopt::Parser) -> Result<String, Failure> {
 }
 
 fn cases_cmd(parser: &mut lexopt::Parser) -> Result<(), Failure> {
-    let (mut archive, mut out) = (None, None);
+    let mut files = Vec::new();
+    let mut out = None;
     while let Some(arg) = parser.next()? {
         match arg {
-            Long("archive") => archive = Some(path(parser)?),
+            Long("transcript") => files.push(path(parser)?),
             Long("out") => out = Some(path(parser)?),
             Short('h') | Long("help") => {
                 print!("{USAGE}");
@@ -183,18 +183,7 @@ fn cases_cmd(parser: &mut lexopt::Parser) -> Result<(), Failure> {
             other => return Err(Failure::Usage(other.unexpected().to_string())),
         }
     }
-    let db = lore_core::paths::archive_dir(archive.as_deref())
-        .map_err(Error::from)?
-        .join(ARCHIVE_DB_FILENAME);
-    let conn = lore_core::storage::open_read_only(&db).map_err(Error::from)?;
-    let roots = cases::Roots {
-        claude_projects: cases::claude_projects_dir(),
-        codex_home: lore_replay::codex::codex_home(),
-    };
-    if roots.claude_projects.is_none() && roots.codex_home.is_none() {
-        return Err(Error::NoHome.into());
-    }
-    let found = cases::extract(&conn, &roots)?;
+    let found = cases::extract(files)?;
     let mut lines = String::new();
     for case in &found.cases {
         let json = serde_json::to_string(case).map_err(|source| Error::Json {
