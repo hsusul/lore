@@ -190,7 +190,7 @@ pub(super) fn owner_blocks(entries: &[Value]) -> Vec<OwnerBlock<'_>> {
         {
             continue;
         }
-        if meta.get("content_item_metadata").is_some() || meta.get("content_item_kinds").is_some() {
+        if meta.get("content_item_metadata").is_some() {
             push_attributed(
                 meta,
                 line,
@@ -207,9 +207,19 @@ pub(super) fn owner_blocks(entries: &[Value]) -> Vec<OwnerBlock<'_>> {
         let Some(text) = input_text(part).filter(|t| !machine_delivery(t)) else {
             continue;
         };
-        if input_response(&entries[line - 1]).is_none()
-            && corroborated(entries.get(line + 1), text, session, turn)
-        {
+        let next = entries.get(line + 1);
+        if let Some(kinds) = meta.get("content_item_kinds") {
+            // Stock Codex can retain kinds without origins. Only a typed completion
+            // can corroborate the thread and turn for this single user.text block.
+            if !matches!(kinds.as_array().map(Vec::as_slice), Some([kind]) if kind == "user.text")
+                || meta["turn_id"] != turn
+                || next.is_none_or(|row| row["payload"]["type"] != "item_completed")
+                || !unmarked_text_elements(&part["text_elements"])
+            {
+                continue;
+            }
+        }
+        if input_response(&entries[line - 1]).is_none() && corroborated(next, text, session, turn) {
             out.push(OwnerBlock {
                 line,
                 block: 0,

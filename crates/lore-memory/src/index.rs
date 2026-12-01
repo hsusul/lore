@@ -385,6 +385,25 @@ impl Index {
         Ok(hits)
     }
 
+    /// Current titles for the requested notes that can be shown in this repo.
+    pub fn active_titles_for_ids(
+        &self,
+        repo: Option<&str>,
+        ids: &[&str],
+    ) -> Result<Vec<(String, String)>, IndexError> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT id, title FROM notes
+             WHERE id IN (SELECT value FROM json_each(?1)) AND status = 'active'
+               AND scope IN ('global', ?2)
+               AND NOT EXISTS (SELECT 1 FROM json_each(notes.contested_scopes) WHERE value IN ('global', ?2))",
+        )?;
+        let rows = statement.query_map(
+            params![serde_json::json!(ids).to_string(), repo.unwrap_or("global")],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// How many active notes apply in `repo` (or globally if `None`).
     pub fn count_active(&self, repo: Option<&str>) -> Result<usize, IndexError> {
         let mut statement = self.conn.prepare_cached(

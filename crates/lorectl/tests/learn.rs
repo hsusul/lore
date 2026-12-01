@@ -487,6 +487,65 @@ exec /usr/bin/git "$@"
 }
 
 #[test]
+fn codex_stock_receipt_needs_completion_and_replays_once() {
+    let f = Fixture::new("codex");
+    let mut rows: Vec<Value> =
+        include_str!("../../lore-transcripts/tests/fixtures/codex-0.162.1/aqua.jsonl")
+            .lines()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
+    fs::remove_file(&f.file).unwrap();
+    rows[0]["payload"]["cwd"] = json!(f.repo);
+    f.record(rows[0].clone());
+    f.record(rows[1].clone());
+
+    // The same words in a paste-marked completion are ineligible.
+    let mut pasted = rows[2].clone();
+    pasted["payload"]["id"] = json!("msg_pasted");
+    let mut marked = rows[3].clone();
+    marked["payload"]["item"]["content"][0]["text_elements"] =
+        json!([{"byte_range":{"start":0,"end":16}}]);
+    f.record(pasted);
+    f.record(marked);
+    let quote = "Use aqua stamps.";
+    f.answer(json!({"op":"add","title":"Stamp color","body":quote,"receipt":quote}));
+    success(f.learn());
+    assert!(f.events().is_empty());
+    assert!(!f.home.join("calls").exists());
+
+    let old = f.seen();
+    f.record(rows[2].clone());
+    success(f.learn());
+    assert_eq!(f.seen(), old);
+    assert!(!f.home.join("calls").exists());
+    f.record(rows[3].clone());
+    success(f.learn());
+    success(f.learn());
+    assert_eq!(f.seen(), f.file.metadata().unwrap().len());
+    let events = f.events();
+    assert_eq!(events.len(), 1);
+    let source = &events[0]["receipt_source"];
+    assert_eq!(source["record_id"], rows[2]["payload"]["id"]);
+    assert_eq!(source["turn_id"], rows[1]["payload"]["turn_id"]);
+    assert_eq!(source["line"], 4);
+    assert_eq!(source["block"], 0);
+    assert_eq!(source["start_byte"], 0);
+    assert_eq!(source["end_byte"], quote.len());
+    let notes = f.vault.notes().unwrap();
+    assert_eq!(notes.len(), 1);
+    let markdown = f.vault.read(&notes[0].0).unwrap();
+    assert!(markdown.contains(quote));
+    assert!(markdown.contains(rows[0]["payload"]["id"].as_str().unwrap()));
+    assert_eq!(
+        fs::read_to_string(f.home.join("calls"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn undo_recovers_and_suppresses_only_the_selected_source_across_model_operations() {
     let f = Fixture::new("claude");
     let first = "Use sentence case for release notes.";

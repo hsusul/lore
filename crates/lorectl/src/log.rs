@@ -1,10 +1,15 @@
 //! Read the learner's committed events in journal order.
-use std::fs::File;
-use std::io::{self, BufRead, BufReader};
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
+use lore_memory::index::Index;
 use lore_memory::note::NoteId;
+use lore_memory::repo::RepoContext;
+use lore_memory::vault::Vault;
 use lore_memory::vault::{resolve_dir, VaultError, LORE_DIR};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{cli::Invocation, exit, exit::CliError};
@@ -12,7 +17,8 @@ use crate::{cli::Invocation, exit, exit::CliError};
 pub(crate) const USAGE: &str = "\
 Learn log (lorectl log [--vault <DIR>] [--json]):
     Lists note changes in filing order, including the action, note ID, title,
-    and reason. --json prints the original event objects in an array.
+    and reason, followed by recorded learner calls and their reported costs.
+    --json prints the original note event objects in an array.
     Reads .lore/log.jsonl in --vault, LORE_VAULT_DIR, or ~/Lore.
     A missing log is empty. An invalid event reports its line on stderr.
 ";
@@ -88,10 +94,225 @@ fn display(path: &Path, json: bool) -> Result<String, VaultError> {
     }
 }
 
+fn usage_summary(path: &Path) -> Result<String, VaultError> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(e) => return Err(unreadable(e)),
+    };
+    let mut calls = 0_usize;
+    let mut priced = 0_usize;
+    let mut usd = 0.0;
+    for (index, line) in BufReader::new(file).lines().enumerate() {
+        let line = line.map_err(unreadable)?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let invalid = || {
+            unreadable(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("invalid learner usage at line {}", index + 1),
+            ))
+        };
+        let row: Value = serde_json::from_str(&line).map_err(|_| invalid())?;
+        if row["call"].as_u64().is_none_or(|n| n == 0) || row["provider"].as_str().is_none() {
+            return Err(invalid());
+        }
+        let cost = row.get("cost_usd").ok_or_else(invalid)?;
+        if !cost.is_null() {
+            usd += cost.as_f64().filter(|x| *x >= 0.0).ok_or_else(invalid)?;
+            priced += 1;
+        }
+        calls += 1;
+    }
+    if calls == 0 {
+        return Ok(String::new());
+    }
+    let mut text = format!("Recorded learner calls: {calls}\n");
+    if priced > 0 {
+        text.push_str(&format!(
+            "    Reported cost (USD): {usd:.6}\n    Calls with reported cost: {priced}\n"
+        ));
+    }
+    if priced < calls {
+        text.push_str(&format!(
+            "    Calls with unknown cost: {}\n",
+            calls - priced
+        ));
+    }
+    Ok(text)
+}
+
 pub(crate) fn run(invocation: &Invocation) -> Result<u8, CliError> {
-    let path = resolve_dir(invocation.vault.as_deref())?
-        .join(LORE_DIR)
-        .join("log.jsonl");
-    print!("{}", display(&path, invocation.json)?);
+    let dir = resolve_dir(invocation.vault.as_deref())?.join(LORE_DIR);
+    let mut text = display(&dir.join("log.jsonl"), invocation.json)?;
+    if !invocation.json {
+        text.push_str(&usage_summary(&dir.join("usage.jsonl"))?);
+    }
+    print!("{text}");
     Ok(exit::OK)
+}
+
+#[derive(Default, Deserialize, Serialize)]
+struct Cursor {
+    offset: u64,
+    session: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct NoticeEvent<'a> {
+    id: Option<&'a str>,
+    key: Option<&'a str>,
+    op: Option<&'a str>,
+}
+
+/// Deliver the unread journal suffix for one host and repo. A busy cursor or
+/// index defers notices to the next session; ordinary recall is independent.
+pub(crate) fn write_notices(
+    vault: &Vault,
+    context: &RepoContext,
+    client: &str,
+    session: Option<&str>,
+    out: &mut impl Write,
+) -> Option<()> {
+    let mut journal = File::open(vault.lore_dir().join("log.jsonl")).ok()?;
+    let end = journal.metadata().ok()?.len();
+    let dir = vault.lore_dir().join("notices");
+    fs::create_dir_all(&dir).ok()?;
+    let repo = context.key().map_or("global", |key| key.as_str());
+    let stem = format!("{client}-{repo}");
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join(format!("{stem}.lock")))
+        .ok()?;
+    lock.try_lock().ok()?;
+    let path = dir.join(format!("{stem}.json"));
+    let cursor = match File::open(&path) {
+        Ok(file) => serde_json::from_reader(file).ok()?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Cursor::default(),
+        Err(_) => return None,
+    };
+    if cursor.offset == end || (session.is_some() && cursor.session.as_deref() == session) {
+        return Some(());
+    }
+    let start = if cursor.offset <= end {
+        cursor.offset
+    } else {
+        0
+    };
+    journal.seek(SeekFrom::Start(start)).ok()?;
+    let mut latest = HashMap::new();
+    let mut reader = BufReader::new(journal.take(end - start));
+    let mut line = String::new();
+    let mut sequence = 0;
+    loop {
+        line.clear();
+        if reader.read_line(&mut line).ok()? == 0 {
+            break;
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        let row: NoticeEvent<'_> = serde_json::from_str(&line).ok()?;
+        let Some(id) = row.id else { continue };
+        sequence += 1;
+        match row.op {
+            Some("add" | "update") => {
+                if let Some(key) = row
+                    .key
+                    .filter(|key| key.len() == 64 && key.bytes().all(|c| c.is_ascii_hexdigit()))
+                {
+                    latest.insert(id.to_owned(), (sequence, key.to_owned()));
+                }
+            }
+            Some("undo" | "retire") => {
+                latest.remove(id);
+            }
+            _ => {}
+        }
+    }
+    if !latest.is_empty() {
+        let index = Index::try_open(&vault.lore_dir()).ok()??;
+        let scope = context.key().map(|key| format!("repo:{}", key.as_str()));
+        let mut changes = Vec::new();
+        let ids = latest.keys().map(String::as_str).collect::<Vec<_>>();
+        let titles = index.active_titles_for_ids(scope.as_deref(), &ids).ok()?;
+        for (id, title) in titles {
+            if let Some((sequence, key)) = latest.remove(&id) {
+                changes.push((sequence, lore_memory::session_start::title(&title), key));
+            }
+        }
+        changes.sort_unstable_by_key(|(sequence, _, _)| std::cmp::Reverse(*sequence));
+        let mut displayed = HashSet::new();
+        changes.retain(|(_, title, _)| displayed.insert(title.clone()));
+        for (_, title, key) in changes.iter().take(3) {
+            writeln!(out, "Lore learned: {title} (undo: lore undo {key})").ok()?;
+        }
+        if changes.len() > 3 {
+            writeln!(out, "and {} more", changes.len() - 3).ok()?;
+        }
+    }
+    out.flush().ok()?;
+    let mut file = tempfile::NamedTempFile::new_in(dir).ok()?;
+    serde_json::to_writer(
+        file.as_file_mut(),
+        &Cursor {
+            offset: end,
+            session: session.map(str::to_owned),
+        },
+    )
+    .ok()?;
+    file.persist(path).ok()?;
+    Some(())
+}
+
+#[cfg(test)]
+mod notices_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[test]
+    fn failed_delivery_keeps_the_notice_pending_and_a_busy_cursor_never_waits() {
+        struct BrokenPipe;
+        impl Write for BrokenPipe {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let (vault, _) = Vault::init(temp.path()).unwrap();
+        let (note, _) = vault.add("---\ntype: fact\ntitle: Pin build images\nscope: global\n---\nUse immutable tags.\n").unwrap();
+        let key = "a".repeat(64);
+        let event = serde_json::json!({"op":"add","id":note.id.as_str(),"key":key});
+        fs::write(vault.lore_dir().join("log.jsonl"), format!("{event}\n")).unwrap();
+        assert!(write_notices(
+            &vault,
+            &RepoContext::NoRepo,
+            "codex",
+            Some("one"),
+            &mut BrokenPipe
+        )
+        .is_none());
+        let lock = File::options()
+            .write(true)
+            .open(vault.lore_dir().join("notices/codex-global.lock"))
+            .unwrap();
+        lock.try_lock().unwrap();
+        let mut out = Vec::new();
+        assert!(
+            write_notices(&vault, &RepoContext::NoRepo, "codex", Some("one"), &mut out).is_none()
+        );
+        assert!(out.is_empty());
+        drop(lock);
+        write_notices(&vault, &RepoContext::NoRepo, "codex", Some("one"), &mut out).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            format!("Lore learned: Pin build images (undo: lore undo {key})\n")
+        );
+    }
 }
