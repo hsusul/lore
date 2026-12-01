@@ -39,6 +39,7 @@ mod scan;
 mod skills;
 mod status;
 mod sync;
+mod undo;
 mod worktree;
 
 use std::io::Write;
@@ -126,6 +127,7 @@ fn run() -> Result<u8, CliError> {
         Action::Run(cli::Command::Install) => connect::install::run(),
         Action::Run(cli::Command::Doctor) => doctor::run(&invocation),
         Action::Run(cli::Command::Connect) => connect::run(&invocation),
+        Action::Run(cli::Command::Undo) => undo::run(&invocation),
         Action::Run(cli::Command::Log) => log::run(&invocation),
         Action::Run(cli::Command::Report) => report::run(&invocation),
     }

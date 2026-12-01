@@ -80,7 +80,11 @@ To connect Claude Code's prompt hook, merge this into <tmp>/{dir}/settings.json:
   {{\"hooks\": {{\"UserPromptSubmit\": [{{\"hooks\": [{{\"type\": \"command\", \"command\": \"<lorectl> hook prompt\", \"timeout\": 5}}]}}]}}}}
 
 To connect Claude Code's tool hook, merge this into <tmp>/{dir}/settings.json:
-  {{\"hooks\": {{\"PreToolUse\": [{{\"matcher\": \"Bash|Write|Edit|MultiEdit|NotebookEdit\", \"hooks\": [{{\"type\": \"command\", \"command\": \"<lorectl> hook pre-tool\", \"timeout\": 5}}]}}]}}}}
+  {{\"hooks\": {{\"PreToolUse\": [
+    {{\"matcher\": \"Bash|Write|Edit|MultiEdit|NotebookEdit\", \"hooks\": [{{\"type\": \"command\", \"command\": \"<lorectl> hook pre-tool\", \"timeout\": 5}}]}},
+    {{\"matcher\": \"mcp__lore__remember\", \"hooks\": [{{\"type\": \"command\", \"command\": \"<lorectl> hook pre-tool\", \"timeout\": 5}}]}},
+    {{\"matcher\": \"mcp__plugin_lore_lore__remember\", \"hooks\": [{{\"type\": \"command\", \"command\": \"<lorectl> hook pre-tool\", \"timeout\": 5}}]}}
+  ]}}}}
 
 To connect Claude Code's session end hook, merge this into <tmp>/{dir}/settings.json:
   {{\"hooks\": {{\"SessionEnd\": [{{\"hooks\": [{{\"type\": \"command\", \"command\": \"<lorectl> hook session-end\", \"timeout\": 5}}]}}]}}}}
@@ -617,7 +621,7 @@ fn a_disabled_lore_plugin_connects_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     install_both_plugins(tmp.path(), false);
     let out = connect(tmp.path(), |_| {});
-    assert!(!out.contains("plugin"), "{out}");
+    assert!(!out.contains("connected (plugin lore)"), "{out}");
     assert_eq!(out.matches("not connected").count(), 10, "{out}");
 }
 

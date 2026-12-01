@@ -136,7 +136,7 @@ fn each_plugin_runs_the_prompt_and_pre_tool_hooks() {
     for (dir, edit_tools) in [
         (
             "plugins/claude-code",
-            "Bash|Write|Edit|MultiEdit|NotebookEdit",
+            "Bash|Write|Edit|MultiEdit|NotebookEdit|mcp__lore__remember|mcp__plugin_lore_lore__remember",
         ),
         ("plugins/codex", "Bash|apply_patch"),
     ] {

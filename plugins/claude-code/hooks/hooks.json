@@ -24,7 +24,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit",
+        "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit|mcp__lore__remember|mcp__plugin_lore_lore__remember",
         "hooks": [
           { "type": "command", "command": "lorectl hook pre-tool", "timeout": 5 }
         ]

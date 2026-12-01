@@ -84,6 +84,61 @@ fn both_hosts_merge_once_and_keep_originals_and_approval() {
 }
 
 #[test]
+fn claude_upgrades_the_old_tool_hook_without_expanding_user_commands() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let dir = home.join("claude");
+    fs::create_dir_all(dir.join("plugins")).unwrap();
+    let settings = dir.join("settings.json");
+    let legacy = json!({"matcher":"Bash|Write|Edit|MultiEdit|NotebookEdit","hooks":[
+        {"type":"command","command":"lorectl hook pre-tool","timeout":5},
+        {"type":"command","command":"my-edit-hook"}
+    ]});
+    let before = json!({"hooks":{"PreToolUse":[legacy]},"theme":"dark"}).to_string();
+    fs::write(&settings, &before).unwrap();
+    assert!(install(home).status.success());
+    let after = fs::read(&settings).unwrap();
+    assert!(install(home).status.success());
+    assert_eq!(fs::read(&settings).unwrap(), after);
+    assert_eq!(backup(&settings), vec![before.as_bytes()]);
+
+    let mut doc: Value = serde_json::from_slice(&after).unwrap();
+    assert_eq!(doc["theme"], "dark");
+    let groups = doc["hooks"]["PreToolUse"].as_array().unwrap();
+    assert_eq!(groups.len(), 3);
+    assert_eq!(groups[0], legacy);
+    for (group, tool) in groups[1..]
+        .iter()
+        .zip(["mcp__lore__remember", "mcp__plugin_lore_lore__remember"])
+    {
+        assert_eq!(group["matcher"], tool);
+        let hooks = group["hooks"].as_array().unwrap();
+        assert_eq!(hooks.len(), 1);
+        assert!(hooks[0]["command"]
+            .as_str()
+            .unwrap()
+            .ends_with(" hook pre-tool"));
+    }
+
+    // An enabled marketplace plugin now owns both remember registrations.
+    let tracked = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/claude-code");
+    fs::write(
+        dir.join("plugins/installed_plugins.json"),
+        json!({"version":2,"plugins":{"lore@lore":[{"scope":"user","installPath":tracked}]}})
+            .to_string(),
+    )
+    .unwrap();
+    doc["enabledPlugins"] = json!({"lore@lore":true});
+    fs::write(&settings, doc.to_string()).unwrap();
+    assert!(install(home).status.success());
+    let upgraded = fs::read(&settings).unwrap();
+    let doc: Value = serde_json::from_slice(&upgraded).unwrap();
+    assert_eq!(doc["hooks"]["PreToolUse"], json!([legacy]));
+    assert!(install(home).status.success());
+    assert_eq!(fs::read(&settings).unwrap(), upgraded);
+}
+
+#[test]
 fn missing_hosts_and_unsafe_claude_config_remain_untouched() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
