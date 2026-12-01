@@ -779,3 +779,173 @@ fn undo_conflict_keeps_owner_bytes_and_suppresses_a_legacy_source() {
     assert_eq!(f.events().len(), 2);
     assert_eq!(f.vault.read(&rel).unwrap(), edited);
 }
+
+#[test]
+fn catch_up_rewrites_verified_history_once_and_preserves_declines_and_owner_edits() {
+    const TITLE: &str = "Rollback checks";
+    const LATEST: &str = "Run rollback tests before tagging a stable release.";
+    const MARKER: &str = "\n\n## Learner receipts\n";
+    for case in [
+        "rewrite",
+        "superseded",
+        "decline",
+        "fabricated",
+        "owner-edit",
+        "active-qualifier",
+        "sibling-undo",
+    ] {
+        let f = Fixture::new("claude");
+        for dir in ["claude/projects", "codex/sessions"] {
+            fs::create_dir_all(f.home.join(dir)).unwrap();
+        }
+        let first = "Run rollback tests.";
+        f.turn(first);
+        f.answer(json!({"op":"add","title":TITLE,"body":first,"receipt":first}));
+        success(f.learn());
+        let (path, initial) = f.vault.notes().unwrap().remove(0);
+        let sibling = (case == "sibling-undo").then(|| {
+            let quote = "Track rollback alerts on the dashboard.";
+            f.turn(quote);
+            f.answer(json!({"op":"add","title":"Dashboard alerts","body":quote,"receipt":quote}));
+            success(f.learn());
+            f.events()[1]["id"].clone()
+        });
+        let update = |body: &str, receipt: &str| {
+            json!({"op":"update", "id":initial.id.as_str(),
+            "title":TITLE, "body":body, "receipt":receipt})
+        };
+        let previous = "Run rollback tests before tagging.";
+        let verbose = match case {
+            "superseded" => format!("Superseded: {previous}\n\n{LATEST}"),
+            "active-qualifier" => format!("{LATEST}\n\nOnly on staging."),
+            _ => format!("{LATEST}\n\n{LATEST}"),
+        };
+        for (body, quote) in [(previous.to_string(), previous), (verbose.clone(), LATEST)] {
+            f.turn(quote);
+            if sibling.is_some() && quote == LATEST {
+                let retire = json!({"op":"retire","id":sibling,"reason":"Replaced old guidance","receipt":quote});
+                fs::write(
+                    f.home.join("answer"),
+                    json!([update(&body, quote), retire]).to_string(),
+                )
+                .unwrap();
+            } else if case == "rewrite" && quote == previous {
+                // An add corroborating this exact note retains an add operation key.
+                f.answer(json!({"op":"add","title":TITLE,"body":first,"receipt":quote}));
+            } else {
+                f.answer(update(&body, quote));
+            }
+            success(f.learn());
+        }
+        let seed_count = if sibling.is_some() { 5 } else { 3 };
+        assert_eq!(f.events().len(), seed_count);
+        let file = f.vault.root().join(path);
+        if case == "owner-edit" {
+            let mut content = fs::read_to_string(&file).unwrap();
+            content.push_str("\nKeep my addition.\n");
+            fs::write(&file, content).unwrap();
+        }
+        let before = fs::read_to_string(&file).unwrap();
+        let seen = fs::read(f.vault.lore_dir().join("seen.json")).unwrap();
+        f.answer(match case {
+            "decline" => json!({"op":"none"}),
+            "fabricated" => update("Always publish to production.", LATEST),
+            _ => update(LATEST, LATEST),
+        });
+        let mut undo_key = String::new();
+        if let Some(ref sibling_id) = sibling {
+            let events = f.events();
+            assert_eq!(events[3]["receipt_key"], events[4]["receipt_key"]);
+            assert_eq!(events[4]["id"], *sibling_id);
+            undo_key = events[4]["key"].as_str().unwrap().into();
+        }
+        let catch_up = |limit: &str| {
+            f.command()
+                .args(["learn", "--catch-up"])
+                .env("LORE_CONSOLIDATE_DAILY_LIMIT", limit)
+                .env("LORE_TEST_EXE", env!("CARGO_BIN_EXE_lorectl"))
+                .env("LORE_TEST_UNDO", &undo_key)
+                .output()
+                .unwrap()
+        };
+        if case == "rewrite" {
+            let log = f.vault.lore_dir().join("log.jsonl");
+            let original = fs::read(&log).unwrap();
+            for (key, bad) in [
+                ("receipt_source", json!({})),
+                ("receipt_key", json!("wrong")),
+                ("key", json!("wrong")),
+            ] {
+                let mut events = f.events();
+                events[1][key] = bad;
+                let text: String = events.iter().map(|event| format!("{event}\n")).collect();
+                fs::write(&log, text).unwrap();
+                success(catch_up("0"));
+                assert_eq!(fs::read_to_string(&file).unwrap(), before);
+                assert_eq!(f.events().len(), 3);
+                fs::remove_file(f.vault.lore_dir().join("consolidation.json")).unwrap();
+                fs::write(&log, &original).unwrap();
+            }
+        }
+        let eligible = !matches!(case, "owner-edit" | "active-qualifier");
+        if eligible {
+            let denied = catch_up("0");
+            assert!(!denied.status.success());
+            assert!(String::from_utf8_lossy(&denied.stderr).contains("daily provider limit"));
+        }
+        success(catch_up("1"));
+        let state = f.vault.lore_dir().join("consolidation.json");
+        // Force another due pass against the same vault and note version.
+        let mut schedule: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+        schedule["completed_at"] = Value::Null;
+        fs::write(&state, schedule.to_string()).unwrap();
+        success(catch_up("1"));
+        let count = fs::read_to_string(f.home.join("calls"))
+            .unwrap()
+            .lines()
+            .count();
+        assert_eq!(
+            count,
+            3 + usize::from(sibling.is_some()) + usize::from(eligible),
+            "{case}"
+        );
+        let after = fs::read_to_string(&file).unwrap();
+        if matches!(case, "rewrite" | "superseded") {
+            assert_eq!(
+                after,
+                before.replacen(
+                    &format!("{verbose}{MARKER}"),
+                    &format!("{LATEST}{MARKER}"),
+                    1
+                )
+            );
+            let events = f.events();
+            assert_eq!(events.len(), 4);
+            assert_eq!(events[3]["op"], "update");
+            assert_eq!(events[3]["agent"], "consolidation");
+            success(f.command().args(["log", "--json"]).output().unwrap());
+            success(
+                f.command()
+                    .args(["undo", initial.id.as_str()])
+                    .output()
+                    .unwrap(),
+            );
+            assert_eq!(fs::read_to_string(&file).unwrap(), before);
+            assert_eq!(events[3]["parent_key"], events[2]["key"]);
+        } else {
+            assert_eq!(before, after);
+            let events = f.events();
+            assert_eq!(events.len(), seed_count + usize::from(sibling.is_some()));
+            if sibling.is_some() {
+                assert_eq!(events[5]["undo_of"], undo_key);
+                assert_eq!(events[5]["outcome"], "reverted");
+            }
+        }
+        // Initial catch-up may initialize discovery metadata. The learner charge is independent.
+        let original: Value = serde_json::from_slice(&seen).unwrap();
+        let current: Value =
+            serde_json::from_slice(&fs::read(f.vault.lore_dir().join("seen.json")).unwrap())
+                .unwrap();
+        assert_eq!(current["calls"], original["calls"]);
+    }
+}
