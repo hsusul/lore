@@ -3,7 +3,7 @@ use std::fs;
 use std::io::{self, BufRead};
 use std::path::Path;
 
-use rusqlite::{Connection, DatabaseName, OpenFlags};
+use rusqlite::{Connection, OpenFlags};
 
 use crate::backup::{BackupError, Result};
 use crate::paths::{ARCHIVE_DB_FILENAME, BLOBS_DIRNAME};
@@ -38,7 +38,7 @@ pub fn create(conn: &Connection, archive: &Path, destination: &Path) -> Result<(
         options.open(path)
     };
     private(&database)?;
-    conn.backup(DatabaseName::Main, &database, None)?;
+    crate::backup::copy_online(conn, &database)?;
     let copy = Connection::open_with_flags(&database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let valid: String = copy.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
     if valid != "ok" {

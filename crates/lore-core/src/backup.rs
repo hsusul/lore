@@ -186,13 +186,20 @@ pub fn backup_space_needed(conn: &Connection) -> Result<u64> {
     Ok(size.saturating_add(size / 2))
 }
 
-/// Copy the live archive `conn` into a new database file at `dst_path`.
-fn copy_online(conn: &Connection, dst_path: &Path) -> Result<()> {
+/// Copy committed pages, including the WAL, into a private staging database.
+/// Old archives can contain forgotten session titles in parser checkpoints.
+pub(crate) fn copy_online(conn: &Connection, dst_path: &Path) -> Result<()> {
     let mut dst = Connection::open(dst_path).map_err(|_| BackupError::Io)?;
-    let backup = Backup::new(conn, &mut dst)?;
-    // Online copy with retry on BUSY/LOCKED so a concurrent writer (e.g. the
-    // background worker) never aborts the backup.
-    backup.run_to_completion(PAGES_PER_STEP, PAUSE_BETWEEN_STEPS, None)?;
+    Backup::new(conn, &mut dst)?.run_to_completion(PAGES_PER_STEP, PAUSE_BETWEEN_STEPS, None)?;
+    // Migration backups can predate the checkpoint column.
+    let has_checkpoints: bool = dst.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('ingest_state') WHERE name = 'resume_json')",
+        [],
+        |r| r.get(0),
+    )?;
+    if has_checkpoints {
+        crate::forget::scrub_tombstoned_checkpoints(&dst)?;
+    }
     Ok(())
 }
 

@@ -111,6 +111,11 @@ fn merge_search_index(conn: &Connection) -> Result<()> {
 /// session title. Repair only explicit tombstones when maintaining the archive.
 pub(crate) fn clear_forgotten_checkpoints(conn: &Connection) -> Result<()> {
     let _write = crate::storage::write_lock();
+    scrub_tombstoned_checkpoints(conn)
+}
+
+/// The caller holds the writer lock or owns an unpublished copy exclusively.
+pub(crate) fn scrub_tombstoned_checkpoints(conn: &Connection) -> Result<()> {
     conn.pragma_update(None, "secure_delete", true)?;
     conn.execute(
         "UPDATE ingest_state SET resume_json = NULL WHERE state = ?1 AND resume_json IS NOT NULL",
