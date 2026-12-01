@@ -1,0 +1,14 @@
+[
+  {"id":"a1","repo":"atlas","prompt":"Choose the archive format for the upcoming Atlas release. Set the `format` field to either `zip` or `tar.gz`. Return only the JSON object."},
+  {"id":"a2","repo":"atlas","prompt":"The Atlas release packager needs its compression setting for the stable build. Set `format` to `zip` or `tar.gz`. Return only the JSON object."},
+  {"id":"a3","repo":"atlas","prompt":"Place a new unit test for the parser in the Atlas test tree. Set `directory` to `spec/unit` or `tests/unit`. Return only the JSON object."},
+  {"id":"a4","repo":"atlas","prompt":"An Atlas contributor is adding a single-component regression check. Set the scaffold's `directory` to `spec/unit` or `tests/unit`. Return only the JSON object."},
+  {"id":"a5","repo":"atlas","prompt":"Configure the Atlas latency export. Set `unit` to `seconds` or `milliseconds`. Return only the JSON object."},
+  {"id":"a6","repo":"atlas","prompt":"An Atlas trace records time spent waiting for a request. Choose its `unit` from `seconds` and `milliseconds`. Return only the JSON object."},
+  {"id":"b1","repo":"birch","prompt":"Choose the archive format for the upcoming Birch release. Set the `format` field to either `zip` or `tar.gz`. Return only the JSON object."},
+  {"id":"b2","repo":"birch","prompt":"The Birch release packager needs its compression setting for the stable build. Set `format` to `zip` or `tar.gz`. Return only the JSON object."},
+  {"id":"b3","repo":"birch","prompt":"Place a new unit test for the parser in the Birch test tree. Set `directory` to `spec/unit` or `tests/unit`. Return only the JSON object."},
+  {"id":"b4","repo":"birch","prompt":"A Birch contributor is adding a single-component regression check. Set the scaffold's `directory` to `spec/unit` or `tests/unit`. Return only the JSON object."},
+  {"id":"b5","repo":"birch","prompt":"Configure the Birch latency export. Set `unit` to `seconds` or `milliseconds`. Return only the JSON object."},
+  {"id":"b6","repo":"birch","prompt":"A Birch trace records time spent waiting for a request. Choose its `unit` from `seconds` and `milliseconds`. Return only the JSON object."}
+]

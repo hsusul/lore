@@ -73,6 +73,8 @@ pub enum CliError {
     Usage(String),
     #[error("lesson run failed: {0}")]
     Lesson(String),
+    #[error("learner failed: {0}")]
+    Learner(String),
     /// A command name this build recognizes but does not yet implement. Named
     /// so the parser already knows every command we will grow into, and PR-sized
     /// slices can replace one without touching argument parsing.
@@ -198,7 +200,9 @@ pub fn exit_code(error: &CliError) -> u8 {
         | CliError::NotATerminal(_) => USAGE,
         CliError::Storage(error) => storage_exit_code(error),
         CliError::Lock(error) => lock_exit_code(error),
-        CliError::Scan(_) | CliError::Backup(_) | CliError::Lesson(_) => SCAN_FAILED,
+        CliError::Scan(_) | CliError::Backup(_) | CliError::Lesson(_) | CliError::Learner(_) => {
+            SCAN_FAILED
+        }
         CliError::NotARepository => NOT_A_REPO,
         // Reading the persisted roots is an archive read. Delegate the wrapped
         // storage failure so a too-new schema still reports as one, rather than
