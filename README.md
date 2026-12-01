@@ -62,19 +62,24 @@ The screenshots use the sample data that `npm run dev` serves. None of it is rea
 Lore is early. The [latest release](https://github.com/hsusul/lore/releases/latest) has `lorectl` for macOS on Apple Silicon (`aarch64-apple-darwin`) and Intel (`x86_64-apple-darwin`), and for Linux (`x86_64-unknown-linux-gnu`). Download the archive for your machine, check it against `SHA256SUMS` (`sha256sum -c` on Linux), and put `lorectl` on your `PATH`, where agents can run it too:
 
 ```bash
-version=v0.2.3
+version=v0.2.3  # set to the release tag you downloaded
 target=aarch64-apple-darwin
 base=https://github.com/hsusul/lore/releases/download/$version
 curl -LO "$base/lorectl-$version-$target.tar.gz" -LO "$base/SHA256SUMS"
 shasum -a 256 -c SHA256SUMS --ignore-missing
 tar -xzf "lorectl-$version-$target.tar.gz"
-mkdir -p ~/.local/bin && cp "lorectl-$version-$target/lorectl" ~/.local/bin/  # must be on PATH
+pkg="lorectl-$version-$target"
+if [ -f "$pkg/install-cli.sh" ]; then
+  sh "$pkg/install-cli.sh" "$pkg/lore" "$HOME/.local/bin"
+else
+  mkdir -p "$HOME/.local/bin" && install -m 755 "$pkg/lorectl" "$HOME/.local/bin/lorectl"
+fi
 lorectl init
 ```
 
 The builds are not signed. macOS refuses to run a file a browser downloaded until you clear its quarantine flag with `xattr -d com.apple.quarantine lorectl`. `curl` sets no such flag.
 
-To build from source instead, you need Rust and git. `rust-toolchain.toml` pins the toolchain, and rustup selects it. Run `cargo build --release -p lorectl` and put `target/release` on your `PATH`.
+To build from source instead, you need Rust and git. `rust-toolchain.toml` pins the toolchain, and rustup selects it. Run `cargo build --release -p lorectl` and run `sh scripts/install-cli.sh target/release/lorectl ~/.local/bin` with a bin directory on your `PATH`. New packages install `lore` and its compatibility name `lorectl`. Existing plugin commands keep working.
 
 `lorectl init` makes the vault at `~/Lore`, scans the sessions of the last 30 days for up to a minute, newest first, and shows the lessons it found in your corrections. `--since`, `--scan-seconds`, and `--limit` change those numbers. Whatever it did not reach waits for the next `lorectl init` or `lorectl scan --since 30d`. It reads your Claude Code and Codex logs and never changes them.
 

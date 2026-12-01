@@ -28,6 +28,8 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - name: CLI installation and compatibility alias
+        run: sh scripts/test-install-cli.sh
       - name: Toolchain pin is consistent
         run: ./scripts/toolchain-pin-check.sh
       - name: Format
