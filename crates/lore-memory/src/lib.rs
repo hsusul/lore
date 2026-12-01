@@ -31,6 +31,7 @@ pub mod index;
 pub mod mine;
 pub mod note;
 pub mod policy;
+pub mod policy_log;
 pub mod recall;
 pub mod repo;
 pub mod review;

@@ -85,6 +85,8 @@ pub struct Accepted {
 pub fn inbox(vault: &Vault) -> Result<Pending, ReviewError> {
     let (mut proposals, skipped) = inbox::proposals(vault)?;
     let decisions = decisions(vault)?;
+    let closed = crate::policy_log::closed_ids(vault)?;
+    proposals.retain(|p| !closed.contains(p.id.as_str()));
     proposals.retain(|p| !decisions.contains_key(&p.id));
     if !proposals.is_empty() {
         let committed = proposal_commits(vault, None)?;
@@ -173,6 +175,9 @@ pub fn accept_edited(
     if let Some(accepted) = decided(vault)? {
         return Ok(accepted);
     }
+    if crate::policy_log::closed_ids(vault)?.contains(id) {
+        return Err(ReviewError::Decided(id.into(), "closed by policy"));
+    }
     // Again under the lock: another accept may have committed it since the
     // check above and been stopped before it recorded the decision.
     if let Some(accepted) = recover_locked(vault, &proposal.id, updates)? {
@@ -181,7 +186,7 @@ pub fn accept_edited(
     let today = NoteDate::today();
     let (accepted, note) = match target {
         Some(rel) => update_locked(vault, &proposal, rel, today)?,
-        None => create_locked(vault, &proposal, as_slug, today)?,
+        None => create_locked(vault, &proposal, as_slug, today, false)?,
     };
     record(
         vault,
@@ -233,6 +238,9 @@ pub fn reject(vault: &Vault, id: &str, reason: &str) -> Result<bool, ReviewError
     let reason = inbox::redact(reason)?;
     let proposal = find_proposal(vault, id)?;
     let _lock = vault.lock()?;
+    if crate::policy_log::closed_ids(vault)?.contains(id) {
+        return Err(ReviewError::Decided(id.into(), "closed by policy"));
+    }
     match decisions(vault)?.remove(&proposal.id) {
         Some(Decision::Rejected { .. }) => Ok(false),
         Some(Decision::Accepted { .. }) => Err(ReviewError::Decided(id.to_string(), "accepted")),
@@ -299,13 +307,19 @@ pub fn retire(vault: &Vault, key: &str, reason: &str) -> Result<(String, Added),
     Ok((rel, Added::Committed))
 }
 
-fn create_locked(
+pub(crate) fn create_locked(
     vault: &Vault,
     proposal: &Proposal,
     as_slug: Option<&str>,
     today: NoteDate,
+    policy: bool,
 ) -> Result<(Accepted, Note), ReviewError> {
-    let mut note = proposal.note(NoteId::generate(), today);
+    let id = if policy {
+        proposal.id.clone()
+    } else {
+        NoteId::generate()
+    };
+    let mut note = proposal.note(id, today);
     let rel = match as_slug {
         Some(slug) => format!("{}/{slug}.md", note.scope.dir()),
         None => note.rel_path(),
@@ -334,7 +348,16 @@ fn create_locked(
     let outcome = match outcome {
         Some(unchanged) => unchanged,
         None => {
-            commit(vault, &rel, &commit_message("accept", &rel, proposal))?;
+            let message = if policy {
+                format!(
+                    "mem: file {}\n\nLore-Policy-Filing: {}",
+                    slug_of(&rel),
+                    proposal.id.as_str()
+                )
+            } else {
+                commit_message("accept", &rel, proposal)
+            };
+            commit(vault, &rel, &message)?;
             Added::Committed
         }
     };
@@ -447,7 +470,7 @@ fn commit_message(verb: &str, rel: &str, proposal: &Proposal) -> String {
     )
 }
 
-fn commit(vault: &Vault, rel: &str, message: &str) -> Result<(), VaultError> {
+pub(crate) fn commit(vault: &Vault, rel: &str, message: &str) -> Result<(), VaultError> {
     vault.git(&["add", "--", rel])?;
     vault.git(&["commit", "-q", "-m", message, "--", rel])?;
     Ok(())
@@ -504,7 +527,7 @@ fn committed_text(vault: &Vault, rel: &str) -> Result<Option<String>, VaultError
 
 /// Refuse `rel` when its folder, through a symlink, leads outside the vault.
 /// The nearest folder that exists must resolve inside the vault's real root.
-fn check_inside(vault: &Vault, rel: &str) -> Result<(), VaultError> {
+pub(crate) fn check_inside(vault: &Vault, rel: &str) -> Result<(), VaultError> {
     let real = |p: &std::path::Path| {
         p.canonicalize()
             .map_err(|e| VaultError::Io(format!("resolve {}", p.display()), e))
@@ -534,7 +557,7 @@ fn read_optional(vault: &Vault, rel: &str) -> Result<Option<String>, VaultError>
     }
 }
 
-fn upsert_index(vault: &Vault, rel: &str, note: &Note) -> Result<(), VaultError> {
+pub(crate) fn upsert_index(vault: &Vault, rel: &str, note: &Note) -> Result<(), VaultError> {
     if let Some(index) = Index::open(&vault.lore_dir())? {
         index.upsert(rel, note)?;
     }
@@ -561,7 +584,7 @@ fn check_slug(slug: &str) -> Result<(), ReviewError> {
     }
 }
 
-fn find_proposal(vault: &Vault, id: &str) -> Result<Proposal, ReviewError> {
+pub(crate) fn find_proposal(vault: &Vault, id: &str) -> Result<Proposal, ReviewError> {
     let wanted = NoteId::parse(id).map_err(|e| InboxError::Field {
         field: "id".into(),
         problem: e.to_string(),
