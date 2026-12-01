@@ -19,6 +19,13 @@ pub fn create(conn: &Connection, archive: &Path, destination: &Path) -> Result<(
     if !destination.is_absolute() || parent.starts_with(archive.canonicalize()?) {
         return Err(BackupError::Io);
     }
+    // Keep the no-replace rename below: another process can claim the
+    // destination after this inexpensive check.
+    match fs::symlink_metadata(destination) {
+        Ok(_) => return Err(BackupError::DestinationExists),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
     let stage = tempfile::Builder::new()
         .prefix(".lore-snapshot-")
         .tempdir_in(&parent)?;
@@ -73,8 +80,13 @@ pub fn create(conn: &Connection, archive: &Path, destination: &Path) -> Result<(
     }
     drop(copy);
     fs::File::open(&database)?.sync_all()?;
-    publish(stage.path(), destination)?;
-    Ok(())
+    publish(stage.path(), destination).map_err(|e| {
+        if e.kind() == io::ErrorKind::AlreadyExists {
+            BackupError::DestinationExists
+        } else {
+            e.into()
+        }
+    })
 }
 
 fn copied_address(file: fs::File, algorithm: &str, size: u64) -> Result<String> {
