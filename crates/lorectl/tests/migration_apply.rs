@@ -1,6 +1,9 @@
 //! A standalone exercise of the staged materializer, including its public journal.
 #![allow(clippy::unwrap_used)]
 
+#[path = "common/migration_archive.rs"]
+mod migration_archive;
+
 #[path = "../src/migration/apply.rs"]
 mod apply;
 
@@ -144,28 +147,30 @@ mod legacy;
 
 #[test]
 fn migrated_receipts_require_eligible_words_from_the_cited_source() {
-    use lore_core::{
-        adapters::claude_code::ClaudeCodeAdapter,
-        enrich::enrich_session,
-        ingest::ingest_file,
-        storage::{self, blob::BlobStore},
-    };
     const WORDS: &str = "Use pnpm.";
     const PASTED: &str = "Copied from a report:\n> Use pnpm.";
     const NOTICE: &str = "Another Claude session sent a message: Use pnpm.";
-    for (archived, statement, entrypoint, keep_native, expected) in [
-        (WORDS, WORDS, "cli", true, Some("native_owner_span")),
-        (WORDS, WORDS, "cli", false, Some("archive_user_projection")),
-        ("What is the weather?", WORDS, "cli", false, None),
-        (PASTED, WORDS, "cli", false, None),
-        (PASTED, WORDS, "cli", true, None),
-        (PASTED, PASTED, "cli", false, None),
-        (NOTICE, NOTICE, "cli", false, None),
-        ("This is bad advice: Use pnpm.", WORDS, "cli", true, None),
-        (WORDS, WORDS, "sdk-cli", false, None),
-        ("Use npm.", WORDS, "cli", false, None),
-        ("Use npm.", WORDS, "cli", true, None),
+    for (archive_case, archived, statement, entrypoint, keep_native, expected) in [
+        (1, WORDS, WORDS, "cli", true, Some("native_owner_span")),
         (
+            1,
+            WORDS,
+            WORDS,
+            "cli",
+            false,
+            Some("archive_user_projection"),
+        ),
+        (2, "What is the weather?", WORDS, "cli", false, None),
+        (3, PASTED, WORDS, "cli", false, None),
+        (3, PASTED, WORDS, "cli", true, None),
+        (3, PASTED, PASTED, "cli", false, None),
+        (4, NOTICE, NOTICE, "cli", false, None),
+        (5, "This is bad advice: Use pnpm.", WORDS, "cli", true, None),
+        (6, WORDS, WORDS, "sdk-cli", false, None),
+        (7, "Use npm.", WORDS, "cli", false, None),
+        (7, "Use npm.", WORDS, "cli", true, None),
+        (
+            8,
             "Always use numbered headings for fixture reports.",
             "Use numbered headings.",
             "cli",
@@ -174,57 +179,22 @@ fn migrated_receipts_require_eligible_words_from_the_cited_source() {
         ),
     ] {
         let dir = tempfile::tempdir().unwrap();
-        let repo = dir.path().join("repo");
         let archive = dir.path().join("archive");
         let claude = dir.path().join("claude");
         let codex = dir.path().join("codex");
         let project = claude.join("projects/project");
-        for path in [&repo, &archive, &project, &codex.join("sessions")] {
+        for path in [&archive, &project, &codex.join("sessions")] {
             fs::create_dir_all(path).unwrap();
         }
-        git(&repo, &["init", "-q"]);
-        git(
-            &repo,
-            &[
-                "remote",
-                "add",
-                "origin",
-                "https://example.invalid/migration/fixture.git",
-            ],
-        );
-        git(
-            &repo,
-            &[
-                "-c",
-                "user.name=Fixture",
-                "-c",
-                "user.email=fixture@example.invalid",
-                "commit",
-                "--allow-empty",
-                "-qm",
-                "fixture",
-            ],
-        );
-        let session = "cccccccc-0000-4000-8000-000000000001";
+        migration_archive::write_archive(&archive).unwrap();
+        let session = format!("cccccccc-0000-4000-8000-{archive_case:012x}");
         let file = project.join(format!("{session}.jsonl"));
-        let row = json!({"type":"user","userType":"external","entrypoint": entrypoint,
-            "uuid":"fixture-1","sessionId":session,"cwd":repo,"timestamp":"2026-10-01T10:00:00Z",
+        let row = json!({"type":"user","userType":"external","entrypoint":entrypoint,
+            "uuid":"fixture-1","sessionId":session,"cwd":"repo","timestamp":"2026-10-01T10:00:00Z",
             "message":{"role":"user","content":archived}});
-        fs::write(&file, format!("{row}\n")).unwrap();
-        let conn = storage::open(&archive.join("lore.db")).unwrap();
-        let blobs = BlobStore::open(archive.join("blobs")).unwrap();
-        ingest_file(&conn, &ClaudeCodeAdapter::new(), &file, &blobs).unwrap();
-        let session_id: String = conn
-            .query_row(
-                "SELECT id FROM agent_session WHERE native_session_id = ?1",
-                [session],
-                |row| row.get(0),
-            )
-            .unwrap();
-        enrich_session(&conn, &session_id).unwrap();
-        drop(conn);
-        if !keep_native {
-            fs::remove_file(file).unwrap();
+        let raw = format!("\n{row}\n");
+        if keep_native {
+            fs::write(&file, &raw).unwrap();
         }
         let (vault, _) = Vault::init(&dir.path().join("staged-vault")).unwrap();
         let mut value = proposal(NOTE, "Package manager", statement);
@@ -251,6 +221,22 @@ fn migrated_receipts_require_eligible_words_from_the_cited_source() {
         let head = git(vault.root(), &["rev-parse", "HEAD"]);
         let preview =
             legacy::preview(vault.root(), &archive, &claude, &codex, vault.root()).unwrap();
+        if expected == Some("native_owner_span") {
+            // A non-archived tail does not change the archived byte range.
+            fs::write(&file, format!("{raw}{row}\n")).unwrap();
+            assert_eq!(
+                legacy::preview(vault.root(), &archive, &claude, &codex, vault.root()).unwrap(),
+                preview
+            );
+            // A same-size prefix change must prevent native proof and must
+            // not fall back to archive-only proof while the basename exists.
+            fs::write(&file, raw.replace("fixture-1", "fixture-2")).unwrap();
+            let replaced =
+                legacy::preview(vault.root(), &archive, &claude, &codex, vault.root()).unwrap();
+            assert_eq!(replaced["active"][0]["receipts"], json!([]));
+            assert_eq!(replaced["pending"][0]["receipts"], json!([]));
+            fs::write(&file, &raw).unwrap();
+        }
         let pending_preview = &preview["pending"][0];
         assert_eq!(pending_preview["proposal"], pending);
         if expected == Some("native_owner_span") {
@@ -268,6 +254,8 @@ fn migrated_receipts_require_eligible_words_from_the_cited_source() {
         if let Some(provenance) = expected {
             assert_eq!(item["receipts"][0]["provenance"], provenance);
             assert_eq!(item["receipts"][0]["quote"], WORDS);
+            assert_eq!(item["receipts"][0]["offset"], 1);
+            assert_eq!(item["receipts"][0]["block"], 0);
             apply::apply(&vault, &preview).unwrap();
             assert!(vault.read(&path).unwrap().starts_with(&before));
             assert_eq!(
