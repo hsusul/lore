@@ -1,0 +1,261 @@
+#![allow(clippy::unwrap_used)]
+
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+use lore_memory::note::Status;
+use lore_memory::vault::Vault;
+use serde_json::{json, Value};
+
+const SESSION: &str = "40fd22a5-0970-43ea-892e-357c8756857a";
+const DATE: &str = "2026-01-10T10:30:00Z";
+
+struct Fixture {
+    _root: tempfile::TempDir,
+    repo: PathBuf,
+    vault: Vault,
+    file: PathBuf,
+    home: PathBuf,
+    bin: PathBuf,
+    provider: &'static str,
+}
+
+fn success(output: Output) {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+impl Fixture {
+    fn new(provider: &'static str) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let repo = dir.join("project");
+        let home = dir.join("home");
+        let bin = dir.join("bin");
+        for d in [&repo, &home, &bin] {
+            fs::create_dir(d).unwrap();
+        }
+        success(
+            Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&repo)
+                .output()
+                .unwrap(),
+        );
+        success(
+            Command::new("git")
+                .args([
+                    "remote",
+                    "add",
+                    "origin",
+                    "https://example.invalid/synthetic/project.git",
+                ])
+                .current_dir(&repo)
+                .output()
+                .unwrap(),
+        );
+        let (vault, _) = Vault::init(&dir.join("vault")).unwrap();
+        let file = dir.join("session.jsonl");
+        let fake =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/learner/fake-provider.py");
+        symlink(&fake, bin.join(provider)).unwrap();
+        let this = Self {
+            _root: root,
+            repo,
+            vault,
+            file,
+            home,
+            bin,
+            provider,
+        };
+        if provider == "codex" {
+            this.record(json!({"type":"session_meta", "payload":{"id":SESSION,"source":"cli","cwd":this.repo}, "timestamp":DATE}));
+            this.record(json!({"type":"turn_context","payload":{"turn_id":"t1","cwd":this.repo}, "timestamp":DATE}));
+        }
+        this
+    }
+
+    fn command(&self) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_lorectl"));
+        cmd.current_dir(&self.repo)
+            .env("HOME", &self.home)
+            .env("TMPDIR", self._root.path())
+            .env(
+                "PATH",
+                std::env::join_paths([
+                    self.bin.as_path(),
+                    Path::new("/usr/bin"),
+                    Path::new("/bin"),
+                ])
+                .unwrap(),
+            )
+            .env("CLAUDE_CONFIG_DIR", self.home.join("claude"))
+            .env("CODEX_HOME", self.home.join("codex"))
+            .env("LORE_ARCHIVE_DIR", self.home.join("no-archive"))
+            .env("LORE_VAULT_DIR", self.vault.root())
+            .env("LORE_LEARN_PROVIDER", self.provider)
+            .env("LORE_TEST_MODEL_DIR", &self.home)
+            .env_remove("LORE_LEARN_WORKER");
+        cmd
+    }
+
+    fn record(&self, row: Value) {
+        writeln!(
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&self.file)
+                .unwrap(),
+            "{row}"
+        )
+        .unwrap();
+    }
+
+    fn turn(&self, text: &str) {
+        if self.provider == "claude" {
+            self.record(json!({"type":"user","userType":"external","sessionId":SESSION,"timestamp":DATE,"cwd":self.repo,"message":{"role":"user","content":text}}));
+        } else {
+            self.record(json!({"type":"response_item","timestamp":DATE,"payload":{"type":"message","role":"user","content":[{"type":"input_text","text":text}],"internal_chat_message_metadata_passthrough":{"content_item_metadata":[{"provenance":{"type":"user"}}],"content_item_kinds":["user.text"]}}}));
+        }
+    }
+
+    fn answer(&self, op: Value) {
+        fs::write(self.home.join("answer"), json!([op]).to_string()).unwrap();
+    }
+
+    fn events(&self) -> Vec<Value> {
+        fs::read_to_string(self.vault.lore_dir().join("log.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    fn seen(&self) -> u64 {
+        fs::read(self.vault.lore_dir().join("seen.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .and_then(|v| v["files"].as_object()?.values().next()?["offset"].as_u64())
+            .unwrap_or(0)
+    }
+
+    fn wait_seen(&self) {
+        let end = self.file.metadata().unwrap().len();
+        let start = Instant::now();
+        while self.seen() != end {
+            assert!(
+                start.elapsed() < Duration::from_secs(12),
+                "learner did not finish, log: {:?}",
+                self.events()
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    fn learn(&self) -> Output {
+        self.command()
+            .arg("learn")
+            .arg(&self.file)
+            .output()
+            .unwrap()
+    }
+
+    fn hook(&self) {
+        let mut child = self
+            .command()
+            .args(["hook", "session-end"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        write!(
+            child.stdin.take().unwrap(),
+            "{}",
+            json!({"session_id":SESSION,"transcript_path":self.file,"cwd":self.repo})
+        )
+        .unwrap();
+        success(child.wait_with_output().unwrap());
+    }
+}
+
+#[test]
+fn both_session_end_hooks_file_update_and_retire_through_the_model() {
+    for provider in ["claude", "codex"] {
+        let f = Fixture::new(provider);
+        let first = "Keep release notes in sentence case.";
+        f.turn(first);
+        f.answer(
+            json!({"op":"add","title":"Release notes","body":"Use sentence case.","receipt":first}),
+        );
+        // The model waits for this test to release it, proving the hook and its pipes detach.
+        fs::write(f.home.join("hold"), "").unwrap();
+        f.hook();
+        fs::remove_file(f.home.join("hold")).unwrap();
+        f.wait_seen();
+        assert_eq!(f.events().len(), 1);
+        let id = f.events()[0]["id"].as_str().unwrap().to_owned();
+        let notes = f.vault.notes().unwrap();
+        assert_eq!(notes.len(), 1);
+        let (rel, note) = &notes[0];
+        let markdown = f.vault.read(rel).unwrap();
+        assert!(
+            markdown.contains(first)
+                && markdown.contains(SESSION)
+                && markdown.contains("2026-01-10")
+        );
+        assert!(note.scope.as_str().starts_with("repo:"));
+        let committed = Command::new("git")
+            .args(["show", &format!("HEAD:{rel}")])
+            .current_dir(f.vault.root())
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8(committed.stdout).unwrap(), markdown);
+        success(f.learn());
+        assert_eq!(
+            fs::read_to_string(f.home.join("calls"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+
+        let update = "Use title case for release notes from now on.";
+        f.turn(update);
+        f.answer(json!({"op":"update","id":id,"title":"Release notes","body":"Use title case.","receipt":update}));
+        success(f.learn());
+        assert!(f.vault.notes().unwrap()[0].1.body.contains(update));
+        let retire = "Stop using the release note casing rule.";
+        f.turn(retire);
+        f.answer(
+            json!({"op":"retire","id":id,"reason":"Owner retired the rule.","receipt":retire}),
+        );
+        success(f.learn());
+        assert_eq!(f.vault.notes().unwrap()[0].1.status, Status::Retired);
+        assert_eq!(
+            f.events()
+                .iter()
+                .map(|e| e["op"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["add", "update", "retire"]
+        );
+        f.wait_seen();
+
+        let old = f.seen();
+        f.turn("Please display the latest build output.");
+        f.answer(json!({"op":"add","title":"Unknown","body":"Unsupported rule","receipt":"An invented rule"}));
+        assert!(!f.learn().status.success());
+        assert_eq!(f.seen(), old);
+        assert_eq!(f.events().len(), 3);
+        f.answer(json!({"op":"none"}));
+        success(f.learn());
+        f.wait_seen();
+    }
+}

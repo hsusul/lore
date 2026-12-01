@@ -29,6 +29,7 @@ pub mod eval;
 pub mod filing;
 pub mod inbox;
 pub mod index;
+pub mod learner_write;
 pub mod mine;
 pub mod note;
 pub mod own_words;

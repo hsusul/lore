@@ -24,6 +24,7 @@ mod help;
 mod hook;
 mod ingest;
 mod init;
+mod learn;
 mod lessons;
 mod mcp;
 mod mem;
@@ -84,6 +85,16 @@ fn run() -> Result<u8, CliError> {
         Action::Run(cli::Command::Init) => init::run(&invocation),
         Action::Run(cli::Command::Scan) => scan::run(&invocation),
         Action::Run(cli::Command::Ingest) => ingest::run(&invocation),
+        Action::Run(cli::Command::Learn) => {
+            let file = invocation
+                .operand
+                .as_deref()
+                .ok_or_else(|| CliError::Usage("learn requires a transcript".into()))?;
+            let vault = lore_memory::vault::resolve_dir(invocation.vault.as_deref())?;
+            let cwd = std::env::current_dir().map_err(|_| CliError::NotARepository)?;
+            learn::run(&vault, std::path::Path::new(file), &cwd).map_err(CliError::Learner)?;
+            Ok(exit::OK)
+        }
         Action::Run(cli::Command::Status) => status::run(&invocation),
         Action::Run(cli::Command::Hook) => hook::run(&invocation),
         Action::Run(cli::Command::Mcp) => mcp::run(&invocation),

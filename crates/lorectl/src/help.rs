@@ -22,6 +22,7 @@ pub fn usage_for(topic: Option<Command>) -> String {
         Some(Command::Skills) => SKILLS_USAGE.to_string(),
         Some(Command::Mcp) => MCP_USAGE.to_string(),
         Some(Command::Hook) => HOOK_USAGE.to_string(),
+        Some(Command::Learn) => "Usage: lorectl learn TRANSCRIPT [--vault DIR]\nRead a Claude Code or Codex transcript and learn notes for the current repository.\n".to_owned(),
         Some(Command::Connect) => CONNECT_USAGE.to_string(),
         Some(Command::Report) => crate::report::USAGE.to_string(),
         _ => usage(),
@@ -95,7 +96,8 @@ Hooks (lorectl hook <EVENT> [--archive <DIR>]):
                       `deny` naming the note. Otherwise prints what
                       pre-edit would. An unreadable vault or a rule that
                       does not parse blocks nothing.
-    session-end       When a session ends, queues the hook JSON's
+    session-end       Starts the detached learner on the completed transcript.
+                      When an archive exists, also queues the hook JSON's
                       `transcript_path` in the archive and starts
                       `lorectl ingest --catch-up` detached, then returns.
                       With no transcript path it only starts the worker.

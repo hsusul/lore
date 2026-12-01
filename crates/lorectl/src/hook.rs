@@ -85,7 +85,7 @@
 //! `pre-tool` then checks only global rules, and a `Write` whose file on disk
 //! cannot be read in time counts every line it writes as added.
 //!
-//! `session-end` runs when a session ends. It queues the hook JSON's
+//! `session-end` starts the detached learner for the completed transcript. It also queues the hook JSON's
 //! `transcript_path` in the archive and starts `lorectl ingest --catch-up`
 //! detached (`crate::ingest`), then returns. With no transcript path it only
 //! starts the worker. `session-start` starts the same worker after its output,
@@ -158,6 +158,40 @@ const AT_RISK_BUDGET: Duration = Duration::from_secs(5);
 /// without it. Well inside the 10 s the plugins allow the hook.
 const WORKTREE_LIMIT: Duration = Duration::from_secs(1);
 
+/// The agent may wait for both the hook process and its output pipes.
+#[allow(
+    clippy::zombie_processes,
+    reason = "the hook exits and init reaps its detached worker"
+)]
+fn wake_learner(file: &Path, cwd: Option<&str>) {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    if std::env::var_os("LORE_LEARN_WORKER").is_some() {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let mut worker = Command::new(exe);
+    if let Some(repo) = cwd.map(Path::new) {
+        if !repo.is_absolute() {
+            return;
+        }
+        worker.current_dir(repo);
+    }
+    let _ = worker
+        .arg("learn")
+        .arg("--")
+        .arg(file)
+        .env("LORE_LEARN_WORKER", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn();
+}
+
 /// Run a hook event. Always returns `Ok(exit::OK)`.
 pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
     let event = invocation.operand.as_deref().unwrap_or_default();
@@ -184,6 +218,9 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
             .and_then(serde_json::Value::as_str)
             .filter(|path| !path.is_empty())
             .map(PathBuf::from);
+        if let Some(file) = transcript.as_deref().filter(|file| file.is_absolute()) {
+            wake_learner(file, json.get("cwd").and_then(serde_json::Value::as_str));
+        }
         crate::ingest::wake(invocation, transcript.as_deref());
     } else if event == PRE_EDIT {
         if let Some(text) = anchored_notes(&hook_input()) {
