@@ -986,6 +986,7 @@ fn collect_rollouts(dir: &Path, depth: usize, out: &mut Vec<SessionRef>) {
                     agent: AGENT_ID,
                     native_id,
                     size: meta.as_ref().map_or(0, std::fs::Metadata::len),
+                    revision: meta.as_ref().and_then(super::FileRevision::from_metadata),
                     mtime: meta.and_then(|m| m.modified().ok()),
                     path: entry.path(),
                 });
