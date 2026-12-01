@@ -152,7 +152,7 @@ fn help_mcp_prints_the_mcp_page() {
         "mcp",
         "MCP server (lorectl mcp):",
         &[
-            "    recall_memory ",
+            "    recall ",
             "    read_note ",
             "    remember ",
             "    forget ",
@@ -189,7 +189,7 @@ fn help_hook_describes_the_memory_block_the_session_and_the_hook_json() {
         "\
 Hooks (lorectl hook <EVENT>):
     session-start     Up to 10 accepted memory notes with freshness labels
-                      and how many more recall_memory lists. In a repository,
+                      and how many more recall lists. In a repository,
                       its notes and global notes share the 10, with at
                       least 4 for global notes when there are that many.
                       Of two notes with near-identical titles, only one

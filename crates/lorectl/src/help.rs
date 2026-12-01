@@ -54,7 +54,7 @@ MCP server (lorectl mcp):
     A Model Context Protocol server for memory notes, run by an agent on stdin
     and stdout.
     Tools:
-    recall_memory     Accepted notes for a repository, each with its freshness
+    recall            Accepted notes for a repository, each with its freshness
     read_note         One note in full
     remember          File a repository note with an exact quote from the
                       person's current Claude Code or Codex session
@@ -67,7 +67,7 @@ MCP server (lorectl mcp):
 const HOOK_USAGE: &str = "\
 Hooks (lorectl hook <EVENT>):
     session-start     Up to 10 accepted memory notes with freshness labels
-                      and how many more recall_memory lists. In a repository,
+                      and how many more recall lists. In a repository,
                       its notes and global notes share the 10, with at
                       least 4 for global notes when there are that many.
                       Of two notes with near-identical titles, only one

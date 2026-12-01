@@ -6,7 +6,7 @@
 //!
 //! ## Only redacted text leaves
 //!
-//! `recall_memory` and `read_note` pass every title, excerpt, and body
+//! `recall` and `read_note` pass every title, excerpt, and body
 //! through [`lore_memory::redact()`] before returning them.
 //!
 //! `remember` writes via the learner using an owner receipt from the calling native session.
@@ -41,7 +41,7 @@ const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 const RECALL_DEFAULT_LIMIT: u64 = lore_memory::session_start::NOTE_CAP as u64;
 const RECALL_MAX_LIMIT: u64 = 10;
 const RECALL_EXCERPT_CHARS: usize = 300;
-/// Characters of serialized `recall_memory` reply, so recall stays a glance.
+/// Characters of serialized `recall` reply, so recall stays a glance.
 const RECALL_REPLY_CHARS: usize = 6_000;
 /// Characters of note body `read_note` returns, Timeline excluded.
 const READ_NOTE_BODY_CHARS: usize = 8_000;
@@ -51,7 +51,7 @@ const READ_NOTE_BODY_CHARS: usize = 8_000;
 const WORKTREE_LIMIT: Duration = Duration::from_secs(5);
 
 const NOTE_ARG_PROBLEM: &str = "must be a note id, file name, or path inside the vault";
-const NOTE_NOT_FOUND_FIX: &str = "Call recall_memory to get a current note id.";
+const NOTE_NOT_FOUND_FIX: &str = "Call recall to get a current note id.";
 const NOTE_AMBIGUOUS_FIX: &str = "Pass the note id instead of the slug.";
 const VAULT_CONFIG_FIX: &str = "Set LORE_VAULT_DIR to an absolute path in this MCP server's env.";
 const VAULT_BUSY_FIX: &str =
@@ -60,7 +60,8 @@ const INTERNAL_FIX: &str = "Nothing was written. Tell the user. `lorectl mem rei
 const CWD_UNREADABLE_FIX: &str = "macOS may be asking for access to this folder. Ask the user to \
 allow it, then call again.";
 
-const INSTRUCTIONS: &str = "Use recall_memory with your working directory to get accepted notes about the repo you are in, \
+const INSTRUCTIONS: &str =
+    "Use recall with your working directory to get accepted notes about the repo you are in, \
 then read_note to read one in full. \
 Use remember to save a repository note with an exact quote from the person in this session. \
 Use forget when the person asks to undo a learned change. \
@@ -92,13 +93,13 @@ struct Ctx {
 
 const TOOLS: &[Tool] = &[
     Tool {
-        name: "recall_memory",
+        name: "recall",
         description: "Call before you start or change direction in a repo, to get accepted \
 notes (conventions, pitfalls, decisions) for it, each labelled with whether its code anchors \
 still match. total counts every active note for the repo, so a reply may hold fewer notes \
 than total; pass query words to reach the others.",
         input_schema: recall_schema,
-        call: Handler::Arguments(recall_memory),
+        call: Handler::Arguments(recall),
     },
     Tool {
         name: "read_note",
@@ -115,7 +116,7 @@ than total; pass query words to reach the others.",
     Tool {
         name: "forget",
         description: "Undo a learned change when the person asks and suppress its source receipt. \
-Pass a note ID from recall_memory or an exact learned event key.",
+Pass a note ID from recall or an exact learned event key.",
         input_schema: forget_schema,
         call: Handler::Arguments(forget),
     },
@@ -160,7 +161,7 @@ fn forget(_ctx: &Ctx, args: &Value) -> Result<Value, Value> {
         tool_error(
             "forget_failed",
             e,
-            "Use a learned note ID from recall_memory or an exact learned event key.",
+            "Use a learned note ID from recall or an exact learned event key.",
         )
     })?;
     Ok(json!({
@@ -179,7 +180,7 @@ fn read_note_schema() -> Value {
         "properties": {
             "note": {
                 "type": "string",
-                "description": "A note id from recall_memory, the note's file name, or its path in the vault."
+                "description": "A note id from recall, the note's file name, or its path in the vault."
             },
             "cwd": {
                 "type": "string",
@@ -271,9 +272,14 @@ fn call_tool(ctx: &Ctx, params: &Value) -> Result<Value, (i64, String)> {
         .get("name")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    // Older clients can still call the previous tool name directly.
+    let canonical_name = match name {
+        "recall_memory" => "recall",
+        _ => name,
+    };
     let tool = TOOLS
         .iter()
-        .find(|t| t.name == name)
+        .find(|t| t.name == canonical_name)
         .ok_or_else(|| (INVALID_PARAMS, format!("unknown tool `{name}`")))?;
     let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
     let result = match tool.call {
@@ -336,7 +342,7 @@ fn string_arg<'a>(arguments: &'a Value, name: &str) -> Option<&'a str> {
     arguments.get(name).and_then(Value::as_str)
 }
 
-fn recall_memory(_ctx: &Ctx, arguments: &Value) -> Result<Value, Value> {
+fn recall(_ctx: &Ctx, arguments: &Value) -> Result<Value, Value> {
     let cwd = string_arg(arguments, "cwd")
         .map(Path::new)
         .filter(|cwd| cwd.is_absolute())
@@ -473,7 +479,7 @@ fn read_note(_ctx: &Ctx, arguments: &Value) -> Result<Value, Value> {
         return Err(tool_error(
             "note_contested",
             "This note is suspended in the requested scope.",
-            "Use recall_memory to find current notes.",
+            "Use recall to find current notes.",
         ));
     }
     let body = redact(body.trim_end())?;

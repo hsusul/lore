@@ -94,7 +94,7 @@ fn speaks_the_mcp_handshake() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["recall_memory", "read_note", "remember", "forget"]);
+    assert_eq!(names, ["recall", "read_note", "remember", "forget"]);
     assert_eq!(
         replies[2],
         json!({ "jsonrpc": "2.0", "id": 3, "result": {} })
@@ -188,9 +188,9 @@ fn add_note(home: &Path, text: &str, args: &[&str]) {
     mem(home, &[&["add", file.to_str().unwrap()], args].concat());
 }
 
-/// One `recall_memory` call, with `HOME` at `home` and the vault at `vault`.
+/// One `recall` call, with `HOME` at `home` and the vault at `vault`.
 fn recall(home: &Path, vault: &Path, arguments: Value) -> Value {
-    memory_tool(home, vault, "recall_memory", arguments)
+    memory_tool(home, vault, "recall", arguments)
 }
 
 /// One `read_note` call, with `HOME` at `home` and the vault at `vault`.
@@ -223,7 +223,7 @@ title: Retry the migration\nscope: repo:81444c90f1ff44ac\n\
 anchors:\n  - path: src/a.rs\n    lines: 1\n---\nRetry a failed migration once.\n";
 
 #[test]
-fn recall_memory_labels_a_fresh_note_and_returns_no_notes_for_no_match() {
+fn recall_labels_a_fresh_note_and_returns_no_notes_for_no_match() {
     let home = memory_home();
     let repo = home.path().join("repo");
     std::fs::create_dir_all(repo.join("src")).unwrap();
@@ -271,7 +271,7 @@ fn recall_memory_labels_a_fresh_note_and_returns_no_notes_for_no_match() {
 }
 
 #[test]
-fn recall_memory_without_words_returns_every_note_in_scope() {
+fn recall_without_words_returns_every_note_in_scope() {
     let home = memory_home();
     let repo = home.path().join("repo");
     std::fs::create_dir_all(repo.join("src")).unwrap();
@@ -308,13 +308,13 @@ fn recall_memory_without_words_returns_every_note_in_scope() {
 }
 
 #[test]
-fn recall_memory_schema_requires_only_cwd() {
+fn recall_schema_requires_only_cwd() {
     let replies = converse(&[request(1, "tools/list", json!({}))]);
     let recall = replies[0]["result"]["tools"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|t| t["name"] == "recall_memory")
+        .find(|t| t["name"] == "recall")
         .unwrap();
     assert_eq!(recall["inputSchema"]["required"], json!(["cwd"]));
     assert_eq!(
@@ -324,7 +324,7 @@ fn recall_memory_schema_requires_only_cwd() {
 }
 
 #[test]
-fn recall_memory_labels_anchors_outside_their_repo_as_unchecked() {
+fn recall_labels_anchors_outside_their_repo_as_unchecked() {
     let home = memory_home();
     let note = "---\nid: 01JC9V6Q4M8K2T7X3N5R0B1H6F\ntype: fact\ntitle: Migrations keep a log\n\
 anchors:\n  - path: src/db.rs\n    lines: 2-3\n    hash: b3:0123456789abcdef\n\
@@ -351,7 +351,7 @@ anchors:\n  - path: src/db.rs\n    lines: 2-3\n    hash: b3:0123456789abcdef\n\
 }
 
 #[test]
-fn recall_memory_without_a_vault_is_missing_and_creates_nothing() {
+fn recall_without_a_vault_is_missing_and_creates_nothing() {
     let home = tempfile::tempdir().unwrap();
     let vault = home.path().join("none");
     let reply = recall(
@@ -368,7 +368,7 @@ fn recall_memory_without_a_vault_is_missing_and_creates_nothing() {
 }
 
 #[test]
-fn recall_memory_masks_a_secret_in_a_hand_written_note() {
+fn recall_masks_a_secret_in_a_hand_written_note() {
     let home = memory_home();
     let vault = home.path().join("vault");
     let note = format!(
@@ -379,11 +379,10 @@ Deploy zanzibar with token ghp_{SECRET_BODY} only.\n"
     std::fs::create_dir_all(vault.join("global")).unwrap();
     std::fs::write(vault.join("global/deploy.md"), note).unwrap();
 
-    let reply = recall(
-        home.path(),
-        &vault,
-        json!({ "cwd": home.path().to_str().unwrap(), "query": "zanzibar" }),
-    );
+    let arguments = json!({ "cwd": home.path().to_str().unwrap(), "query": "zanzibar" });
+    let reply = recall(home.path(), &vault, arguments.clone());
+    let alias = memory_tool(home.path(), &vault, "recall_memory", arguments);
+    assert_eq!(reply["result"], alias["result"]);
     assert!(!reply.to_string().contains(SECRET_BODY), "{reply}");
     let note = &structured(&reply)["notes"][0];
     assert_eq!(note["title"], "Deploy with «redacted:github-token»");
@@ -394,7 +393,7 @@ Deploy zanzibar with token ghp_{SECRET_BODY} only.\n"
 }
 
 #[test]
-fn recall_memory_drops_notes_from_the_tail_to_fit_the_reply() {
+fn recall_drops_notes_from_the_tail_to_fit_the_reply() {
     let home = memory_home();
     let vault = home.path().join("vault");
     std::fs::create_dir_all(vault.join("global")).unwrap();
@@ -418,7 +417,7 @@ scope: global\nstatus: active\ncreated: 2026-11-02\n---\nZanzibar body.\n",
 }
 
 #[test]
-fn recall_memory_returns_ten_by_default_and_counts_every_note_in_scope() {
+fn recall_returns_ten_by_default_and_counts_every_note_in_scope() {
     let home = memory_home();
     let vault = home.path().join("vault");
     std::fs::create_dir_all(vault.join("global")).unwrap();
@@ -450,7 +449,7 @@ scope: global\nstatus: active\ncreated: 2026-11-02\n---\nKestrel body.\n"
 }
 
 #[test]
-fn recall_memory_rejects_bad_arguments_with_a_code_and_a_fix() {
+fn recall_rejects_bad_arguments_with_a_code_and_a_fix() {
     let home = memory_home();
     let vault = home.path().join("vault");
     let cwd = home.path().to_str().unwrap();
@@ -625,7 +624,7 @@ fn read_note_reports_unknown_and_ambiguous_notes() {
         json!({
             "code": "note_not_found",
             "message": "no note matches `01JC9V6Q4M8K2T7X3N5R0B1H7Z`",
-            "fix": "Call recall_memory to get a current note id.",
+            "fix": "Call recall to get a current note id.",
         })
     );
 

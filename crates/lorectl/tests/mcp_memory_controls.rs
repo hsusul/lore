@@ -114,12 +114,7 @@ impl Fixture {
 
     fn notes(&self) -> Value {
         let cwd = self.home.path().join("repo");
-        let result = self.tool(
-            "claude-code",
-            "recall_memory",
-            json!({"cwd":cwd}),
-            Value::Null,
-        );
+        let result = self.tool("claude-code", "recall", json!({"cwd":cwd}), Value::Null);
         assert_ne!(result["isError"], true, "{result}");
         result["structuredContent"]["notes"].clone()
     }

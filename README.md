@@ -278,7 +278,7 @@ The vault is `~/Lore` by default. For another vault, set `LORE_VAULT_DIR` to an 
 
 `plugins/` holds a plugin for each agent. Each one runs four hooks, and the agent passes each its hook JSON on stdin:
 
-- `lorectl hook session-start` supplies up to 10 memory notes with freshness labels and reports how many more `recall_memory` lists. Repository and global notes share the 10 slots, with at least 4 for global notes when there are that many. When more notes apply than fit, the ones recent sessions were shown least go first. Of two notes with near-identical titles, only one is shown. The hook also reports recent learning and starts background catch-up for missed native transcripts.
+- `lorectl hook session-start` supplies up to 10 memory notes with freshness labels and reports how many more `recall` lists. Repository and global notes share the 10 slots, with at least 4 for global notes when there are that many. When more notes apply than fit, the ones recent sessions were shown least go first. Of two notes with near-identical titles, only one is shown. The hook also reports recent learning and starts background catch-up for missed native transcripts.
 - `lorectl hook prompt` when a person sends a prompt. It adds up to 3 notes that hold at least two of the prompt's content words, or whose title holds its only one, and that the session has not been shown yet. A prompt like "yes" adds nothing.
 - `lorectl hook pre-tool` before a shell command or an edit (Claude Code's `Bash`, `Edit`, `Write`, `MultiEdit`, and `NotebookEdit`, and Codex's `Bash` and `apply_patch`). When an active note in scope has an `enforce` rule the call matches, it denies the call and names the note. Otherwise it adds up to 5 notes anchored to the files being changed.
 
@@ -302,7 +302,7 @@ In Claude Code, run `/plugin marketplace add hsusul/lore`, then `/plugin install
 
 ### Tools
 
-- `recall_memory` returns accepted notes for the directory the agent is working in, each with its freshness label.
+- `recall` returns accepted notes for the directory the agent is working in, each with its freshness label.
 - `read_note` returns one note in full, with its freshness when the agent passes its working directory.
 - `remember` saves a repository note using an exact quote from the person in the current Claude Code or Codex session.
 - `forget` undoes a learned change by note ID or event key and suppresses its source receipt.
