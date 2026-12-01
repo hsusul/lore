@@ -478,6 +478,9 @@ fn closed(vault: &Vault, p: &Proposal) -> Result<bool> {
 fn file_current(vault: &Vault, archive: &Path, p: &Proposal, now: OffsetDateTime) -> Result<()> {
     let _writer = lore_core::lock::ScanLock::acquire(archive)?;
     let conn = lore_core::storage::open_read_only(&archive.join(ARCHIVE_DB_FILENAME))?;
+    // A session may have withdrawn a rule while the provider was running.
+    // Reconcile that commit before reading the note state used for filing.
+    lore_memory::contest::apply_verified(vault, &conn)?;
     let mut deferred = false;
     let mut held = None;
     let result = policy_log::file(vault, p.id.as_str(), now, |candidate| {
