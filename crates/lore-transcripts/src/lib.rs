@@ -5,6 +5,8 @@ mod claude;
 mod codex;
 pub mod discovery;
 mod excerpts;
+pub mod git;
+pub mod hash;
 
 use serde_json::Value;
 use std::ops::Range;

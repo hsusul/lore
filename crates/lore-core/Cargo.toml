@@ -13,6 +13,7 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
+lore-transcripts = { path = "../lore-transcripts", features = ["git-history"] }
 lore-ipc = { path = "../lore-ipc" }
 # Bundled SQLite (compiles the amalgamation with FTS5 enabled) so we never
 # depend on a system libsqlite3 and FTS5 is always present.
