@@ -158,20 +158,6 @@ fn claude(exe: &str) -> Result<bool, String> {
         }
         let mut changed = false;
         for (i, (event, sub)) in super::HOOKS.into_iter().enumerate() {
-            if super::hook_entry(&root, event, sub).is_some()
-                || plugin_hooks
-                    .iter()
-                    .any(|v| super::hook_entry(v, event, sub).is_some())
-            {
-                continue;
-            }
-            if event == "PreToolUse"
-                && super::hook_entry(&root, event, super::OLD_TOOL_HOOK).is_some()
-            {
-                return Err(
-                    "Update the existing Lore pre-edit hook before installing pre-tool".into(),
-                );
-            }
             let (_, template) = super::CLAUDE_HOOKS[i]
                 .split_once('\n')
                 .ok_or("Invalid Claude hook definition")?;
@@ -179,13 +165,44 @@ fn claude(exe: &str) -> Result<bool, String> {
             let snippet: Value =
                 serde_json::from_str(&template.replace("{hook}", &super::json(&command)))
                     .map_err(|e| e.to_string())?;
-            let groups = table(&mut root, "hooks")?
-                .entry(event)
-                .or_insert_with(|| json!([]))
-                .as_array_mut()
-                .ok_or_else(|| format!("Invalid hooks.{event} list"))?;
-            groups.push(snippet["hooks"][event][0].clone());
-            changed = true;
+            let desired = snippet["hooks"][event]
+                .as_array()
+                .ok_or("Invalid Claude hook groups")?;
+            for group in desired {
+                let remember = group["matcher"].as_str().filter(|m| m.starts_with("mcp__"));
+                let installed =
+                    |config: &Value| claude_group_installed(config, event, sub, remember);
+                if plugin_hooks.iter().any(installed) {
+                    // A plugin upgrade can take over a fallback installed for its older version.
+                    if let Some(groups) = remember
+                        .and_then(|_| root.pointer_mut("/hooks/PreToolUse"))
+                        .and_then(Value::as_array_mut)
+                    {
+                        let count = groups.len();
+                        groups.retain(|g| g != group);
+                        changed |= groups.len() != count;
+                    }
+                    continue;
+                }
+                if installed(&root) {
+                    continue;
+                }
+                if remember.is_none()
+                    && event == "PreToolUse"
+                    && super::hook_entry(&root, event, super::OLD_TOOL_HOOK).is_some()
+                {
+                    return Err(
+                        "Update the existing Lore pre-edit hook before installing pre-tool".into(),
+                    );
+                }
+                table(&mut root, "hooks")?
+                    .entry(event)
+                    .or_insert_with(|| json!([]))
+                    .as_array_mut()
+                    .ok_or_else(|| format!("Invalid hooks.{event} list"))?
+                    .push(group.clone());
+                changed = true;
+            }
         }
         render(&root, changed)
     };
@@ -210,6 +227,23 @@ fn claude(exe: &str) -> Result<bool, String> {
     update_config(&settings, hooks)?;
     update_config(&mcp, server)?;
     Ok(true)
+}
+
+// Keep a custom tool selection intact when adding the two remember registrations.
+fn claude_group_installed(config: &Value, event: &str, sub: &str, remember: Option<&str>) -> bool {
+    config["hooks"][event].as_array().is_some_and(|groups| {
+        groups.iter().any(|group| {
+            let matcher = group["matcher"].as_str().unwrap_or("");
+            let covers = match remember {
+                Some(tool) => {
+                    matches!(matcher, "" | "*" | ".*")
+                        || matcher.split(['|', ',']).any(|name| name.trim() == tool)
+                }
+                None => event != "PreToolUse" || !matcher.starts_with("mcp__"),
+            };
+            covers && super::group_runs_hook(group, sub)
+        })
+    })
 }
 
 fn table<'a>(
