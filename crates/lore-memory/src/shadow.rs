@@ -11,7 +11,7 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 use crate::eval::{self, Case, Label};
 use crate::inbox::Proposal;
-use crate::note::{Note, NoteId};
+use crate::note::{Note, NoteId, Relation};
 use crate::own_words::VERSION;
 use crate::review::{self, Decision};
 use crate::vault::{write_atomically, Vault, VaultError, WriteLock};
@@ -179,9 +179,11 @@ pub fn human_cases(
             let Some(sha) = commits.get(id) else { continue };
             let original = Note::parse(&vault.git(&["show", &format!("{sha}:{note}")])?)?;
             let p = &case.proposal;
-            if original.title != p.title
+            // An accepted update replaces the body and retains the target's
+            // title and type, even when the proposal suggests different ones.
+            let update = matches!(&p.relation, Some(Relation::Updates(_)));
+            if (!update && (original.title != p.title || original.note_type != p.note_type))
                 || original.scope != p.scope
-                || original.note_type != p.note_type
                 || original
                     .body
                     .split("\n## Timeline")
