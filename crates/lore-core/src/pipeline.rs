@@ -596,6 +596,10 @@ fn encode_payload(
     if let Some(stamp) = revision {
         let _ = write!(out, ",\"revision\":\"{stamp}\"");
     }
+    // Old oversized jobs fingerprinted only the first 4 KiB of the indexed records.
+    if size > crate::ingest::MAX_SOURCE_BYTES {
+        out.push_str(",\"bounded_version\":2");
+    }
     out.push('}');
     out
 }
