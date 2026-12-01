@@ -436,8 +436,8 @@ mod tests {
         assert_eq!(
             implemented,
             [
-                "init", "scan", "status", "inspect", "search", "hook", "mcp", "skills", "mem",
-                "connect", "report"
+                "archive", "init", "scan", "status", "inspect", "search", "hook", "mcp", "skills",
+                "mem", "connect", "report"
             ]
         );
     }
