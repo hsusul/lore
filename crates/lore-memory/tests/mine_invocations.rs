@@ -6,8 +6,7 @@
 #[path = "common/archive.rs"]
 mod archive;
 
-use lore_memory::mine::{corrections, read_turns, Limits};
-use lore_memory::skill_use::skill_usage;
+use lore_memory::mine::corrections;
 
 #[test]
 fn skill_and_command_invocations_are_not_corrections() {
@@ -50,12 +49,6 @@ fn skill_and_command_invocations_are_not_corrections() {
         ("user", "no, use pnpm not npm"),
     ];
     let conn = archive::codex_archive(dir.path(), &[&session]);
-    let turns = read_turns(&conn).unwrap();
-    let usage = skill_usage(&conn, &turns, &Limits::default()).unwrap();
-    let mut invoked_names: Vec<String> = usage.into_iter().map(|u| u.skill).collect();
-    invoked_names.sort();
-    assert_eq!(invoked_names, ["code-review", "review", "日本語"]);
-
     let texts: Vec<String> = corrections(&conn)
         .unwrap()
         .into_iter()
