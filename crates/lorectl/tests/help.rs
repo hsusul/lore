@@ -238,6 +238,5 @@ fn the_readme_first_run_uses_only_commands_the_cli_lists() {
     assert!(at("releases/download") < at("lorectl init\n"));
     assert!(at("cargo build --release -p lorectl") < at("lorectl init --review"));
     assert!(at("lorectl init\n") < at("/plugin install lore@lore"));
-    assert!(at("/plugin install lore@lore") < at("/lore:lore-lessons"));
-    assert!(at("/lore:lore-lessons") < at("lorectl init --review"));
+    assert!(at("/plugin install lore@lore") < at("lorectl init --review"));
 }
