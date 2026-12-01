@@ -80,7 +80,7 @@ pub fn recall(vault: &Vault, query: &str, cwd: &Path, limit: usize) -> Result<Re
     } else {
         Search::Unranked
     };
-    recall_by(vault, search, cwd, limit)
+    recall_by(vault, search, RepoContext::discover(cwd), limit)
 }
 
 /// Notes sharing at least two content words with `text`, or its only one,
@@ -95,7 +95,12 @@ pub fn related(vault: &Vault, text: &str, cwd: &Path, limit: usize) -> Result<Re
             skipped: Vec::new(),
         });
     }
-    recall_by(vault, Search::Related(text), cwd, limit)
+    recall_by(
+        vault,
+        Search::Related(text),
+        RepoContext::discover(cwd),
+        limit,
+    )
 }
 
 /// How recall finds its candidates in the index.
@@ -111,10 +116,9 @@ enum Search<'a> {
 fn recall_by(
     vault: &Vault,
     search: Search<'_>,
-    cwd: &Path,
+    context: RepoContext,
     limit: usize,
 ) -> Result<Recall, VaultError> {
-    let context = RepoContext::discover(cwd);
     let repo_scope = context.key().map(|key| format!("repo:{}", key.as_str()));
     let index = vault.index()?;
     let candidates = limit
@@ -328,7 +332,24 @@ pub fn hybrid_candidates(
     limit: usize,
     excluded: impl Fn(&str) -> bool,
 ) -> Result<Vec<HybridCandidate>, IndexError> {
-    candidates_with(index, text, repo, limit, excluded, || {
+    potion_candidates(index, text, repo, limit, excluded, DenseEvidence::All)
+}
+
+#[derive(Clone, Copy)]
+enum DenseEvidence {
+    All,
+    Prompt,
+}
+
+fn potion_candidates(
+    index: &Index,
+    text: &str,
+    repo: Option<&RepoKey>,
+    limit: usize,
+    excluded: impl Fn(&str) -> bool,
+    evidence: DenseEvidence,
+) -> Result<Vec<HybridCandidate>, IndexError> {
+    candidates_with(index, text, repo, limit, excluded, evidence, || {
         crate::encoder::Potion::bundled().map(|model| {
             (crate::encoder::MODEL_REVISION, move |text: &str| {
                 model.encode(text)
@@ -337,12 +358,64 @@ pub fn hybrid_candidates(
     })
 }
 
+/// Prompt-time notes in freshness and fused rank order. A dense-only match
+/// needs a clear lead and enough evidence to interrupt an agent.
+pub fn for_prompt(
+    vault: &Vault,
+    text: &str,
+    context: &RepoContext,
+    limit: usize,
+    excluded: impl Fn(&str) -> bool,
+) -> Result<Vec<(Note, Freshness)>, VaultError> {
+    if related_words(text).is_empty() {
+        return Ok(Vec::new());
+    }
+    #[cfg(feature = "recall-experiment")]
+    if std::env::var_os("LORE_RECALL_EXPERIMENT").is_some() {
+        return Ok(
+            recall_by(vault, Search::Related(text), context.clone(), limit)?
+                .notes
+                .into_iter()
+                .filter(|hit| !excluded(hit.note.id.as_str()))
+                .map(|hit| (hit.note, hit.freshness))
+                .collect(),
+        );
+    }
+    let hits = potion_candidates(
+        &vault.index()?,
+        text,
+        context.key(),
+        limit,
+        excluded,
+        DenseEvidence::Prompt,
+    )?;
+    let tree = context.root().map(WorkTree::new);
+    let mut notes = Vec::new();
+    for hit in hits {
+        let Some(Ok(note)) = parse_file(vault, &hit.path)? else {
+            continue;
+        };
+        if note.id.as_str() != hit.id
+            || note.status != crate::note::Status::Active
+            || matches!(&note.scope, Scope::Repo(key) if Some(key) != context.key())
+            || note.contested_in(context.key())
+        {
+            continue;
+        }
+        let (_, freshness) = check_note(&note, context, tree.as_ref());
+        notes.push((note, freshness));
+    }
+    notes.sort_by_key(|(_, freshness)| tier(*freshness));
+    Ok(notes)
+}
+
 fn candidates_with<F: Fn(&str) -> Embedding>(
     index: &Index,
     text: &str,
     repo: Option<&RepoKey>,
     limit: usize,
     excluded: impl Fn(&str) -> bool,
+    evidence: DenseEvidence,
     encoder: impl FnOnce() -> Option<(&'static str, F)>,
 ) -> Result<Vec<HybridCandidate>, IndexError> {
     if limit == 0 || text.trim().is_empty() {
@@ -386,6 +459,15 @@ fn candidates_with<F: Fn(&str) -> Embedding>(
             },
         );
     }
+    let dense_winner = dense.first().is_some_and(|(best, score)| {
+        *score > 0.47
+            && dense
+                .iter()
+                .find(|(other, _)| other.id != best.id)
+                .is_none_or(|(_, runner_up)| score - runner_up > 0.12)
+    });
+    let allow_semantic =
+        matches!(evidence, DenseEvidence::Prompt) && dense_winner && related_words(text).len() >= 3;
     let mut ids = HashSet::new();
     for (rank, (note, cosine)) in dense
         .into_iter()
@@ -393,6 +475,12 @@ fn candidates_with<F: Fn(&str) -> Embedding>(
         .take(limit)
         .enumerate()
     {
+        if matches!(evidence, DenseEvidence::Prompt)
+            && !found.contains_key(&note.id)
+            && !(rank == 0 && allow_semantic)
+        {
+            continue;
+        }
         let candidate = found
             .entry(note.id.clone())
             .or_insert_with(|| HybridCandidate {
@@ -484,6 +572,7 @@ mod hybrid_tests {
             Some(&repo),
             2,
             |id| id == seen.id.as_str(),
+            DenseEvidence::All,
             || {
                 Some(("fixture", |s: &str| {
                     let mut v = [0.; 64];
@@ -506,6 +595,49 @@ mod hybrid_tests {
     }
 
     #[test]
+    fn dense_only_prompt_needs_a_clear_winner_and_three_content_words() {
+        let train = note("global", "Rail guidance");
+        let bread = note("global", "Bread techniques");
+        let index = Index::in_memory([("train.md", &train), ("bread.md", &bread)]).unwrap();
+
+        for (query, runner_up, expected) in [
+            ("transport delayed ticket", 0.3_f32, Some("train.md")),
+            ("transport delayed ticket", 0.95, None),
+            ("transport ticket", 0.3, None),
+        ] {
+            // A revision change invalidates the fixture vectors between cases.
+            let revision = if runner_up < 0.5 {
+                "distinct"
+            } else {
+                "ambiguous"
+            };
+            let hits = candidates_with(
+                &index,
+                query,
+                None,
+                3,
+                |_| false,
+                DenseEvidence::Prompt,
+                || {
+                    Some((revision, |text: &str| {
+                        let mut vector = [0.; 64];
+                        vector[0] = if text.contains("Bread") {
+                            runner_up
+                        } else {
+                            1.
+                        };
+                        vector[1] = (1. - vector[0] * vector[0]).sqrt();
+                        vector
+                    }))
+                },
+            )
+            .unwrap();
+            assert_eq!(hits.first().map(|hit| hit.path.as_str()), expected);
+            assert!(hits.len() <= 1);
+        }
+    }
+
+    #[test]
     fn absent_encoder_or_zero_query_returns_the_same_lexical_order_and_scores() {
         let visible = note("global", "amber valve");
         let hidden = note("global", "amber valve");
@@ -521,12 +653,19 @@ mod hybrid_tests {
             None,
             1,
             exclude,
+            DenseEvidence::All,
             || None,
         )
         .unwrap();
-        let zero = candidates_with(&index, "amber valve", None, 1, exclude, || {
-            Some(("zero", |_: &str| [0.; 64]))
-        })
+        let zero = candidates_with(
+            &index,
+            "amber valve",
+            None,
+            1,
+            exclude,
+            DenseEvidence::All,
+            || Some(("zero", |_: &str| [0.; 64])),
+        )
         .unwrap();
         assert_eq!(missing, zero);
         assert_eq!(missing.len(), 1);
@@ -578,6 +717,7 @@ mod hybrid_tests {
             None,
             2,
             |_| false,
+            DenseEvidence::All,
             || Some(("unit", |_: &str| [1.; 64])),
         )
         .unwrap();

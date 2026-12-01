@@ -26,9 +26,10 @@
 
 use std::path::Path;
 
+use crate::anchor::Freshness;
 use crate::duplicates::near_identical;
 use crate::index::Index;
-use crate::note::Scope;
+use crate::note::{Note, Scope};
 use crate::recall::{self, Recalled};
 use crate::repo::RepoContext;
 use crate::shown;
@@ -155,11 +156,17 @@ fn share<T>(notes: Vec<T>, cap: usize, global: impl Fn(&T) -> bool) -> Vec<T> {
 /// One note as an agent reads it: its freshness label, its title, and its id.
 #[must_use]
 pub fn line(recalled: &Recalled) -> String {
+    note_line(&recalled.note, recalled.freshness)
+}
+
+/// Render a note for an agent, including freshness and its stable ID.
+#[must_use]
+pub fn note_line(note: &Note, freshness: Freshness) -> String {
     format!(
         "- [{}] {} ({})",
-        recalled.freshness.label(),
-        title(&recalled.note.title),
-        recalled.note.id.as_str()
+        freshness.label(),
+        title(&note.title),
+        note.id.as_str()
     )
 }
 
