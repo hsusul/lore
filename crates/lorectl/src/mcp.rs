@@ -899,15 +899,11 @@ fn propose_memory(ctx: &Ctx, arguments: &Value) -> Result<Value, Value> {
                 .join("lesson-runs")
                 .join(run.as_str())
                 .join("find-lessons.candidates.txt");
-            let pins = std::fs::read_to_string(path)
+            let pins = considered::pin_sources(&path)
                 .map_err(|e| tool_error("internal", e, INTERNAL_FIX))?;
-            let matched = pins
-                .lines()
-                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-                .any(|row| {
-                    row["session"] == owner.archive_id
-                        && receipt_ids.iter().any(|id| row["id"] == id.as_str())
-                });
+            let matched = receipt_ids
+                .iter()
+                .any(|id| pins.get(id) == Some(&owner.archive_id));
             if matched {
                 source_agent = AgentKind::parse(&owner.agent_id).ok();
             }

@@ -58,6 +58,8 @@ if (root/"verbatim").exists():
     if (root/"wrong-source").exists():
         call("propose_memory",{**args,"session_id":(root/"wrong-source").read_text()},"session_mismatch")
     call("propose_memory",args)
+    if (root/"also-held").exists():
+        call("propose_memory",{**args,"title":"Document provenance for release artifacts","body":"The assistant should document why the build tool was chosen."})
 elif claude:
     call("propose_memory",{"title":"Use pnpm to install workspace dependencies","body":"Use pnpm to install JS dependencies.",
         "scope":"global","type":"convention","session_id":"test-session"})
@@ -531,6 +533,7 @@ fn an_enabled_scope_completes_the_headless_learning_cycle() {
     considered::record(&host.vault, &read, "previous-finished-batch").unwrap();
     fs::write(host.root().join("verbatim"), rule).unwrap();
     fs::write(host.root().join("wrong-source"), &evidence.ids[66]).unwrap();
+    fs::write(host.root().join("also-held"), "").unwrap();
     let output = host.cmd(&["lessons", "run", "--json"]).output().unwrap();
     assert!(
         output.status.success(),
@@ -550,6 +553,12 @@ fn an_enabled_scope_completes_the_headless_learning_cycle() {
     assert_eq!(filed.agent.as_str(), "claude-code");
     assert_eq!(filed.source().agent.as_str(), "codex");
     let audit = lore_memory::policy_log::events(&host.vault).unwrap();
+    assert!(
+        audit
+            .iter()
+            .any(|e| e["outcome"] == "held" && e["receipts"][0] == target.as_str()),
+        "{audit:?}"
+    );
     assert!(audit.iter().any(|e| e["outcome"] == "filed"
         && e["note_id"] == note.1.id.as_str()
         && e["receipts"][0] == target.as_str()));
