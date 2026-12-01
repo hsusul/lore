@@ -366,3 +366,122 @@ fn a_pause_and_fast_resume_invalidate_an_inflight_provider_result() {
     success(f.learn());
     assert_eq!(f.events().len(), 1);
 }
+
+#[test]
+fn session_hooks_sync_committed_notes_without_waiting_for_the_remote() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Fixture::new("claude");
+    let bare = f._root.path().join("private.git");
+    success(
+        Command::new("git")
+            .args(["init", "--bare"])
+            .arg(&bare)
+            .output()
+            .unwrap(),
+    );
+    let (peer, _) = Vault::init(&f._root.path().join("peer")).unwrap();
+    for vault in [&f.vault, &peer] {
+        success(
+            f.command()
+                .arg("sync")
+                .arg("--remote")
+                .arg(&bare)
+                .env("LORE_VAULT_DIR", vault.root())
+                .output()
+                .unwrap(),
+        );
+    }
+
+    fn wait_until(ready: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !ready() {
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "sync worker did not finish"
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+    let wrapper = f.bin.join("git");
+    fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+for arg do
+    if [ "$arg" = merge-tree ]; then
+        /usr/bin/git "$@" || { touch "$LORE_TEST_MODEL_DIR/merge-refused"; exit 1; }
+        exit 0
+    fi
+    if [ "$arg" = ls-remote ] && [ -e "$LORE_TEST_MODEL_DIR/hold-remote" ]; then
+        touch "$LORE_TEST_MODEL_DIR/remote-started"
+        for i in $(seq 1 300); do
+            [ -e "$LORE_TEST_MODEL_DIR/hold-remote" ] || break
+            sleep 0.05
+        done
+        [ ! -e "$LORE_TEST_MODEL_DIR/hold-remote" ] || exit 1
+    fi
+done
+exec /usr/bin/git "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let sentence = "Always use the release label.";
+    f.turn(sentence);
+    f.answer(json!({"op":"add","title":"Release label","body":sentence,"receipt":sentence}));
+    f.hook();
+    f.wait_seen();
+    let rel = f.vault.notes().unwrap()[0].0.clone();
+    wait_until(|| {
+        Command::new("git")
+            .current_dir(&bare)
+            .args(["cat-file", "-e", &format!("HEAD:{rel}")])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    });
+
+    // Keep the transport blocked until the session-start process has released both pipes.
+    let gate = f.home.join("hold-remote");
+    fs::write(&gate, "").unwrap();
+    let start = || {
+        f.command()
+            .args(["hook", "session-start"])
+            .env("LORE_VAULT_DIR", peer.root())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    success(start());
+    wait_until(|| f.home.join("remote-started").exists());
+    // Other local writers can proceed while remote I/O is blocked.
+    let local = peer.lock().unwrap();
+    drop(local);
+    fs::remove_file(gate).unwrap();
+    wait_until(|| peer.root().join(&rel).is_file());
+    assert_eq!(peer.read(&rel).unwrap(), f.vault.read(&rel).unwrap());
+
+    let mut peer_note = peer.notes().unwrap().remove(0).1;
+    let mut remote_note = peer_note.clone();
+    peer_note.body = "Peer correction.".into();
+    remote_note.body = "Remote correction.".into();
+    peer.write(&rel, &peer_note).unwrap();
+    f.vault.write(&rel, &remote_note).unwrap();
+    success(f.command().arg("sync").output().unwrap());
+    success(start());
+    wait_until(|| f.home.join("merge-refused").exists());
+    assert_eq!(peer.read(&rel).unwrap(), peer_note.render());
+    assert_eq!(f.vault.read(&rel).unwrap(), remote_note.render());
+
+    // An offline remote leaves the next learned note and its cursor durable.
+    fs::rename(&bare, bare.with_extension("offline")).unwrap();
+    let other = "Always use a separate changelog.";
+    f.turn(other);
+    f.answer(json!({"op":"add","title":"Separate changelog","body":other,"receipt":other}));
+    success(f.learn());
+    assert_eq!(f.events().len(), 2);
+    assert_eq!(f.seen(), f.file.metadata().unwrap().len());
+    assert_eq!(f.vault.notes().unwrap().len(), 2);
+}

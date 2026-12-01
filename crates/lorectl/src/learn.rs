@@ -144,7 +144,12 @@ impl Seen {
 
 pub(crate) fn run(vault: &Path, transcript: &Path, cwd: &Path) -> Result<(), String> {
     let vault = Vault::open(vault).map_err(|e| e.to_string())?;
-    process(&vault, transcript, Some(cwd), None)
+    let mut wrote = false;
+    let result = process(&vault, transcript, Some(cwd), None, &mut wrote);
+    if wrote {
+        crate::sync::after_learning(&vault);
+    }
+    result
 }
 
 fn learner_lock(vault: &Vault) -> Result<File, String> {
@@ -167,6 +172,7 @@ fn process(
     transcript: &Path,
     expected_cwd: Option<&Path>,
     skip_session: Option<&str>,
+    wrote: &mut bool,
 ) -> Result<(), String> {
     let _lock = learner_lock(vault)?;
     let pauses = crate::pause::Pauses::load(vault)?;
@@ -366,7 +372,7 @@ fn process(
             let verified = verify(ops, &batch, &rows, &existing)?;
             if !verified.is_empty() {
                 ensure_unchanged(&transcript, &snapshot)?;
-                apply::write(vault, cwd, label, session, &pauses, &verified, &existing)?;
+                *wrote |= apply::write(vault, cwd, label, session, &pauses, &verified, &existing)?;
             }
         }
         pauses.check_current(vault)?;
