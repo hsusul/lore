@@ -1,110 +1,146 @@
-//! Exercise the receipt through the archived miner and the shipped read-only command.
+//! Exercise the native readers through the installed command without an archive.
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::fs;
+use std::path::Path;
 use std::process::Command;
 
-use lore_core::adapters::claude_code::ClaudeCodeAdapter;
-use lore_core::ingest::ingest_file;
-use lore_core::paths::ARCHIVE_DB_FILENAME;
-use lore_core::storage::{self, blob::BlobStore};
 use serde_json::{json, Value};
 
-#[test]
-fn cases_prefers_the_complete_owner_quote_over_a_closer_shared_prefix() {
-    let home = tempfile::tempdir().unwrap();
-    let archive = home.path().join("archive");
-    let project = home.path().join("claude/projects/styles");
-    fs::create_dir_all(&archive).unwrap();
-    fs::create_dir_all(&project).unwrap();
-    let native = "01a1a371-ecbd-7873-9451-a0afb83c99a1";
-    let file = project.join(format!("{native}.jsonl"));
-    let message = |role: &str, ts: &str, content: Value| {
-        json!({"type":role, "userType":"external", "sessionId":native, "timestamp":ts,
-               "message":{"role":role, "content":content}})
-    };
-    let prompt = message(
-        "user",
-        "2026-01-01T00:00:00Z",
-        json!("Edit the style guide."),
-    );
-    let answer = message(
-        "assistant",
-        "2026-01-01T00:00:01Z",
-        json!("I used capitals."),
-    );
-    let shared = "No, always format headings in our documentation and examples using ";
-    let rule = format!("{shared}sentence case.");
-    let good = message("user", "2026-01-01T00:00:02Z", json!(rule));
-    let jsonl = |rows: &[Value]| rows.iter().map(|r| format!("{r}\n")).collect::<String>();
-    fs::write(&file, jsonl(&[prompt.clone(), answer.clone(), good])).unwrap();
-    let db = storage::open(&archive.join(ARCHIVE_DB_FILENAME)).unwrap();
-    let blobs = BlobStore::open(&archive).unwrap();
-    ingest_file(&db, &ClaudeCodeAdapter::new(), &file, &blobs).unwrap();
-    drop(db);
+const NATIVE: &str = "01a1a371-ecbd-7873-9451-a0afb83c99a1";
+const RULE: &str =
+    "No, always format headings in our documentation and examples using sentence case.";
 
-    // The archive's timestamp now selects the wrong line if only the prefix is compared.
-    let decoy = message(
-        "user",
-        "2026-01-01T00:00:02Z",
-        json!(format!("{shared}title case.")),
+fn extract(home: &Path, files: &[&Path]) -> Vec<Value> {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore-replay"));
+    cmd.arg("cases")
+        .env_clear()
+        .env("HOME", home)
+        .env("CLAUDE_CONFIG_DIR", home.join("claude"))
+        .env("CODEX_HOME", home.join("codex"))
+        .env("LORE_ARCHIVE_DIR", home.join("absent"));
+    for f in files {
+        cmd.arg("--transcript").arg(f);
+    }
+    let out = cmd.output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
     );
-    let body = format!("Résumé. {rule}");
-    let actual = message(
-        "user",
-        "2026-01-01T00:00:03Z",
-        json!([
-            {"type":"image", "source":{}}, {"type":"text", "text":body}
-        ]),
+    assert!(!home.join("absent").exists());
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+fn write(path: &Path, rows: &[Value]) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(
+        path,
+        rows.iter().map(|v| format!("{v}\n")).collect::<String>(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn claude_native_case_retains_archived_fixture_coordinates() {
+    let tmp = tempfile::tempdir().unwrap();
+    let native_file = tmp
+        .path()
+        .join(format!("claude/projects/style/{NATIVE}.jsonl"));
+    let row = |role: &str, second: u8, content: Value| json!({"type":role,"userType":"external","sessionId":NATIVE,"timestamp":format!("2026-01-01T00:00:{second:02}Z"),"message":{"role":role,"content":content}});
+    write(
+        &native_file,
+        &[
+            row("user", 0, json!("Edit the style guide.")),
+            row(
+                "assistant",
+                1,
+                json!([{"type":"text","text":"I used capitals."}]),
+            ),
+            row("user", 2, json!(RULE)),
+        ],
     );
-    let records = [prompt, answer, decoy, actual];
-    fs::write(&file, jsonl(&records)).unwrap();
-    let extract = || {
-        let output = Command::new(env!("CARGO_BIN_EXE_lore-replay"))
-            .args(["cases", "--archive"])
-            .arg(&archive)
-            .env("HOME", home.path())
-            .env("CLAUDE_CONFIG_DIR", home.path().join("claude"))
-            .env("CODEX_HOME", home.path().join("codex"))
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        serde_json::from_slice::<Value>(&output.stdout).unwrap()
-    };
-    let case = extract();
-    assert_eq!(case["correction_line"], 3);
-    assert_eq!(case["correction"], body);
+    let found = extract(tmp.path(), &[]);
+    assert_eq!(found, extract(tmp.path(), &[&native_file, &native_file]));
+    assert_eq!(found.len(), 1);
+    let case = &found[0];
+    // The v1 archive-backed command produced this ID and these replay coordinates.
+    assert_eq!(case["id"], "s_17967b44b60306e1:2");
+    assert_eq!(case["prompt_line"], 0);
+    assert_eq!(case["prompt_ms"], 1_767_225_600_000_i64);
+    assert_eq!(case["correction_line"], 2);
+    assert_eq!(case["correction_ms"], 1_767_225_602_000_i64);
+    assert_eq!(case["prompt"], "Edit the style guide.");
+    assert_eq!(
+        case["actions"],
+        json!([{"kind":"text","text":"I used capitals."}])
+    );
+    assert_eq!(case["correction"], RULE);
     assert_eq!(
         case["correction_span"],
-        json!({"block":1, "start":"Résumé. ".len(), "end":body.len()})
+        json!({"block":0,"start":0,"end":RULE.len()})
     );
+}
 
-    // Reopening the same pathname cannot certify another session's words.
-    for id in [Some("replacement"), None] {
-        let mut replaced = records.clone();
-        for row in &mut replaced {
-            match id {
-                Some(id) => row["sessionId"] = json!(id),
-                None => {
-                    row.as_object_mut().unwrap().remove("sessionId");
-                }
-            }
-        }
-        fs::write(&file, jsonl(&replaced)).unwrap();
-        let fallback = extract();
-        assert_eq!(fallback["native"], native);
-        assert_eq!(fallback["correction_line"], 2);
-        assert!(fallback.get("correction_span").is_none());
-    }
-    let mut missing_on_receipt = records;
-    missing_on_receipt[3]
-        .as_object_mut()
+#[test]
+fn codex_keeps_attributed_blocks_and_uses_the_prompt_checkout() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join(format!(
+        "codex/sessions/2026/01/01/rollout-2026-01-01T00-00-00-{NATIVE}.jsonl"
+    ));
+    let item = |sec: u8, payload: Value| json!({"type":"response_item","timestamp":format!("2026-01-01T00:00:{sec:02}Z"),"payload":payload});
+    let input = |sec, text| {
+        item(
+            sec,
+            json!({"type":"message","role":"user","content":[{"type":"input_text","text":text}],"internal_chat_message_metadata_passthrough":{"content_item_metadata":[{"provenance":{"type":"user"}}]}}),
+        )
+    };
+    let mut rows = vec![
+        json!({"type":"session_meta","payload":{"id":NATIVE,"source":"cli","cwd":"/original","git":{"branch":"topic"}}}),
+        json!({"type":"turn_context","payload":{"turn_id":"t1","model":"fixture-model","cwd":"/checkout"}}),
+        input(1, "Edit the guide."),
+        item(
+            2,
+            json!({"type":"function_call","name":"edit","arguments":"{}"}),
+        ),
+        input(3, RULE),
+    ];
+    rows[4]["payload"]["content"]
+        .as_array_mut()
         .unwrap()
-        .remove("sessionId");
-    fs::write(&file, jsonl(&missing_on_receipt)).unwrap();
-    assert!(extract().get("correction_span").is_none());
+        .insert(0, json!({"type":"input_text","text":"Injected text."}));
+    rows[4]["payload"]["internal_chat_message_metadata_passthrough"]["content_item_metadata"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, json!({"provenance":{"type":"injected"}}));
+    write(&file, &rows);
+    let cases = extract(tmp.path(), &[]);
+    assert_eq!(cases.len(), 1);
+    let case = &cases[0];
+    assert_eq!(case["native"], NATIVE);
+    assert_eq!(case["agent"], "codex");
+    assert_eq!(case["prompt_line"], 2);
+    assert_eq!(case["cwd"], "/checkout");
+    assert_eq!(case["branch"], "topic");
+    assert_eq!(case["model"], "fixture-model");
+    assert_eq!(case["actions"][0]["name"], "edit");
+    assert_eq!(case["correction"], RULE);
+    assert_eq!(
+        case["correction_span"],
+        json!({"block":1,"start":0,"end":RULE.len()})
+    );
+    rows.push(item(
+        4,
+        json!({"type":"function_call","name":"edit","arguments":"{}"}),
+    ));
+    rows.push(input(5, "Thanks, that works."));
+    write(&file, &rows);
+    assert_eq!(extract(tmp.path(), &[&file]), cases);
+    rows[0]["payload"]["thread_source"] = json!("subagent");
+    write(&file, &rows);
+    assert!(extract(tmp.path(), &[&file]).is_empty());
 }

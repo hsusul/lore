@@ -229,6 +229,10 @@ impl Vault {
     /// Hold the vault's write lock, waiting at most [`LOCK_WAIT`] for another
     /// writer to release it.
     pub fn lock(&self) -> Result<WriteLock, VaultError> {
+        self.lock_with_timeout(LOCK_WAIT)
+    }
+
+    fn lock_with_timeout(&self, timeout: Duration) -> Result<WriteLock, VaultError> {
         fs::create_dir_all(self.lore_dir()).map_err(io_error("create .lore"))?;
         let file = OpenOptions::new()
             .create(true)
@@ -236,7 +240,7 @@ impl Vault {
             .write(true)
             .open(self.lore_dir().join(LOCK_FILE))
             .map_err(io_error("open the write lock"))?;
-        let deadline = Instant::now() + LOCK_WAIT;
+        let deadline = Instant::now() + timeout;
         loop {
             match file.try_lock() {
                 Ok(()) => return Ok(WriteLock { _file: file }),
@@ -412,26 +416,39 @@ impl Vault {
     /// read of the stored fingerprint. When a person edited, renamed, added, or
     /// deleted a file, only those files are read again, under the write lock.
     pub fn index(&self) -> Result<Index, VaultError> {
+        self.index_with_timeout(LOCK_WAIT)
+    }
+
+    /// Bring the index up to date without waiting on another vault or SQLite writer.
+    pub fn try_index(&self) -> Result<Index, VaultError> {
+        self.index_with_timeout(Duration::ZERO)
+    }
+
+    fn index_with_timeout(&self, timeout: Duration) -> Result<Index, VaultError> {
         let stamps = self.stamps()?;
-        if let Some(index) = Index::open(&self.lore_dir())? {
+        if let Some(index) = Index::open_with_timeout(&self.lore_dir(), timeout)? {
             if index.fingerprint()?.as_deref() == Some(fingerprint(&stamps).as_str()) {
                 return Ok(index);
             }
         }
-        let _lock = self.lock()?;
-        self.refresh_locked()
+        let _lock = self.lock_with_timeout(timeout)?;
+        self.refresh_locked_with_timeout(timeout)
     }
 
     /// [`Vault::index`] for a caller that holds the write lock.
     pub(crate) fn refresh_locked(&self) -> Result<Index, VaultError> {
+        self.refresh_locked_with_timeout(LOCK_WAIT)
+    }
+
+    fn refresh_locked_with_timeout(&self, timeout: Duration) -> Result<Index, VaultError> {
         let stamps = self.stamps()?;
         let print = fingerprint(&stamps);
         let lore_dir = self.lore_dir();
-        let mut index = match Index::open(&lore_dir)? {
+        let mut index = match Index::open_with_timeout(&lore_dir, timeout)? {
             Some(index) => index,
             None => {
                 self.build_locked(stamps)?;
-                return Index::open(&lore_dir)?
+                return Index::open_with_timeout(&lore_dir, timeout)?
                     .ok_or_else(|| VaultError::Missing(lore_dir.join(crate::index::INDEX_FILE)));
             }
         };
@@ -606,11 +623,22 @@ impl Vault {
     }
 
     pub(crate) fn git(&self, args: &[&str]) -> Result<String, VaultError> {
+        self.git_with_index(None, args)
+    }
+
+    pub(crate) fn git_with_index(
+        &self,
+        index: Option<&Path>,
+        args: &[&str],
+    ) -> Result<String, VaultError> {
         let mut command = Command::new("git");
         // `lorectl` can run inside a git hook, where GIT_DIR and GIT_INDEX_FILE
         // name the repo being committed to and would win over `-C`.
         for name in crate::repo::REDIRECTING_ENV {
             command.env_remove(name);
+        }
+        if let Some(index) = index {
+            command.env("GIT_INDEX_FILE", index);
         }
         command.arg("-C").arg(&self.root).args(GIT_SAFE);
         let (has_name, has_email) = self.identity();

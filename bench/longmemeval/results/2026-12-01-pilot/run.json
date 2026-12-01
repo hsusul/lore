@@ -1,0 +1,36 @@
+{
+  "dataset_sha256": "b2e84801b1e7c25b4315bc5b94d628ce8e57a080dc7d5a7203f73f007d24fa81",
+  "question_count": 2,
+  "k": 3,
+  "learner_model": "native-hosted",
+  "reader_model": "native-hosted",
+  "provider": "claude",
+  "daily_call_budget": 200,
+  "binaries": {
+    "reader": "8fd6cfe57c984586ec15657282153b68563f0d6eadc38a44a3ced1d61cec21b9",
+    "learner": "1d4bfd592366de7779c4a488d85042387c62d861d964561a430cd24446f1dab8",
+    "lore": "ee0ff7f2da3083b148933de3afe0a00a5f84e6a49f62ef4d45f27f4a1e6c63e9"
+  },
+  "dataset_release": "98d7416c24c778c2fee6e6f3006e7a073259d48f",
+  "adapter_blob": "08972ba42d0f7dd180ade2e695115c2da57e75c8",
+  "case_ids": [
+    "4f54b7c9",
+    "eeda8a6d_abs"
+  ],
+  "learner_calls": [
+    45,
+    49
+  ],
+  "none_operations": [
+    45,
+    49
+  ],
+  "method": "One hosted Codex worker per question answered each learner prompt in sequence. Each question used a fresh reader and a separate post-hoc adjudicator. Model revisions and decoding settings were unavailable.",
+  "reproduction": {
+    "source_commit": "54eaaac859fabcb15257632d9de6270c63942067",
+    "rebuild_binary_sha256": "8225afc1f413d9dc4c44c86a0df308948a431861e19eb16d5acf528ea4e4ab8f",
+    "matched_learner_prompts": 94,
+    "matched_reader_inputs": 2,
+    "matched_predictions": 2
+  }
+}

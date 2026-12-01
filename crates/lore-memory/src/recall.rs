@@ -80,7 +80,13 @@ pub fn recall(vault: &Vault, query: &str, cwd: &Path, limit: usize) -> Result<Re
     } else {
         Search::Unranked
     };
-    recall_by(vault, search, RepoContext::discover(cwd), limit)
+    recall_by(
+        vault,
+        search,
+        RepoContext::discover(cwd),
+        limit,
+        Vault::index,
+    )
 }
 
 /// Notes sharing at least two content words with `text`, or its only one,
@@ -88,18 +94,28 @@ pub fn recall(vault: &Vault, query: &str, cwd: &Path, limit: usize) -> Result<Re
 /// [`recall`]. When `text` has no content words, no notes: unlike
 /// [`recall`], it never falls back to every note in scope.
 pub fn related(vault: &Vault, text: &str, cwd: &Path, limit: usize) -> Result<Recall, VaultError> {
-    if related_words(text).is_empty() {
-        return Ok(Recall {
-            context: RepoContext::discover(cwd),
-            notes: Vec::new(),
-            skipped: Vec::new(),
-        });
-    }
     recall_by(
         vault,
         Search::Related(text),
         RepoContext::discover(cwd),
         limit,
+        Vault::index,
+    )
+}
+
+/// Prompt-hook recall that returns immediately on index or vault lock contention.
+pub fn try_related(
+    vault: &Vault,
+    text: &str,
+    cwd: &Path,
+    limit: usize,
+) -> Result<Recall, VaultError> {
+    recall_by(
+        vault,
+        Search::Related(text),
+        RepoContext::discover(cwd),
+        limit,
+        Vault::try_index,
     )
 }
 
@@ -118,9 +134,17 @@ fn recall_by(
     search: Search<'_>,
     context: RepoContext,
     limit: usize,
+    open_index: fn(&Vault) -> Result<Index, VaultError>,
 ) -> Result<Recall, VaultError> {
+    if matches!(search, Search::Related(text) if related_words(text).is_empty()) {
+        return Ok(Recall {
+            context,
+            notes: Vec::new(),
+            skipped: Vec::new(),
+        });
+    }
     let repo_scope = context.key().map(|key| format!("repo:{}", key.as_str()));
-    let index = vault.index()?;
+    let index = open_index(vault)?;
     let candidates = limit
         .saturating_mul(CANDIDATES_PER_NOTE)
         .min(MAX_CANDIDATES)
@@ -372,17 +396,20 @@ pub fn for_prompt(
     }
     #[cfg(feature = "recall-experiment")]
     if std::env::var_os("LORE_RECALL_EXPERIMENT").is_some() {
-        return Ok(
-            recall_by(vault, Search::Related(text), context.clone(), limit)?
-                .notes
-                .into_iter()
-                .filter(|hit| !excluded(hit.note.id.as_str()))
-                .map(|hit| (hit.note, hit.freshness))
-                .collect(),
-        );
+        return Ok(recall_by(
+            vault,
+            Search::Related(text),
+            context.clone(),
+            limit,
+            Vault::try_index,
+        )?
+        .notes
+        .into_iter()
+        .filter(|hit| !excluded(hit.note.id.as_str()))
+        .map(|hit| (hit.note, hit.freshness))
+        .collect());
     }
-    let index = vault.index()?;
-    index.skip_lock_waits()?;
+    let index = vault.try_index()?;
     let hits = potion_candidates(
         &index,
         text,

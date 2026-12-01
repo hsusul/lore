@@ -25,6 +25,10 @@ pub struct OwnerBlock<'a> {
     /// Zero-based native content-block index (zero for a scalar string).
     pub block: usize,
     pub text: &'a str,
+    /// Host turn ID, when exposed by the validated submission.
+    pub turn_id: Option<&'a str>,
+    /// Stable ID of this individual input record, when present.
+    pub record_id: Option<&'a str>,
 }
 
 impl OwnerBlock<'_> {

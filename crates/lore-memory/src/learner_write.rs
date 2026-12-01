@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::note::{Note, RelPath};
 use crate::vault::{write_atomically, Vault, VaultError, WriteLock};
 
-fn note_path(root: &Path, rel: &str) -> Result<PathBuf, VaultError> {
+pub(crate) fn note_path(root: &Path, rel: &str) -> Result<PathBuf, VaultError> {
     RelPath::parse(rel).map_err(|e| VaultError::BadPath(rel.into(), e.to_string()))?;
     if !rel.ends_with(".md") || rel.split('/').any(|s| s.starts_with('.')) {
         return Err(VaultError::BadPath(

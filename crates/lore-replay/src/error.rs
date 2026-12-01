@@ -17,12 +17,6 @@ pub enum Error {
         #[source]
         source: serde_json::Error,
     },
-    #[error(transparent)]
-    Paths(#[from] lore_core::paths::PathError),
-    #[error(transparent)]
-    Storage(#[from] lore_core::storage::StorageError),
-    #[error("archive query failed: {0}")]
-    Sqlite(#[from] rusqlite::Error),
     #[error("no case `{0}` in the cases file")]
     CaseNotFound(String),
     #[error("the arms file has no `{arm}` text for case `{case}`")]

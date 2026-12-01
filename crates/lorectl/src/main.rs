@@ -17,6 +17,7 @@ mod activation;
 mod archive;
 mod cli;
 mod connect;
+mod doctor;
 mod enforce_check;
 mod eval;
 mod exit;
@@ -123,6 +124,7 @@ fn run() -> Result<u8, CliError> {
         Action::Run(cli::Command::Inspect) => query::inspect(&invocation),
         Action::Run(cli::Command::Skills) => skills::run(&invocation),
         Action::Run(cli::Command::Install) => connect::install::run(),
+        Action::Run(cli::Command::Doctor) => doctor::run(&invocation),
         Action::Run(cli::Command::Connect) => connect::run(&invocation),
         Action::Run(cli::Command::Log) => log::run(&invocation),
         Action::Run(cli::Command::Report) => report::run(&invocation),

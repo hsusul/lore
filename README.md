@@ -364,7 +364,7 @@ Connected agents receive context through Lore's MCP tools, hooks, and session le
 
 ### Replays talk to a model provider
 
-`lore-replay` is an evaluation tool, distributed separately from the CLI. Build it with `cargo build --release -p lore-replay`. It measures whether lessons stop an agent from repeating a mistake a person already corrected, by replaying a Claude Code or Codex session from just before the correction. `lore-replay cases` only reads the archive and the session files, and records each case's `agent`. `lore-replay run` and `lore-replay sweep` start the agent that recorded the case: Claude Code, which sends the session's earlier turns and the prompt to Anthropic, or Codex (`codex exec resume`), which sends them to OpenAI. Either runs under your own login, billed to it. `lore-replay label` and `lore-replay grade` ask a model judge through `claude -p` the same way, sending the cases and the replayed turns; `grade --no-judge` and `lore-replay report`, the preregistered analysis, only read. The crate holds no networking code itself and nothing in the archive depends on it, but it is not covered by the no-network guarantee above.
+`lore-replay` is an evaluation tool, distributed separately from the CLI. Build it with `cargo build --release -p lore-replay`. It measures whether lessons stop an agent from repeating a mistake a person already corrected, by replaying a Claude Code or Codex session from just before the correction. `lore-replay cases` reads native session files, records each case’s agent, and selects explicit correction and standing-rule replies for the label step. Pass `--transcript FILE` to select individual sessions. `lore-replay run` and `lore-replay sweep` start the agent that recorded the case: Claude Code, which sends the session's earlier turns and the prompt to Anthropic, or Codex (`codex exec resume`), which sends them to OpenAI. Either runs under your own login, billed to it. `lore-replay label` and `lore-replay grade` ask a model judge through `claude -p` the same way, sending the cases and the replayed turns; `grade --no-judge` and `lore-replay report`, the preregistered analysis, only read. The crate holds no networking code itself and nothing in the archive depends on it, but it is not covered by the no-network guarantee above.
 
 Each replay runs in a scratch clone at the commit HEAD pointed at when the prompt was given, inside Claude Code's OS sandbox with no network and no reads of `/Users` or `/Volumes`, with `gh` replaced by a stub that refuses. Its session goes into a symlinked project folder that Lore never ingests, removed when the run ends. The original repository is never written to.
 
@@ -398,6 +398,29 @@ scripts/bench-repeat-mistakes score "$results/plan.json" "$results/decisions.jso
 ```
 
 To collect new observations, prepare fresh trial workspaces with a built Lore binary and run one isolated answering session per trial. [Trial collection instructions](bench/repeat-mistakes/README.md)
+
+## LongMemEval-S pilot
+
+The learner filed no notes from 94 public history sessions. Both readers abstained. One question had a recoverable answer in the original history.
+
+| Measure | Result |
+| --- | ---: |
+| Answerable questions retrieving any gold session at rank 1–3 | 0/1 |
+| Answerable questions retrieving all gold sessions at rank 1–3 | 0/1 |
+| Correct answers under independent hosted adjudication | 1/2 |
+| Correct abstentions on unanswerable questions | 1/1 |
+
+Before running the benchmark, we selected the shortest history by conversation character count in each group, breaking ties by question ID. The answerable item `4f54b7c9` had 45 sessions. The abstention item `eeda8a6d_abs` had 49. Each had its own vault. Lore 0.2.6 ran `lore learn` on each session, then `lore mem recall --json --limit 3` on the question. A hosted Codex worker answered successive learner prompts for each item. Separate readers received only the question, its date and recalled notes. Each reader returned an answer before a separate judge saw the reference. The exact model revisions were unavailable. [Run settings and binary hashes](bench/longmemeval/results/2026-12-01-pilot/run.json)
+
+This pilot measures two deliberately short histories. Full 500-question results and scores from the authors’ official QA judge remain unmeasured. To reproduce the selection and table with Python 3, download the pinned public file and run the following from the repository root. [LongMemEval-S dataset](https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/tree/98d7416c24c778c2fee6e6f3006e7a073259d48f)
+
+```sh
+python3 -B bench/longmemeval/select-pilot.py longmemeval_s_cleaned.json pilot.json
+results=bench/longmemeval/results/2026-12-01-pilot
+scripts/bench-longmemeval score pilot.json "$results" --judgments "$results/judgments.jsonl"
+```
+
+For a comparison run, build Lore at `54eaaac`. Replaying the captured responses on that revision reproduced all 94 learner prompts, both reader inputs and both predictions. Pass `pilot.json` to `scripts/bench-longmemeval run` with a fresh output directory, that binary and your choice of learner and reader. [Adapter invocation](bench/longmemeval/README.md)
 
 ## Development
 
