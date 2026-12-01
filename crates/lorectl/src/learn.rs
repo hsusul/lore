@@ -3,7 +3,7 @@ pub(crate) mod apply;
 mod budget;
 pub(crate) mod catch_up;
 mod context;
-mod enforcement;
+pub(crate) mod enforcement;
 pub(crate) mod migration_baseline;
 mod provider;
 pub(crate) use provider::judge;

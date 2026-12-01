@@ -1,5 +1,8 @@
 #![allow(clippy::unwrap_used)]
 
+#[path = "common/migration_archive.rs"]
+mod migration_archive;
+
 use lore_memory::vault::Vault;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -24,7 +27,6 @@ fn migration_baselines_complete_records_and_restores_v1_after_an_actual_learner_
         fs::create_dir_all(path).unwrap();
     }
     Vault::init(&vault).unwrap();
-    drop(lore_core::storage::open(&archive.join("lore.db")).unwrap());
     let git = |args: &[&str]| {
         assert!(Command::new("git")
             .args(args)
@@ -57,8 +59,8 @@ fn migration_baselines_complete_records_and_restores_v1_after_an_actual_learner_
         bin.join("claude"),
     )
     .unwrap();
-    let run = |args: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_lorectl"))
+    let command = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_lorectl"))
             .args(args)
             .env("HOME", dir)
             .env("TMPDIR", dir)
@@ -77,7 +79,10 @@ fn migration_baselines_complete_records_and_restores_v1_after_an_actual_learner_
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .current_dir(&repo)
             .output()
-            .unwrap();
+            .unwrap()
+    };
+    let run = |args: &[&str]| {
+        let out = command(args);
         assert!(
             out.status.success(),
             "{}",
@@ -92,6 +97,19 @@ fn migration_baselines_complete_records_and_restores_v1_after_an_actual_learner_
         "--archive",
         archive.to_str().unwrap(),
     ];
+    let db = archive.join("lore.db");
+    fs::write(&db, b"invalid SQLite archive").unwrap();
+    let refused = command(&migrate);
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("not a Lore archive"),
+        "{:?}",
+        refused.stderr
+    );
+    assert_eq!(fs::read(&db).unwrap(), b"invalid SQLite archive");
+    assert_eq!(fs::read(vault.join("draft.txt")).unwrap(), old);
+    assert!(!vault.join(".lore/seen.json").exists());
+    migration_archive::write_archive(&archive).unwrap();
     run(&migrate);
     let state = || fs::read(vault.join(".lore/seen.json")).unwrap();
     let before = state();
