@@ -11,8 +11,8 @@ use tempfile::{Builder, NamedTempFile};
 use toml_edit::{DocumentMut, Item, Table, TableLike};
 
 use super::{
-    codex_mcp, codex_plugins, env_dir, hook_entry, json, plugin_mcp, read_json, sh, CODEX_HOOKS,
-    CODEX_MCP, HOOKS, OLD_TOOL_HOOK,
+    codex_mcp, codex_plugins, env_dir, hook_entry, json, plugin_mcp, sh, CODEX_HOOKS, CODEX_MCP,
+    HOOKS, OLD_TOOL_HOOK,
 };
 
 type Result<T> = std::result::Result<T, String>;
@@ -157,26 +157,43 @@ fn snapshot(path: &Path) -> Result<Option<(String, Permissions)>> {
     Ok(Some((text, metadata.permissions())))
 }
 
+fn config_object(path: &Path) -> Result<Option<Value>> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(format!("Cannot read {}", path.display())),
+    };
+    serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .filter(Value::is_object)
+        .map(Some)
+        .ok_or_else(|| format!("Invalid JSON configuration at {}", path.display()))
+}
+
 fn merge(dir: &Path, exe: &str, source: &str) -> Result<Option<(String, Vec<String>)>> {
     let mut doc = source
         .parse::<DocumentMut>()
         .map_err(|_| "Invalid Codex config.toml")?;
     let config: Value = toml::from_str(source).map_err(|_| "Invalid Codex config.toml")?;
-    let external = match fs::read(dir.join("hooks.json")) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| "Invalid Codex hooks.json")?,
-        Err(error) if error.kind() == ErrorKind::NotFound => Value::Null,
-        Err(_) => return Err("Cannot read Codex hooks.json".into()),
-    };
+    let external = config_object(&dir.join("hooks.json"))?.unwrap_or(Value::Null);
     for root in [&config, &external] {
         if root.get("hooks").is_some_and(|hooks| !hooks.is_object()) {
             return Err("Conflicting Codex hooks configuration".into());
         }
     }
     let plugins = codex_plugins(dir);
-    let provided_mcp = plugins
-        .iter()
-        .any(|p| read_json(&p.mcp).as_ref().and_then(plugin_mcp).is_some());
-    let plugin_hooks: Vec<_> = plugins.iter().filter_map(|p| read_json(&p.hooks)).collect();
+    let mut provided_mcp = false;
+    let mut plugin_hooks = Vec::new();
+    for plugin in &plugins {
+        config_object(&plugin.manifest)?;
+        provided_mcp |= config_object(&plugin.mcp)?
+            .as_ref()
+            .and_then(plugin_mcp)
+            .is_some();
+        if let Some(hooks) = config_object(&plugin.hooks)? {
+            plugin_hooks.push(hooks);
+        }
+    }
     if config["features"]["hooks"].as_bool() == Some(false)
         || config["plugins"].as_object().is_some_and(|plugins| {
             plugins

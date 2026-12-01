@@ -828,3 +828,27 @@ fn a_disabled_lore_hook_or_a_busy_writer_prevents_the_entire_edit() {
     assert_eq!(fs::read_to_string(path).unwrap(), "# unchanged");
     assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
 }
+
+#[test]
+fn apply_refuses_unreadable_plugin_metadata_and_an_offline_backup_volume() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("codex");
+    let installed = dir.join("plugins/cache/fixture/lore/1/hooks");
+    fs::create_dir_all(&installed).unwrap();
+    let path = dir.join("config.toml");
+    let before = "[plugins.'lore@fixture']\nenabled=true\n";
+    fs::write(&path, before).unwrap();
+    fs::write(installed.join("hooks.json"), "{broken").unwrap();
+    assert!(!apply(tmp.path()).status.success());
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    fs::write(installed.join("hooks.json"), "{}").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_lorectl"))
+        .args(["connect", "--apply"])
+        .env("CODEX_HOME", &dir)
+        .env("HOME", tmp.path())
+        .env("LORE_ARCHIVE_DIR", tmp.path().join("offline-archive"))
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert_eq!(fs::read_to_string(path).unwrap(), before);
+}

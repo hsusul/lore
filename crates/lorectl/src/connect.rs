@@ -368,6 +368,7 @@ fn read_config(path: &Path, is_toml: bool) -> Option<Value> {
 /// An enabled plugin: its name, and its MCP server and hooks files.
 struct Plugin {
     name: String,
+    manifest: PathBuf,
     mcp: PathBuf,
     hooks: PathBuf,
 }
@@ -407,12 +408,14 @@ fn plugin_mcp(root: &Value) -> Option<String> {
 /// The plugin `key` (`<name>@<marketplace>`) installed at `dir`, with its
 /// files named by the manifest in `dir/<manifest>/plugin.json`, if any.
 fn plugin(key: &str, dir: &Path, manifest: &str) -> Plugin {
-    let manifest = read_json(&dir.join(manifest).join("plugin.json"));
+    let manifest_path = dir.join(manifest).join("plugin.json");
+    let manifest = read_json(&manifest_path);
     let file = |field: &str, default: &str| {
         let named = manifest.as_ref().and_then(|m| m[field].as_str());
         dir.join(named.unwrap_or(default))
     };
     Plugin {
+        manifest: manifest_path,
         name: key.split('@').next().unwrap_or(key).to_string(),
         mcp: file("mcpServers", ".mcp.json"),
         hooks: file("hooks", "hooks/hooks.json"),
