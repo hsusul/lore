@@ -59,9 +59,9 @@ fn a_lorectl_path_with_a_space_is_quoted_for_the_shell() {
     let out = run_connect(&exe, &tmp, |_| {});
     for line in [
         "  claude mcp add --scope user lore -- '<tmp>/Lore Tools/lorectl' mcp\n",
-        "\"command\": \"'<tmp>/Lore Tools/lorectl' hook session-start\"",
+        "\"command\": \"LORE_HOOK_HOST=claude '<tmp>/Lore Tools/lorectl' hook session-start\"",
         "  command = \"<tmp>/Lore Tools/lorectl\"\n",
-        "  command = \"'<tmp>/Lore Tools/lorectl' hook session-start\"\n",
+        "  command = \"LORE_HOOK_HOST=codex '<tmp>/Lore Tools/lorectl' hook session-start\"\n",
     ] {
         assert!(out.contains(line), "missing {line:?} in:\n{out}");
     }
@@ -102,7 +102,7 @@ To connect Codex's session hook, add this to <tmp>/codex/config.toml:
   [[hooks.SessionStart]]
   [[hooks.SessionStart.hooks]]
   type = \"command\"
-  command = \"<lorectl> hook session-start\"
+  command = \"LORE_HOOK_HOST=codex <lorectl> hook session-start\"
 
 To connect Codex's prompt hook, add this to <tmp>/codex/config.toml:
   [[hooks.UserPromptSubmit]]
@@ -195,7 +195,7 @@ Codex  <tmp>/codex
 {none}\
 {CLAUDE_MCP_FIX}
 To connect Claude Code's session hook, merge this into <tmp>/claude/settings.json:
-  {{\"hooks\": {{\"SessionStart\": [{{\"hooks\": [{{\"type\": \"command\", \"command\": \"<lorectl> hook session-start\"}}]}}]}}}}
+  {{\"hooks\": {{\"SessionStart\": [{{\"hooks\": [{{\"type\": \"command\", \"command\": \"LORE_HOOK_HOST=claude <lorectl> hook session-start\"}}]}}]}}}}
 {claude_hooks}{CODEX_FIXES}",
             none = rows("not connected"),
             claude_hooks = claude_hook_fixes("claude"),
@@ -538,7 +538,7 @@ Codex  <tmp>/home/.codex
 {}\
 {CLAUDE_MCP_FIX}
 To connect Claude Code's session hook, merge this into <tmp>/home/.claude/settings.json:
-  {{\"hooks\": {{\"SessionStart\": [{{\"hooks\": [{{\"type\": \"command\", \"command\": \"<lorectl> hook session-start\"}}]}}]}}}}
+  {{\"hooks\": {{\"SessionStart\": [{{\"hooks\": [{{\"type\": \"command\", \"command\": \"LORE_HOOK_HOST=claude <lorectl> hook session-start\"}}]}}]}}}}
 {}",
             rows("agent not found"),
             claude_hook_fixes("home/.claude")
@@ -717,6 +717,66 @@ fn apply_adds_only_missing_entries_and_keeps_comments_permissions_and_approvals(
     assert_eq!(fs::read_to_string(&config).unwrap(), after);
     assert_eq!(fs::read_dir(dir).unwrap().count(), 3);
     assert!(!tmp.path().join("claude").exists());
+}
+
+#[test]
+fn apply_updates_only_the_managed_legacy_session_start_command() {
+    use sha2::{Digest, Sha256};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("codex");
+    fs::create_dir(&dir).unwrap();
+    let config = dir.join("config.toml");
+    let legacy = "'/old Lore/lorectl' hook session-start";
+    let old_handler = serde_json::json!({
+        "async":false, "command":legacy, "timeout":600, "type":"command",
+    });
+    let identity = serde_json::json!({"event_name":"session_start","hooks":[old_handler]});
+    let old_hash = format!("sha256:{:x}", Sha256::digest(identity.to_string()));
+    let before = format!(
+        r#"
+[mcp_servers.lore]
+command = "/old Lore/lorectl"
+args = ["mcp"]
+
+[[hooks.SessionStart]]
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "{legacy}" # managed hook comment
+
+[[hooks.SessionStart]]
+matcher = "resume"
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "{legacy}" # custom hook comment
+timeout = 42
+
+[hooks.state."{}:session_start:0:0"]
+trusted_hash = "{old_hash}"
+"#,
+        config.display()
+    );
+    fs::write(&config, &before).unwrap();
+
+    let out = apply(tmp.path());
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("changed since approved"));
+    let after = fs::read_to_string(&config).unwrap();
+    assert!(after.contains("# managed hook comment"));
+    assert!(after.contains(&format!("command = \"{legacy}\" # custom hook comment")));
+    let old: serde_json::Value = toml::from_str(&before).unwrap();
+    let new: serde_json::Value = toml::from_str(&after).unwrap();
+    assert_eq!(new["mcp_servers"]["lore"], old["mcp_servers"]["lore"]);
+    assert_eq!(new["hooks"]["state"], old["hooks"]["state"]);
+    let sessions = new["hooks"]["SessionStart"].as_array().unwrap();
+    assert_eq!(sessions.len(), 2);
+    assert_eq!(sessions[1], old["hooks"]["SessionStart"][1]);
+    let command = sessions[0]["hooks"][0]["command"].as_str().unwrap();
+    assert!(command.starts_with("LORE_HOOK_HOST=codex "));
+    assert!(command.ends_with(" hook session-start"));
+    assert!(!command.contains("/old Lore/"));
+    assert!(apply(tmp.path()).status.success());
+    assert_eq!(fs::read_to_string(config).unwrap(), after);
 }
 
 #[test]

@@ -62,6 +62,10 @@ fn both_hosts_merge_once_and_keep_originals_and_approval() {
         "my-tool"
     );
     assert_eq!(json["hooks"]["SessionStart"].as_array().unwrap().len(), 2);
+    assert!(json["hooks"]["SessionStart"][1]["hooks"][0]["command"]
+        .as_str()
+        .unwrap()
+        .starts_with("LORE_HOOK_HOST=claude "));
     let cfg: Value = serde_json::from_slice(&fs::read(&mcp).unwrap()).unwrap();
     assert_eq!(cfg["mcpServers"].as_object().unwrap().len(), 2);
     assert_eq!(cfg["mcpServers"]["lore"]["args"], json!(["mcp"]));
@@ -81,6 +85,37 @@ fn both_hosts_merge_once_and_keep_originals_and_approval() {
         assert_eq!(fs::read(p).unwrap(), after);
         assert_eq!(backup(p), vec![prior.as_bytes()]);
     }
+}
+
+#[test]
+fn claude_stamps_only_the_previous_managed_session_start_group() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let dir = home.join("claude");
+    fs::create_dir(&dir).unwrap();
+    assert!(install(home).status.success());
+    let settings = dir.join("settings.json");
+    let mut config: Value = serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
+    let groups = config["hooks"]["SessionStart"].as_array_mut().unwrap();
+    let stamped = groups[0].clone();
+    let bare = stamped["hooks"][0]["command"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("LORE_HOOK_HOST=claude ")
+        .unwrap();
+    let legacy = json!({"hooks":[{"type":"command","command":bare}]});
+    let custom =
+        json!({"matcher":"resume", "hooks":[{"type":"command","command":bare,"timeout":7}]});
+    *groups = vec![custom.clone(), legacy];
+    let before = serde_json::to_vec(&config).unwrap();
+    fs::write(&settings, &before).unwrap();
+    assert!(install(home).status.success());
+    let after = fs::read(&settings).unwrap();
+    let upgraded: Value = serde_json::from_slice(&after).unwrap();
+    assert_eq!(upgraded["hooks"]["SessionStart"], json!([custom, stamped]));
+    assert!(install(home).status.success());
+    assert_eq!(fs::read(&settings).unwrap(), after);
+    assert_eq!(backup(&settings), vec![before]);
 }
 
 #[test]

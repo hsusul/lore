@@ -4,7 +4,7 @@
     "SessionStart": [
       {
         "hooks": [
-          { "type": "command", "command": "lorectl hook session-start", "timeout": 10 }
+          { "type": "command", "command": "LORE_HOOK_HOST=claude lorectl hook session-start", "timeout": 10 }
         ]
       }
     ],
