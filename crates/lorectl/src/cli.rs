@@ -418,7 +418,6 @@ where
                         command,
                         Command::Init
                             | Command::Mem
-                            | Command::Doctor
                             | Command::Sync
                             | Command::Learn
                             | Command::Pause

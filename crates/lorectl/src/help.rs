@@ -192,7 +192,7 @@ Options:
     --json            Machine-readable output where a command supports it.
     --patch           With `inspect`: also print each recorded patch.
     --file <PATH>     With `ingest`: queue this transcript, then ingest it
-                      and anything else queued.
+                      and anything else queued. With `doctor`: check its format.
     --catch-up        With `ingest`: ingest what the queue names, then every
                       transcript changed since the last finished catch-up,
                       in bounded batches. Exits 5 when another Lore process
