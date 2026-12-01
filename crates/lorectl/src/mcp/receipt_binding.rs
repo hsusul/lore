@@ -114,11 +114,11 @@ fn codex_session(meta: &Value) -> Option<Session> {
         .unwrap_or_else(|| home.clone())
         .join("state_5.sqlite");
     let index = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-    let file: String = index
+    let (file, cwd): (String, String) = index
         .query_row(
-            "SELECT rollout_path FROM threads WHERE id = ?1",
+            "SELECT rollout_path, cwd FROM threads WHERE id = ?1",
             [thread],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .ok()?;
     let file = Path::new(&file).canonicalize().ok()?;
@@ -144,7 +144,8 @@ fn codex_session(meta: &Value) -> Option<Session> {
     {
         return None;
     }
-    let cwd = PathBuf::from(payload["cwd"].as_str()?);
+    // The writer checks the owner turn against the workspace in the native thread index.
+    let cwd = PathBuf::from(cwd);
     cwd.is_absolute().then(|| Session {
         session_id: thread.to_owned(),
         transcript_path: file,

@@ -142,14 +142,18 @@ fn codex_checks_index_and_rollout_identities_before_filing() {
     .unwrap();
     let db = Connection::open(root.join("codex/state_5.sqlite")).unwrap();
     db.execute(
-        "CREATE TABLE threads(id TEXT PRIMARY KEY, rollout_path TEXT)",
+        "CREATE TABLE threads(id TEXT PRIMARY KEY, rollout_path TEXT, cwd TEXT)",
         [],
     )
     .unwrap();
     for thread in ["thread", "sibling"] {
         db.execute(
-            "INSERT INTO threads VALUES (?1, ?2)",
-            [thread, path.to_str().unwrap()],
+            "INSERT INTO threads VALUES (?1, ?2, ?3)",
+            [
+                thread,
+                path.to_str().unwrap(),
+                root.join("repo").to_str().unwrap(),
+            ],
         )
         .unwrap();
     }
@@ -165,10 +169,22 @@ fn codex_checks_index_and_rollout_identities_before_filing() {
             "session_unbound"
         );
     }
-    let result = f.remember(
-        "codex-mcp-client",
-        json!({"threadId":"thread","sessionId":"rotation"}),
-        quote,
+    let meta = json!({"threadId":"thread","sessionId":"rotation"});
+    let wrong_repo = root.join("different-repository");
+    fs::create_dir(&wrong_repo).unwrap();
+    let set_cwd = |cwd: &Path| {
+        db.execute(
+            "UPDATE threads SET cwd = ?1 WHERE id = 'thread'",
+            [cwd.to_str().unwrap()],
+        )
+        .unwrap();
+    };
+    set_cwd(&wrong_repo);
+    assert_eq!(
+        f.remember("codex-mcp-client", meta.clone(), quote)["isError"],
+        true
     );
+    set_cwd(&root.join("repo"));
+    let result = f.remember("codex-mcp-client", meta, quote);
     assert_eq!(result["structuredContent"]["written"], true, "{result}");
 }
