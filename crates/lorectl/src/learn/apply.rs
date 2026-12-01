@@ -221,6 +221,7 @@ pub(super) fn write(
         } else {
             let id = NoteId::generate();
             let mut n = Note::parse(&format!("---\nid: {}\ntype: convention\ntitle: Learned note\nscope: {}\nstatus: active\ncreated: {date}\n---\n", id.as_str(), scope)).map_err(err)?;
+            n.enforce.extend(v.enforcement.clone());
             n.scope = scope.clone();
             n.repo = name.clone();
             (n, None, None)
@@ -241,6 +242,9 @@ pub(super) fn write(
             note.title.clone_from(title);
             if before.is_none() {
                 note.add_title_alias();
+            } else {
+                // A changed instruction no longer supports the former blocking rule.
+                note.enforce.clear();
             }
         } else {
             note.status = Status::Retired;
@@ -324,6 +328,7 @@ mod tests {
     fn verified(op: Operation) -> VerifiedOp {
         VerifiedOp {
             op,
+            enforcement: None,
             date: "2026-01-02".into(),
         }
     }
@@ -359,6 +364,7 @@ mod tests {
             )
         };
         let add = || Operation::Add {
+            enforce: None,
             title: "Fixture labels".into(),
             body: "Use short labels.".into(),
             receipt: "Use short labels.".into(),
