@@ -1792,6 +1792,7 @@ dependencies = [
  "time",
  "toml",
  "toml_edit",
+ "zstd",
 ]
 
 [[package]]

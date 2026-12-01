@@ -1,4 +1,7 @@
 //! Inventory v1 inputs without updating the archive, vault, or agent files.
+#[path = "archive.rs"]
+mod archive;
+
 use lore_memory::{
     inbox::{self, Proposal},
     note::{AgentKind, NoteId, Scope, SourceRef, Status},
@@ -32,7 +35,7 @@ fn database(source: &Path, archive: bool) -> Result<(tempfile::TempDir, Connecti
         fs::copy(wal, temp.path().join("snapshot.db-wal"))?;
     }
     let conn = if archive {
-        lore_core::storage::open_read_only(&copy)?
+        archive::open_read_only(&copy)?
     } else {
         Connection::open_with_flags(copy, OpenFlags::SQLITE_OPEN_READ_ONLY)?
     };
@@ -161,7 +164,7 @@ impl Sources {
             let Some(raw) = raw.get(..size) else {
                 return Ok(None);
             };
-            let found = lore_core::hash::fnv1a64_hex(raw);
+            let found = lore_transcripts::hash::fnv1a64_hex(raw);
             if found != fingerprint {
                 return Ok(None);
             }
