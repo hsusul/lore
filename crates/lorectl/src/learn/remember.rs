@@ -73,6 +73,7 @@ impl Remember<'_> {
             return Err("receipt predates activation or falls in a learning pause".into());
         }
         let add = Operation::Add {
+            enforce: None,
             title: self.title.into(),
             body: self.body.into(),
             receipt: self.receipt.into(),
@@ -194,6 +195,7 @@ mod tests {
             let blocks = owner_blocks(agent, &rows);
             let parts: Vec<_> = blocks.iter().flat_map(|b| context::parts(b, 0)).collect();
             let op = Operation::Add {
+                enforce: None,
                 title: "Release tags".into(),
                 body: QUOTE.into(),
                 receipt: QUOTE.into(),
