@@ -16,4 +16,4 @@ security unlock-keychain -p "$password" "$keychain"
 security import "$scratch/identity.p12" -k "$keychain" -P "$LORE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
 security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$password" "$keychain" >/dev/null
 codesign --force --options runtime --timestamp --keychain "$keychain" --sign "$LORE_SIGNING_IDENTITY" "$1"
-codesign --verify --strict --verbose -R 'anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$1"
+codesign --verify --strict --verbose -R '=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$1"
