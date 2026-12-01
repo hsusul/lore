@@ -111,3 +111,36 @@ fn malformed_records_fail_with_a_line_number_and_no_partial_output() {
         }
     }
 }
+
+#[test]
+fn reports_only_known_costs_and_keeps_note_events_separate() {
+    let home = tempdir().unwrap();
+    let dir = home.path().join("vault/.lore");
+    fs::create_dir_all(&dir).unwrap();
+    let ledger = dir.join("usage.jsonl");
+    let unpriced = json!({"provider":"codex","call":1,"cost_usd":null,"response_ok":false});
+    fs::write(&ledger, unpriced.to_string()).unwrap();
+    let output = run(home.path(), &["log"]);
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("Calls with unknown cost: 1"));
+    assert!(!text.contains("Reported cost"));
+
+    let paid = json!({"provider":"claude","call":2,"cost_usd":0.0125,"response_ok":false});
+    let free = json!({"provider":"claude","call":3,"cost_usd":0.0,"response_ok":true});
+    fs::write(&ledger, format!("{unpriced}\n{paid}\n{free}\n")).unwrap();
+    let output = run(home.path(), &["log"]);
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("Recorded learner calls: 3"));
+    assert!(text.contains("Reported cost (USD): 0.012500\n    Calls with reported cost: 2"));
+    assert!(text.contains("Calls with unknown cost: 1"));
+    assert_eq!(run(home.path(), &["log", "--json"]).stdout, b"[]\n");
+    fs::write(&ledger, format!("{paid}\ninvalid usage\n")).unwrap();
+    let output = run(home.path(), &["log"]);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8(output.stderr)
+        .unwrap()
+        .contains("invalid learner usage at line 2"));
+}
