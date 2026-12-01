@@ -232,6 +232,8 @@ fn session_start_recovers_missed_end_once_after_busy_learner_unlocks() {
             "{context}"
         );
         assert_eq!(fs::read(&db).unwrap(), original);
+        assert!(!archive.join("lore.db-wal").exists());
+        assert!(!archive.join("lore.db-shm").exists());
         assert!(!archive.join("ingest-status.json").exists());
         assert!(!archive.join("ingest-queue").exists());
     }

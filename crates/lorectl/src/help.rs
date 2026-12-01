@@ -69,17 +69,14 @@ MCP server (lorectl mcp [--archive <DIR>]):
 
 /// `lorectl help hook`.
 const HOOK_USAGE: &str = "\
-Hooks (lorectl hook <EVENT> [--archive <DIR>]):
-    session-start     One line when files agents wrote in this repository are
-                      staged and not committed. Then up to 10 accepted
-                      memory notes, each with its freshness label, and
-                      how many more recall_memory lists. In a repository,
+Hooks (lorectl hook <EVENT>):
+    session-start     Up to 10 accepted memory notes with freshness labels
+                      and how many more recall_memory lists. In a repository,
                       its notes and global notes share the 10, with at
                       least 4 for global notes when there are that many.
                       Of two notes with near-identical titles, only one
-                      is shown. Then `Lore session: <ID>` when the archive
-                      holds the hook JSON's `session_id`. Prints nothing
-                      when there is none.
+                      is shown. Also reports recent learning and starts
+                      native transcript catch-up in the background.
     prompt            When a person sends `prompt`, up to 3 accepted notes
                       that share at least two of its content words (or its
                       only one), each with its freshness label, as
