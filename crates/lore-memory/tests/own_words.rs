@@ -377,3 +377,86 @@ fn inferred_withdrawal_requires_whole_user_turn_and_prior_delivery() {
     }
     assert_eq!(contest::apply_verified(&vault, &db).unwrap(), 1);
 }
+
+#[test]
+fn editing_a_suspended_note_does_not_block_the_next_archived_withdrawal() {
+    use lore_memory::{contest, enforce::Rules, recall, review, session_start, vault::Vault};
+    use std::{fs, process::Command};
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("app");
+    fs::create_dir(&repo).unwrap();
+    for args in [vec!["init", "-q"], vec!["remote", "add", "origin", FIRST]] {
+        assert!(Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .status()
+            .unwrap()
+            .success());
+    }
+    fs::write(repo.join("format.rs"), "fn format() {}\n").unwrap();
+    let (vault, _) = Vault::init(&dir.path().join("vault")).unwrap();
+    let (old, _) = vault
+        .add("---\ntype: convention\ntitle: Sort fixture imports\n---\nKeep the imports sorted.\n")
+        .unwrap();
+    let (next, _) = vault.add("---\ntype: convention\ntitle: Format example snippets\nanchors:\n  - path: format.rs\n    lines: 1\nenforce:\n  - tool: bash\n    pattern: 'skip-format'\n---\nFormat example snippets.\n").unwrap();
+    let instructions = [old.id.as_str(), next.id.as_str()]
+        .map(|id| format!("Stop applying Lore note {id} in this repository."));
+    let db = archive::codex_archive(
+        dir.path(),
+        &[&[("user", &instructions[0]), ("user", &instructions[1])]],
+    );
+    attach(&db, &archive::session_id(&db, 1), FIRST);
+    let scope = Scope::Repo(repo_key(FIRST).unwrap());
+    review::set_contest(
+        &vault,
+        old.id.as_str(),
+        &scope,
+        "owner withdrew this earlier",
+        true,
+    )
+    .unwrap();
+    let path = vault.root().join(vault.find(old.id.as_str()).unwrap());
+    let edited = fs::read_to_string(&path).unwrap().replace(
+        "Keep the imports sorted.",
+        "Sort the imports in the fixture.",
+    );
+    fs::write(&path, &edited).unwrap();
+    assert_eq!(
+        recall::related(&vault, "example snippets", &repo, 10)
+            .unwrap()
+            .notes
+            .len(),
+        1
+    );
+    assert_eq!(contest::apply_verified(&vault, &db).unwrap(), 1);
+    let anchor = lore_memory::note::RelPath::parse("format.rs").unwrap();
+    for _ in 0..2 {
+        assert!(session_start::session_start(&vault, &repo)
+            .unwrap()
+            .is_none());
+        assert!(recall::related(&vault, "example snippets", &repo, 10)
+            .unwrap()
+            .notes
+            .is_empty());
+        assert!(recall::anchored_to(&vault, &repo, &anchor, 10)
+            .unwrap()
+            .is_empty());
+        assert!(Rules::load(&vault).unwrap().in_scope(&repo).is_empty());
+        vault.reindex().unwrap();
+    }
+    assert_eq!(contest::apply_verified(&vault, &db).unwrap(), 0);
+    assert!(matches!(
+        review::set_contest(&vault, old.id.as_str(), &scope, "resume it", false),
+        Err(review::ReviewError::Dirty(_))
+    ));
+    assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+    let changed = Command::new("git")
+        .args(["diff", "--name-only"])
+        .current_dir(vault.root())
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(changed.stdout).unwrap().trim(),
+        vault.find(old.id.as_str()).unwrap()
+    );
+}
