@@ -9,7 +9,7 @@ use std::path::Path;
 use lore_core::paths::ARCHIVE_DB_FILENAME;
 use lore_lessons::{Agent, Prepared};
 use lore_memory::considered::{self, CorrectionId};
-use lore_memory::inbox::INBOX_DIR;
+use lore_memory::inbox::{self, INBOX_DIR};
 use lore_memory::note::NoteId;
 use lore_memory::vault::{self, Vault};
 use rusqlite::OptionalExtension;
@@ -223,10 +223,7 @@ pub(crate) fn schedule(archive: &Path, vault: &Vault, changed: bool) -> Result<V
             id,
         )?;
         prepared.run_batch(&guard)?;
-        for entry in fs::read_dir(scratch.join("staged"))? {
-            File::open(entry?.path())?.sync_all()?;
-        }
-        File::open(scratch.join("staged"))?.sync_all()?;
+        seal_proposals(&scratch.join("staged"))?;
         File::open(&scratch)?.sync_all()?;
         File::open(scratch.parent().ok_or("missing run directory")?)?.sync_all()?;
         let cost = match fs::read_to_string(scratch.join("cost-usd")) {
@@ -368,6 +365,27 @@ fn recover(db: &Connection, archive: &Path) -> Result<()> {
             finish_failed(db, archive, &id, "interrupted")?;
         }
     }
+    Ok(())
+}
+
+/// A successful provider exit alone cannot prove its proposal appends completed.
+fn seal_proposals(staged: &Path) -> Result<()> {
+    for entry in fs::read_dir(staged)? {
+        let entry = entry?;
+        let path = entry.path();
+        if !entry.file_type()?.is_file()
+            || path.extension().is_none_or(|e| e != "jsonl")
+            || entry.metadata()?.len() == 0
+        {
+            return Err("incomplete staged proposal; the batch will be retried".into());
+        }
+        File::open(path)?.sync_all()?;
+    }
+    let (_, skipped) = inbox::proposals_in(staged)?;
+    if !skipped.is_empty() {
+        return Err("unreadable staged proposal; the batch will be retried".into());
+    }
+    File::open(staged)?.sync_all()?;
     Ok(())
 }
 
