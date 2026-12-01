@@ -1754,10 +1754,8 @@ version = "0.2.6"
 dependencies = [
  "lexopt",
  "lore-core",
- "lore-memory",
  "lore-transcripts",
  "regex",
- "rusqlite",
  "rustix",
  "serde",
  "serde_json",

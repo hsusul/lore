@@ -31,17 +31,6 @@ pub enum Signal {
     Reply,
 }
 
-impl From<lore_memory::mine::Signal> for Signal {
-    fn from(signal: lore_memory::mine::Signal) -> Self {
-        match signal {
-            lore_memory::mine::Signal::Correction => Self::Correction,
-            lore_memory::mine::Signal::Repeat => Self::Repeat,
-            lore_memory::mine::Signal::Rule => Self::Rule,
-            lore_memory::mine::Signal::Reply => Self::Reply,
-        }
-    }
-}
-
 /// The coding agent a session was recorded by, and a replay runs.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
@@ -114,7 +103,7 @@ pub struct Case {
     /// The agent that recorded the session, and that replays it.
     #[serde(default)]
     pub agent: Agent,
-    /// The mined lesson this correction is a receipt of.
+    /// Legacy mined lesson ID. Native reply candidates are unlabelled.
     pub lesson: String,
     /// The archive session id.
     pub session: String,
