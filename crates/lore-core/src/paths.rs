@@ -26,12 +26,7 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-/// Bundle identifier of the Lore desktop app, and the final path component of
-/// the default archive directory.
-///
-/// **Must equal `identifier` in `src-tauri/tauri.conf.json`.** A test in the
-/// shell crate asserts that, because changing one without the other would point
-/// the app and the CLI at different archives.
+/// Stable archive directory name, shared with existing desktop installations.
 pub const APP_IDENTIFIER: &str = "dev.lore.app";
 
 /// Filename of the archive database inside the archive directory.
