@@ -12,6 +12,8 @@ use crate::exit::{self, CliError};
 
 #[path = "install/cursor.rs"]
 mod cursor;
+#[path = "install/gemini.rs"]
+mod gemini;
 #[path = "install/opencode.rs"]
 mod opencode;
 
@@ -28,6 +30,7 @@ pub(crate) fn run() -> Result<u8, CliError> {
         ("Claude Code", claude),
         ("Codex", codex),
         ("Cursor", cursor::install),
+        ("Gemini CLI", gemini::install),
         ("OpenCode", opencode::install),
     ];
     let mut failures = Vec::new();
@@ -84,6 +87,10 @@ fn profile(variable: &str, default: &str, command: &str) -> Result<Option<PathBu
         .or_else(|| super::env_dir("HOME").map(|p| p.join(default)))
         .filter(|p| p.is_absolute())
         .ok_or_else(|| format!("Set HOME or {variable} to an absolute path"))?;
+    detected_profile(dir, command)
+}
+
+fn detected_profile(dir: PathBuf, command: &str) -> Result<Option<PathBuf>, String> {
     if dir.is_dir() {
         return Ok(Some(dir));
     }
