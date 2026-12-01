@@ -164,6 +164,45 @@ fn an_ended_session_is_searchable_soon_after_its_hook_returns() {
 }
 
 #[test]
+fn hooks_reconcile_same_size_rewrites_with_the_original_mtime() {
+    let (_tmp, archive, homes) = setup();
+    let session = "aaaaaaaa-0000-4000-8000-000000000012";
+    let original = "rotationfirst";
+    let path = write_claude(&homes, session, original, 1);
+    let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let size = std::fs::metadata(&path).unwrap().len();
+    let payload = serde_json::json!({"transcript_path": path, "cwd": homes});
+    let expect = |token| {
+        assert!(wait_until(Duration::from_secs(10), || search(
+            &archive, &homes, token
+        ) == 1));
+        assert_eq!(counts(&archive), (1, 1));
+    };
+    hook(&archive, &homes, "session-end", &payload);
+    expect(original);
+
+    let staging = path.with_extension("tmp");
+    for (target, event, old, new) in [
+        (&staging, "session-start", original, "rotationother"),
+        (&path, "session-end", "rotationother", "rotationthird"),
+    ] {
+        std::fs::write(target, claude_lines(session, new, 1)).unwrap();
+        std::fs::File::open(target)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        if target != &path {
+            std::fs::rename(target, &path).unwrap();
+        }
+        let meta = std::fs::metadata(&path).unwrap();
+        assert_eq!((meta.len(), meta.modified().unwrap()), (size, modified));
+        hook(&archive, &homes, event, &payload);
+        expect(new);
+        assert_eq!(search(&archive, &homes, old), 0);
+    }
+}
+
+#[test]
 fn without_an_archive_a_hook_writes_nothing_anywhere() {
     let tmp = tempfile::tempdir().unwrap();
     let homes = tmp.path().join("homes");
