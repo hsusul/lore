@@ -128,7 +128,7 @@ fn repo() -> tempfile::TempDir {
 
 fn seed_codex_session_in(repo: &Path, homes: &Path) -> PathBuf {
     let fixture = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../lore-core/fixtures/codex/patch_apply.jsonl"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex/patch_apply.jsonl"),
     )
     .unwrap();
     let retargeted = fixture.replace("\"/proj\"", &format!("{:?}", repo.display().to_string()));

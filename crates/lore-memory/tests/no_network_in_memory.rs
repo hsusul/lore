@@ -3,7 +3,7 @@
 //! `lore-memory` ships inside `lorectl`, so it inherits the same guarantee: no
 //! network capability. It spawns the `git` binary for local commits and nothing
 //! else. Sibling of `lorectl/tests/no_network_in_lorectl.rs` and
-//! `lore-core/tests/no_network_in_archive.rs`, duplicated for the reason given
+//! `lore-skills/tests/no_network_in_skills.rs`, duplicated for the reason given
 //! there: a guard each crate owns cannot be weakened for it by a change made for
 //! another. The dependency-graph and OS-level halves live in
 //! `scripts/egress-check.sh`, which covers this package too.
@@ -12,7 +12,7 @@
 use std::fs;
 use std::path::Path;
 
-/// Kept identical to the archive's list on purpose: one promise, one wording.
+/// Kept identical to the other crates' lists on purpose: one promise, one wording.
 const FORBIDDEN: &[&str] = &[
     "std::net",
     "tokio::net",

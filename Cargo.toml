@@ -1,7 +1,7 @@
 # Lore command-line workspace.
 [workspace]
 resolver = "2"
-members = ["crates/lore-transcripts", "crates/lore-core", "crates/lore-ipc", "crates/lore-memory", "crates/lore-replay", "crates/lore-skills", "crates/lorectl"]
+members = ["crates/lore-transcripts", "crates/lore-memory", "crates/lore-replay", "crates/lore-skills", "crates/lorectl"]
 
 [workspace.package]
 version = "0.2.6"
@@ -12,7 +12,7 @@ repository = "https://github.com/hsusul/lore"
 homepage = "https://github.com/hsusul/lore"
 authors = ["Lore contributors"]
 
-# Shared lints. Archive code must degrade on bad input, never panic on it.
+# Shared lints. Code must degrade on bad input, never panic on it.
 [workspace.lints.rust]
 unsafe_code = "forbid"
 rust_2018_idioms = { level = "warn", priority = -1 }
