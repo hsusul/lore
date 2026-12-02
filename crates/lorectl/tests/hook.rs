@@ -344,7 +344,7 @@ fn session_start_shows_ten_notes_and_says_how_many_it_left_out() {
             100 + i
         ));
     }
-    expected.push_str("- 2 more not shown. The recall_memory tool lists them.\n");
+    expected.push_str("- 2 more not shown. The recall tool lists them.\n");
     assert_eq!(stdout(&out), expected);
 }
 
@@ -517,7 +517,7 @@ fn session_start_keeps_slots_for_global_notes_in_a_repo_with_many_notes() {
     let global_shown = titles.iter().filter(|t| t.contains("lobal rule")).count();
     assert_eq!((repo_shown, global_shown), (6, 4), "{out}");
     assert!(
-        out.ends_with("- 8 more not shown. The recall_memory tool lists them.\n"),
+        out.ends_with("- 8 more not shown. The recall tool lists them.\n"),
         "{out}"
     );
 }
@@ -534,7 +534,7 @@ fn session_start_in_a_repo_with_only_its_own_notes_shows_ten_of_them() {
     let out = stdout(&session_start(&repo, home.path(), &vault, ""));
     let expected: Vec<String> = (1..=10).map(|i| format!("Repo lesson {i:02}")).collect();
     assert_eq!(titles_in(&out), expected, "{out}");
-    assert!(out.ends_with("- 2 more not shown. The recall_memory tool lists them.\n"));
+    assert!(out.ends_with("- 2 more not shown. The recall tool lists them.\n"));
 }
 
 #[test]

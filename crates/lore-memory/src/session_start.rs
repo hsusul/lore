@@ -211,7 +211,7 @@ fn render(
     let left = total.saturating_sub(shown);
     if left > 0 {
         out.push_str(&format!(
-            "- {left} more not shown. The recall_memory tool lists them.\n"
+            "- {left} more not shown. The recall tool lists them.\n"
         ));
     }
     (out, shown)
@@ -230,7 +230,7 @@ mod tests {
         let out = render(&repo, std::iter::repeat_n((false, line.clone()), 10), 10);
         let expected = format!(
             "Lore memory for this repo:\n{line}\n{line}\n{line}\n{line}\n\
-             - 6 more not shown. The recall_memory tool lists them.\n"
+             - 6 more not shown. The recall tool lists them.\n"
         );
         assert_eq!(out, (expected, 4));
         assert_eq!(
