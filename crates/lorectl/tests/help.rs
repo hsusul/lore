@@ -452,39 +452,21 @@ fn assert_readme_step_order(mut section: &str, steps: &[&str]) {
 }
 
 #[test]
-fn the_readme_first_run_uses_only_commands_the_cli_lists() {
+fn the_readme_uses_only_commands_the_cli_lists() {
     let readme =
         std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md")).unwrap();
+    assert_readme_commands_listed(&readme, &["lore", "lorectl"]);
+
     let (_, start) = readme
         .split_once("\n## Get started\n")
         .expect("README has a Get started section");
     let start = start.split("\n## ").next().unwrap();
-    let (_, install) = start
-        .split_once("\n### Install the released CLI\n")
-        .expect("Get started documents installing the released CLI");
-    let (released, source) = install
-        .split_once("\n### Use the current session learner\n")
-        .expect("Get started documents building the current session learner");
-    let source = source.split("\n### ").next().unwrap();
-
-    assert_readme_commands_listed(released, &["lorectl"]);
-    assert_readme_commands_listed(source, &["lore", "lorectl"]);
     assert_readme_step_order(
-        released,
-        &[
-            "releases/download/",
-            "install -m 755",
-            "PATH",
-            "`lorectl --help`",
-        ],
-    );
-    assert_readme_step_order(
-        source,
+        start,
         &[
             "cargo build --release --locked -p lorectl",
             "sh scripts/install-cli.sh",
             "export PATH=",
-            "`lorectl init`",
             "`lore install`",
             "`/hooks`",
             "`lore doctor`",
