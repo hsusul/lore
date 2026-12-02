@@ -40,7 +40,7 @@ jobs:
       - name: Build lorectl
         run: cargo build --release --locked -p lorectl --target ${{ matrix.target }}
       - name: Sign tagged macOS release binary
-        if: runner.os == 'macOS' && github.ref_type == 'tag'
+        if: runner.os == 'macOS' && github.ref_type == 'tag' && vars.LORE_SIGNING_IDENTITY != ''
         env:
           LORE_SIGNING_IDENTITY: ${{ vars.LORE_SIGNING_IDENTITY }}
           LORE_CERTIFICATE_P12: ${{ secrets.LORE_CERTIFICATE_P12 }}
@@ -81,7 +81,7 @@ jobs:
         if: runner.os == 'macOS' && matrix.target == 'aarch64-apple-darwin' && github.ref_type != 'tag'
         run: bash packaging/test-notarize-macos.sh
       - name: Notarize tagged macOS release archive payload
-        if: runner.os == 'macOS' && github.ref_type == 'tag'
+        if: runner.os == 'macOS' && github.ref_type == 'tag' && vars.LORE_SIGNING_IDENTITY != ''
         timeout-minutes: 40
         env:
           TARGET: ${{ matrix.target }}
