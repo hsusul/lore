@@ -39,8 +39,7 @@ thiserror = "1"
 # caller-supplied archive path is escaped correctly rather than formatted by
 # hand into something that is not valid JSON.
 serde_json = "1"
-# Migration reads v1 receipts through SQLite views with two scalar functions.
-rusqlite = { version = "0.32", features = ["bundled", "functions"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
 # A proposal's `proposed_at`, the type `lore-memory` names. Already in the graph.
 time = "0.3"
 # `connect` reads Codex's config.toml. Already in the graph at this version.
@@ -57,10 +56,3 @@ rustix = { version = "1", features = ["fs", "process"] }
 
 tempfile = "3"
 jsonc-parser = { version = "0.34", features = ["cst", "serde_json"] }
-
-# Decode compressed v1 receipt views during migration.
-zstd = { version = "0.14", default-features = false }
-
-[dev-dependencies]
-# A pseudo-terminal for tests of terminal-only commands such as `mem retire`.
-rustix = { version = "1", features = ["pty"] }

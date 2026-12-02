@@ -276,7 +276,7 @@ fn mem_reindex_names_notes_with_near_identical_titles_and_changes_nothing() {
             && !err.contains("resolve"),
         "{err}"
     );
-    assert!(err.contains("lorectl mem retire"), "{err}");
+    assert!(err.contains("status: retired"), "{err}");
     assert_eq!(log(&vault).len(), commits);
     assert_eq!(status(&vault), "");
 }

@@ -38,13 +38,7 @@ Memory (lorectl mem <SUBCOMMAND> [--vault <DIR>]):
                       `enforce` rule that does not parse (it blocks nothing;
                       its note is still recalled), and any two active notes
                       with near-identical titles (session start shows one;
-                      retire the other yourself)
-    log [--since 7d]  Show policy decisions, scopes, receipt IDs and undo IDs
-    undo [ID]         Withdraw one policy filing, preserving later edits
-    policy-store [DIR] Show or move the policy journal and shadow sample to an existing SSD directory
-    allow-refiling ID Lift an undo suppression from an owner terminal
-    retire <NOTE>     Mark a note retired --reason <TEXT>, one commit; needs
-                      a terminal on stdin
+                      set `status: retired` in the other yourself)
     enforce-check     Each active note's `enforce` rule, and matches among native
                       tool observations from the last 30 days, with examples. Names
                       notes whose rule does not parse (exit 7)
@@ -170,14 +164,8 @@ fn parse(
 /// Run `lorectl mem`.
 pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
     let sub = invocation.operand.as_deref().unwrap_or_default();
-    if matches!(sub, "log" | "undo" | "allow-refiling" | "policy-store") {
-        return crate::policy_history::run(sub, invocation);
-    }
     if sub == "enforce-check" {
         return crate::enforce_check::run(invocation, USAGE);
-    }
-    if sub == "retire" {
-        return crate::review::retire(&invocation.rest, USAGE, invocation.vault.as_deref());
     }
     let args = parse(sub, &invocation.rest, invocation.vault.as_deref())?;
     let Some(sub) = args.sub else {
@@ -324,7 +312,7 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
                 );
             }
             if !report.near_duplicates.is_empty() {
-                eprintln!("  retire the one you no longer want with `lorectl mem retire <NOTE> --reason <TEXT>`");
+                eprintln!("  retire the one you no longer want with `status: retired` in its front matter");
             }
             let _ = writeln!(
                 out,

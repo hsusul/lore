@@ -75,8 +75,7 @@ fn hook_with_host(
     child.wait_with_output().unwrap()
 }
 
-/// `lorectl mem` against `vault` as a person runs it, at a terminal, which
-/// must succeed.
+/// `lorectl mem` against `vault`, which must succeed.
 fn mem(home: &Path, vault: &Path, args: &[&str]) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_lorectl"));
     command
@@ -88,7 +87,7 @@ fn mem(home: &Path, vault: &Path, args: &[&str]) {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("HOME", home)
         .env_remove("LORE_VAULT_DIR");
-    let out = common::on_a_terminal(&mut command, "");
+    let out = command.output().unwrap();
     assert!(
         out.status.success(),
         "mem {args:?}: {}",
@@ -1366,11 +1365,12 @@ fn a_rule_blocks_nothing_when_retired_out_of_scope_or_invalid() {
     assert_eq!((code(&out), stdout(&out)), (0, String::new()));
 
     // A retired note's rule no longer applies.
-    mem(
-        home.path(),
-        &vault,
-        &["retire", "01JD0000000000000000000011", "--reason", "test"],
-    );
+    let notes = lore_memory::vault::Vault::open(&vault).unwrap();
+    let rel = notes.find("01JD0000000000000000000011").unwrap();
+    let text = notes.read(&rel).unwrap();
+    let retired = text.replacen("status: active", "status: retired", 1);
+    assert_ne!(retired, text);
+    std::fs::write(vault.join(&rel), retired).unwrap();
     let out = attribution(&repo);
     assert_eq!((code(&out), stdout(&out)), (0, String::new()));
 

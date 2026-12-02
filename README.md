@@ -85,7 +85,7 @@ At the end of a Claude Code or Codex session, the learner sends transcript excer
 | Pause learning while keeping recall available | `lore pause` |
 | Resume learning, excluding turns recorded during the pause | `lore resume` |
 
-The `lore migrate-v1` help page covers migration and rollback for existing v1 vaults.
+To migrate an existing v1 vault, run `migrate-v1` from the last release that includes it.
 
 ### Moving existing agent launchers
 
