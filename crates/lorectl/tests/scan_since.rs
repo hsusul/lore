@@ -109,7 +109,7 @@ fn scan_since_needs_a_number_and_a_unit() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
-    let out = lorectl(dir.path(), &["inspect", "session", "--since", "30d"]);
+    let out = lorectl(dir.path(), &["log", "--since", "30d"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stderr).contains("--since works only with"));
 }

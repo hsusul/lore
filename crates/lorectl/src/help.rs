@@ -167,7 +167,7 @@ pub fn usage() -> String {
         "\
 lorectl {version}
 
-Lore keeps a local, searchable archive of your Claude Code and Codex sessions.
+Lore learns from your Claude Code and Codex sessions and keeps notes in a local vault.
 It gives coding agents long-term memory and checks the skills they load.
 
 Usage:
@@ -182,7 +182,6 @@ Options:
     --archive <DIR>   Archive directory to use. Must be absolute; it names the
                       directory, not the database file.
     --json            Machine-readable output where a command supports it.
-    --patch           With `inspect`: also print each recorded patch.
     --file <PATH>     With `doctor`, check the format of a native transcript.
     --catch-up        With `learn`, discover and learn from missed native sessions.
     --since <DUR>     With `scan`: only sources modified in the last DUR,

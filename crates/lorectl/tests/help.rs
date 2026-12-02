@@ -4,7 +4,7 @@
 use std::process::Command;
 
 #[test]
-fn help_banner_describes_the_archive_memory_and_skills() {
+fn help_banner_describes_memory_and_skills() {
     let output = Command::new(env!("CARGO_BIN_EXE_lorectl"))
         .arg("--help")
         .env_remove("LORE_ARCHIVE_DIR")
@@ -18,7 +18,7 @@ fn help_banner_describes_the_archive_memory_and_skills() {
         [
             format!("lorectl {}", lore_core::version()).as_str(),
             "",
-            "Lore keeps a local, searchable archive of your Claude Code and Codex sessions.",
+            "Lore learns from your Claude Code and Codex sessions and keeps notes in a local vault.",
             "It gives coding agents long-term memory and checks the skills they load.",
             "",
         ]
@@ -106,6 +106,36 @@ fn standalone_ingest_is_absent_from_help_and_dispatch() {
         assert_eq!(output.status.code(), Some(1), "{args:?}");
         assert!(String::from_utf8_lossy(&output.stderr).contains("unknown command `ingest`"));
         assert!(!archive.exists());
+    }
+}
+
+#[test]
+fn archive_query_commands_and_patch_option_are_retired() {
+    let help = help_text(&["--help"]);
+    let (commands, _) = help.split_once("Memory (").expect("memory help section");
+    assert!(!commands
+        .lines()
+        .any(|line| matches!(line.split_whitespace().next(), Some("search" | "inspect"))));
+    assert!(!help.contains("--patch"));
+    assert!(help.contains("search <QUERY>    Rank notes by BM25"));
+
+    for (args, expected) in [
+        (&["search", "query"][..], "unknown command `search`"),
+        (&["help", "search"], "unknown command `search`"),
+        (&["search", "--help"], "unknown command `search`"),
+        (&["inspect", "session"], "unknown command `inspect`"),
+        (&["help", "inspect"], "unknown command `inspect`"),
+        (&["inspect", "--help"], "unknown command `inspect`"),
+        (&["--patch", "log"], "invalid option '--patch'"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_lorectl"))
+            .args(args)
+            .output()
+            .expect("spawn lorectl");
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains(expected), "{stderr}");
     }
 }
 

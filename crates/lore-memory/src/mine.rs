@@ -1,11 +1,10 @@
 //! The corrections miner: user turns in the archive that correct the agent.
 //!
-//! It reads only the archive's redacted search projection, so every text it
-//! returns is what `lorectl search` could show. Signals are fixed rules on the
-//! words, never a model: a short user turn right after an assistant turn that
-//! opens with or contains a correction ("no", "don't", "instead", "use X not
-//! Y", "I told you"), or a user turn that repeats an instruction the person
-//! already gave earlier in the same session. A question is neither unless it
+//! It reads only the archive's redacted search projection. Signals are fixed
+//! rules on the words. They match a short user turn right after an assistant
+//! turn that opens with or contains a correction ("no", "don't", "instead",
+//! "use X not Y", "I told you"), or a user turn that repeats an instruction the
+//! person already gave earlier in the same session. A question is neither unless it
 //! insists ("why do you always ...", "... i dont want that?"), and nor is a
 //! turn that starts by invoking a skill or a slash command, though the words
 //! typed after a Claude Code command are read as a turn of their own.

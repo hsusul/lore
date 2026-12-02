@@ -955,7 +955,7 @@ fn apply_refuses_unreadable_plugin_metadata_and_an_offline_backup_volume() {
 }
 
 #[test]
-fn help_and_search_for_mcp_do_not_run_an_mcp_server() {
+fn commands_with_mcp_as_an_argument_do_not_run_an_mcp_server() {
     let tmp = tempfile::tempdir().unwrap();
     let codex = tmp.path().join("codex");
     let claude = tmp.path().join("claude");
@@ -966,7 +966,7 @@ fn help_and_search_for_mcp_do_not_run_an_mcp_server() {
     fs::write(&config, original).unwrap();
     fs::write(
         claude.join(".claude.json"),
-        r#"{"mcpServers":{"docs":{"command":"lorectl","args":["search","mcp"]}}}"#,
+        r#"{"mcpServers":{"docs":{"command":"lorectl","args":["mem","search","mcp"]}}}"#,
     )
     .unwrap();
 
