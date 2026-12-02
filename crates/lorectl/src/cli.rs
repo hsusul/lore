@@ -31,10 +31,6 @@ pub enum Command {
     Pause,
     Resume,
     Undo,
-    /// Show one archived session in detail.
-    Inspect,
-    /// Full-text search across archived sessions.
-    Search,
     /// Agent hook entry points.
     Hook,
     /// Read changes recorded by the learner.
@@ -64,8 +60,6 @@ pub const COMMANDS: &[Command] = &[
     Command::Pause,
     Command::Resume,
     Command::Undo,
-    Command::Inspect,
-    Command::Search,
     Command::Hook,
     Command::Mcp,
     Command::Skills,
@@ -103,8 +97,6 @@ impl Command {
             Command::Pause => "pause",
             Command::Resume => "resume",
             Command::Undo => "undo",
-            Command::Inspect => "inspect",
-            Command::Search => "search",
             Command::Hook => "hook",
             Command::Report => "report",
             Command::Log => "log",
@@ -131,8 +123,6 @@ impl Command {
             Command::Pause => "Pause learning for this vault while continuing recall",
             Command::Resume => "Resume learning and skip turns recorded during the pause",
             Command::Undo => "Reverse a learned change and suppress its source receipt",
-            Command::Inspect => "Show one archived session in detail",
-            Command::Search => "Full-text search across archived sessions",
             Command::Hook => "Agent hook entry point; run by an agent, not a person",
             Command::Log => "Show learned note changes, their IDs, and why they changed",
             Command::Report => {
@@ -160,8 +150,6 @@ impl Command {
             | Command::Pause
             | Command::Resume
             | Command::Undo
-            | Command::Search
-            | Command::Inspect
             | Command::Hook
             | Command::Mcp
             | Command::Skills
@@ -183,9 +171,7 @@ impl Command {
     #[must_use]
     pub fn operand(self) -> Option<&'static str> {
         match self {
-            Command::Search => Some("QUERY"),
             Command::Learn => Some("TRANSCRIPT"),
-            Command::Inspect => Some("SESSION_ID"),
             Command::Hook => Some("EVENT"),
             Command::Skills => Some("SUBCOMMAND"),
             Command::Mem => Some("SUBCOMMAND"),
@@ -237,8 +223,6 @@ pub struct Invocation {
     pub vault: Option<PathBuf>,
     /// `--json`. Machine-readable output where the command supports it.
     pub json: bool,
-    /// `--patch`. Only meaningful for `inspect`.
-    pub patch: bool,
     /// `--since <DURATION>`, as given. Only `scan` takes it.
     pub since: Option<String>,
     /// `--no-compact`. Only `scan` takes it: skip compacting after the scan.
@@ -251,7 +235,7 @@ pub struct Invocation {
     pub apply: bool,
     pub dry_run: bool,
     pub allow_target: Option<PathBuf>,
-    /// The command's operand, when it takes one (a search query, a session id).
+    /// The command's operand, when it takes one (such as a transcript path).
     pub operand: Option<String>,
     /// Everything after `mem <SUBCOMMAND>` or `init`, parsed by that command.
     pub rest: Vec<String>,
@@ -284,7 +268,6 @@ where
     let mut archive = None;
     let mut vault = None;
     let mut json = false;
-    let mut patch = false;
     let mut since = None;
     let mut no_compact = false;
     let mut file = None;
@@ -329,7 +312,6 @@ where
                 );
             }
             Long("json") => json = true,
-            Long("patch") => patch = true,
             Long("no-compact") => no_compact = true,
             Long("catch-up") => catch_up = true,
             Long("apply") => apply = true,
@@ -364,8 +346,7 @@ where
                 }
             }
             // One operand, after the command. A second is refused rather than
-            // ignored: silently dropping an argument someone typed is how a
-            // search for two words quietly searches for one.
+            // ignored. Commands with their own parser receive the rest.
             Value(value) if operand.is_none() && command.is_some() => {
                 operand = Some(value.to_string_lossy().into_owned());
                 if command == Some(Command::Mem) {
@@ -389,8 +370,7 @@ where
     } else {
         match command {
             Some(command) => {
-                // Checked here, before anything opens an archive, so "you forgot
-                // the query" is not reported as an archive problem.
+                // Check required operands before dispatch.
                 let required = if command == Command::Learn && catch_up {
                     None
                 } else {
@@ -464,11 +444,6 @@ where
                         "--apply works only with `lorectl connect`".into(),
                     ));
                 }
-                if patch && command != Command::Inspect {
-                    return Err(CliError::Usage(
-                        "--patch works only with `lorectl inspect`".into(),
-                    ));
-                }
                 if command == Command::MigrateV1
                     && (vault.is_none() || archive.is_some() != rest.is_empty() || json)
                 {
@@ -484,7 +459,6 @@ where
         archive,
         vault,
         json,
-        patch,
         since,
         no_compact,
         file,
@@ -574,8 +548,6 @@ mod tests {
                 "pause",
                 "resume",
                 "undo",
-                "inspect",
-                "search",
                 "hook",
                 "mcp",
                 "skills",
@@ -611,8 +583,6 @@ mod tests {
 
     #[test]
     fn a_command_that_needs_an_operand_refuses_to_run_without_one() {
-        // Caught in the parser, so "you forgot the query" is never reported as
-        // an archive problem later.
         for command in COMMANDS.iter().filter(|c| c.operand().is_some()) {
             let error = parse([command.name()]).unwrap_err();
             assert_eq!(exit::exit_code(&error), USAGE);
@@ -636,8 +606,11 @@ mod tests {
 
     #[test]
     fn an_operand_is_captured_verbatim() {
-        let invocation = parsed(&["search", "needle in haystack"]);
-        assert_eq!(invocation.operand.as_deref(), Some("needle in haystack"));
+        let invocation = parsed(&["learn", "transcript with spaces.jsonl"]);
+        assert_eq!(
+            invocation.operand.as_deref(),
+            Some("transcript with spaces.jsonl")
+        );
     }
 
     #[test]
@@ -646,47 +619,6 @@ mod tests {
         assert_eq!(invocation.action, Action::Run(Command::Mem));
         assert_eq!(invocation.operand.as_deref(), Some("search"));
         assert_eq!(invocation.rest, ["two words", "--limit", "3"]);
-    }
-
-    #[test]
-    fn a_second_operand_is_refused_rather_than_dropped() {
-        // Silently ignoring it is how a two-word search quietly searches for one.
-        let error = parse(["search", "one", "two"]).unwrap_err();
-        assert_eq!(exit::exit_code(&error), USAGE);
-    }
-
-    #[test]
-    fn patch_is_parsed_and_defaults_off() {
-        assert!(!parsed(&["inspect", "sid"]).patch);
-        assert!(parsed(&["inspect", "--patch", "sid"]).patch);
-        assert!(parsed(&["--patch", "inspect", "sid"]).patch);
-        assert!(parsed(&["inspect", "sid", "--patch"]).patch);
-    }
-
-    #[test]
-    fn patch_flag_refused_on_unsupported_commands() {
-        let own_rest_after = |c: &Command| matches!(*c, Command::Report | Command::Mem);
-        for command in COMMANDS.iter().filter(|c| **c != Command::Inspect) {
-            // Flag before command always reaches cli parser
-            let args_before: Vec<&str> = match command.operand() {
-                Some(_) => vec!["--patch", command.name(), "operand"],
-                None => vec!["--patch", command.name()],
-            };
-            let err = parse(args_before).unwrap_err();
-            assert_eq!(exit::exit_code(&err), USAGE);
-            assert_eq!(err.to_string(), "--patch works only with `lorectl inspect`");
-
-            // Flag after command reaches cli parser for commands that do not delegate rest
-            if !own_rest_after(command) {
-                let args_after: Vec<&str> = match command.operand() {
-                    Some(_) => vec![command.name(), "operand", "--patch"],
-                    None => vec![command.name(), "--patch"],
-                };
-                let err = parse(args_after).unwrap_err();
-                assert_eq!(exit::exit_code(&err), USAGE);
-                assert_eq!(err.to_string(), "--patch works only with `lorectl inspect`");
-            }
-        }
     }
 
     #[test]
@@ -786,9 +718,7 @@ mod tests {
 
     #[test]
     fn a_third_positional_argument_is_a_usage_error() {
-        // `inspect` takes exactly one operand; anything further is a typo, and
-        // ignoring it would be worse than refusing it.
-        let error = parse(["inspect", "some-session-id", "extra"]).unwrap_err();
+        let error = parse(["learn", "transcript.jsonl", "extra"]).unwrap_err();
         assert_eq!(exit::exit_code(&error), USAGE);
     }
 

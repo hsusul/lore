@@ -1728,7 +1728,6 @@ dependencies = [
  "jsonc-parser",
  "lexopt",
  "lore-core",
- "lore-ipc",
  "lore-memory",
  "lore-skills",
  "lore-transcripts",

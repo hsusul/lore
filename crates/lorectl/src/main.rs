@@ -30,7 +30,6 @@ mod mem;
 mod migration;
 mod pause;
 mod policy_history;
-mod query;
 mod receipt;
 mod report;
 mod review;
@@ -117,8 +116,6 @@ fn run() -> Result<u8, CliError> {
         Action::Run(cli::Command::Hook) => hook::run(&invocation),
         Action::Run(cli::Command::Mcp) => Ok(mcp::run()),
         Action::Run(cli::Command::Mem) => mem::run(&invocation),
-        Action::Run(cli::Command::Search) => query::search(&invocation),
-        Action::Run(cli::Command::Inspect) => query::inspect(&invocation),
         Action::Run(cli::Command::Skills) => skills::run(&invocation),
         Action::Run(cli::Command::Install) => connect::install::run(),
         Action::Run(cli::Command::Doctor) => doctor::run(&invocation),

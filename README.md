@@ -21,7 +21,7 @@
   <a href="#privacy">Privacy</a>
 </p>
 
-Lore gives Claude Code and Codex a searchable local archive of past sessions and a shared vault of Markdown notes. If you tell one agent “use pnpm in this repository,” Lore can bring that instruction back when either agent next works there. Notes can point to lines of code. On recall, Lore checks whether those lines still match.
+Lore gives Claude Code and Codex a shared vault of Markdown notes. If you tell one agent “use pnpm in this repository,” Lore can bring that instruction back when either agent next works there. Notes can point to lines of code. On recall, Lore checks whether those lines still match.
 
 ## Get started
 
@@ -111,25 +111,7 @@ The archive is a SQLite database named `lore.db` with `blobs` beside it. It live
 
 A newer build upgrades an older archive on its first scan, and commands that only read refuse it until then (exit 4). Before an upgrade that older builds cannot read back, it backs the archive up into `backups/` beside it. Backups are integrity-checked, then stored zstd-compressed as `lore-<time>-<n>.db.zst` (about 2.2x smaller); plain `.db` backups from earlier builds still restore and age out under the same retention (newest 7 by default). Taking a backup needs free space for one uncompressed copy of the archive plus the compressed file. Lore stores each attachment body and tool output once, and stores message bodies zstd-compressed. New sessions are stored that way. Sessions an older build stored are converted after a scan that finished, by `lorectl scan` (after a backup; `--no-compact` skips it).
 
-```bash
-lorectl scan
-lorectl search "retry agent:codex"
-lorectl inspect <SESSION_ID> --patch
-lorectl report
-```
-
-The query is one argument, so quote it. Plain words are searched as text. Filters narrow the search.
-
-| Filter | Matches |
-| --- | --- |
-| `agent:codex` | Sessions from one agent (`claude-code` or `codex`) |
-| `path:src/auth/` | Sessions that touched a file under this path |
-| `tool:Bash`, `model:sonnet` | Sessions that called this tool, or ran on a matching model |
-| `repo:lore`, `branch:main`, `commit:1a2b3c` | A repository, a git branch, or a commit sha prefix |
-| `after:2026-07-01`, `before:2026-08-01` | Sessions started on or after, or before, a date |
-| `has:error`, `has:patch` | A tool call failed, or the session recorded a patch |
-
-Lore links each session to the git repository it worked in. It records which branch and commit the session saw. For files an agent wrote, it checks whether that exact content reached a commit.
+`lorectl scan` links each session to its Git repository and records the branch and commit it saw. For files an agent wrote, it checks whether that exact content reached a commit.
 
 `lorectl --help` lists every command, option, and exit code.
 
@@ -296,7 +278,7 @@ In Claude Code, run `/plugin marketplace add hsusul/lore`, then `/plugin install
 
 The archive and the vault stay on your machine. Text from them leaves only through an agent you signed in to, as described below. Lore has no accounts, no telemetry, and no server. CI checks the dependency graphs for the archive, memory, skills, lesson runner, and CLI crates and runs their tests with networking denied (`scripts/egress-check.sh`). The session learner invokes the configured agent as described below.
 
-Before text is indexed, Lore scans it for secrets with fixed rules for known key formats plus an entropy check. Flagged spans are masked. Search, snippets, and exports use the masked archive text. Lore also redacts note text before returning it through MCP. The archive still holds the original text, and so does the original log. Proposals are redacted before they reach the inbox. Redaction is a safeguard, not a promise that nothing secret remains.
+Before text is indexed, Lore scans it for secrets with fixed rules for known key formats plus an entropy check. Flagged spans are masked. Lore also redacts note text before returning it through MCP. The archive still holds the original text, and so does the original log. Proposals are redacted before they reach the inbox. Redaction is a safeguard, not a promise that nothing secret remains.
 
 Connected agents receive context through Lore's MCP tools, hooks, and session learner. Claude Code sends it to Anthropic and Codex sends it to OpenAI, under your own login.
 
