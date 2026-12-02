@@ -134,7 +134,7 @@ A two-question LongMemEval-S pilot is in `bench/longmemeval/results/2026-12-01-p
 
 ## Migrate from v1
 
-To bring a v1 vault forward, run `migrate-v1` from the last release that includes it, `<v1-migrate tag>`. If an agent's configuration still starts Lore from inside `Lore.app`, `python3 scripts/migrate-bundle-launcher.py CONFIG --binary /absolute/path/to/lorectl` previews the change to the standalone binary for one file, and adding `--apply --backup-dir DIR` makes it.
+To bring a v1 vault forward, run `migrate-v1` from the last release that includes it, [v0.2.7](https://github.com/hsusul/lore/releases/tag/v0.2.7). If an agent's configuration still starts Lore from inside `Lore.app`, `python3 scripts/migrate-bundle-launcher.py CONFIG --binary /absolute/path/to/lorectl` previews the change to the standalone binary for one file, and adding `--apply --backup-dir DIR` makes it.
 
 ## Development
 
