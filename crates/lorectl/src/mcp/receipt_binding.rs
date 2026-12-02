@@ -1,5 +1,5 @@
 use super::{invalid_argument, open_vault, tool_error, Ctx};
-use lore_core::paths::env_dir;
+use crate::paths::env_dir;
 use lore_memory::vault::Vault;
 use lore_transcripts::Agent;
 use rusqlite::{Connection, OpenFlags};

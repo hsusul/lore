@@ -610,19 +610,11 @@ fn session_start_uses_general_header_outside_a_git_repository() {
 fn session_start_ignores_the_archive_even_with_matching_session_and_staged_work() {
     let (home, vault, repo) = memory_home();
     add_notes(home.path(), &vault, &repo, &[PIN, GLOBAL]);
-    let transcript = seed_codex_session_in(&repo, home.path());
+    seed_codex_session_in(&repo, home.path());
     let archive = home.path().join("archive");
     std::fs::create_dir(&archive).unwrap();
     let db = archive.join("lore.db");
-    let conn = lore_core::storage::open(&db).unwrap();
-    let blobs = lore_core::storage::blob::BlobStore::open(archive.join("blobs")).unwrap();
-    let agent = lore_core::adapters::codex::CodexAdapter::new();
-    let outcome = lore_core::ingest::ingest_file(&conn, &agent, &transcript, &blobs).unwrap();
-    let lore_core::ingest::IngestOutcome::Ingested { session_id, .. } = outcome else {
-        panic!("fresh archive skipped the fixture");
-    };
-    lore_core::enrich::enrich_session(&conn, &session_id).unwrap();
-    drop(conn);
+    std::fs::write(&db, include_bytes!("fixtures/v1-archive.db")).unwrap();
     std::fs::write(repo.join("src/new.ts"), "export const x = 1\n").unwrap();
     git(&repo, &["add", "src/new.ts"]);
 

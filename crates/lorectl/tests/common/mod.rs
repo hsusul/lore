@@ -1,7 +1,7 @@
 //! Helpers shared by the `lorectl` integration tests.
 #![allow(dead_code, clippy::expect_used, clippy::unwrap_used)]
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Every entry under `root`, relative and sorted, for asserting that a command
 /// left an archive exactly as it found it.
@@ -40,10 +40,4 @@ pub fn empty_homes() -> tempfile::TempDir {
     std::fs::create_dir_all(homes.path().join("claude")).unwrap();
     std::fs::create_dir_all(homes.path().join("codex")).unwrap();
     homes
-}
-
-/// The archive database inside an archive directory.
-#[must_use]
-pub fn db_path(archive: &Path) -> PathBuf {
-    archive.join(lore_core::paths::ARCHIVE_DB_FILENAME)
 }

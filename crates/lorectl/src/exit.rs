@@ -15,8 +15,9 @@
 //! *learning failed* (6) by looking at why. Collapsing any of these would make
 //! the code useless to exactly the automation that reads it.
 
-use lore_core::paths::PathError;
 use lore_memory::vault::VaultError;
+
+use crate::paths::PathError;
 
 /// The command did what it was asked to do.
 pub const OK: u8 = 0;

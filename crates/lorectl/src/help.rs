@@ -220,7 +220,7 @@ Exit codes:
        `mem reindex` found one id in two files
     8-9  reserved
 ",
-        version = lore_core::version(),
+        version = env!("CARGO_PKG_VERSION"),
         commands = commands,
         memory = crate::mem::USAGE,
         ok = exit::OK,
@@ -237,7 +237,7 @@ Exit codes:
 /// The `--version` line.
 #[must_use]
 pub fn version() -> String {
-    format!("lorectl {}", lore_core::version())
+    format!("lorectl {}", env!("CARGO_PKG_VERSION"))
 }
 
 #[cfg(test)]
@@ -298,12 +298,7 @@ mod tests {
     #[test]
     fn help_names_the_environment_override_and_the_absolute_path_rule() {
         let text = usage();
-        assert!(text.contains(lore_core::paths::ARCHIVE_DIR_ENV));
+        assert!(text.contains(crate::paths::ARCHIVE_DIR_ENV));
         assert!(text.contains("absolute"));
-    }
-
-    #[test]
-    fn version_reports_the_core_version() {
-        assert_eq!(version(), format!("lorectl {}", lore_core::version()));
     }
 }

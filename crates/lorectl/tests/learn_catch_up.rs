@@ -188,8 +188,8 @@ fn session_start_recovers_missed_end_once_after_busy_learner_unlocks() {
         let f = Fixture::new();
         let archive = f.root.path().join("archive");
         fs::create_dir(&archive).unwrap();
-        let db = archive.join(lore_core::paths::ARCHIVE_DB_FILENAME);
-        drop(lore_core::storage::open(&db).unwrap());
+        let db = archive.join("lore.db");
+        fs::write(&db, include_bytes!("fixtures/v1-archive.db")).unwrap();
         let original = fs::read(&db).unwrap();
         f.write_session(codex, SESSION);
         let active = f.write_session(codex, ACTIVE);
