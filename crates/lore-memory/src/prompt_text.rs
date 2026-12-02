@@ -176,6 +176,32 @@ mod tests {
     use super::persons_words;
 
     #[test]
+    fn persons_words_drops_what_the_host_wrote() {
+        for raw in [
+            "<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n\
+             <summary>Agent finished</summary>\n</task-notification>",
+            "<system-reminder>a PR is open</system-reminder>\n  ",
+            "<local-command-stdout>ok</local-command-stdout>",
+            "I hit my usage limit while you were working, carry on from there.",
+            "",
+        ] {
+            assert_eq!(persons_words(raw), None, "{raw}");
+        }
+        assert_eq!(
+            persons_words(
+                "<task-notification><task-id>a1</task-id></task-notification>\n\
+                 retry the migration"
+            )
+            .as_deref(),
+            Some("retry the migration")
+        );
+        assert_eq!(
+            persons_words("no, use pnpm not npm").as_deref(),
+            Some("no, use pnpm not npm")
+        );
+    }
+
+    #[test]
     fn slash_command_keeps_its_typed_arguments() {
         let prompt = "<command-name>/review</command-name><command-args> retry the migration \
             </command-args><system-reminder>host output</system-reminder>";

@@ -2,7 +2,7 @@
 //!
 //! A repository's identity is the hash of its normalized `origin` remote, so
 //! every clone and worktree of one repository shares one [`RepoKey`]. The
-//! normalization is `lore-core`'s, which drops credentials and makes SSH and
+//! normalization is `lore-transcripts`', which drops credentials and makes SSH and
 //! HTTPS forms of one remote equal.
 //!
 //! Discovery reads the repository in process with `gix`, because recall runs on
@@ -101,7 +101,7 @@ impl RepoContext {
 /// not normalize.
 #[must_use]
 pub fn repo_key(remote_url: &str) -> Option<RepoKey> {
-    let normalized = lore_core::git::normalize_remote_url(remote_url)?;
+    let normalized = lore_transcripts::git::normalize_remote_url(remote_url)?;
     let hex = blake3::hash(normalized.as_bytes()).to_hex();
     RepoKey::parse(&hex[..RepoKey::LEN]).ok()
 }
