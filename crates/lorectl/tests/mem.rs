@@ -643,27 +643,24 @@ fn mem_add_from_inside_a_git_hook_commits_to_the_vault() {
 }
 
 #[test]
-fn the_global_json_flag_reaches_recall_and_eval() {
-    // The global flag works before the command as well as after the subcommand.
+fn the_global_json_flag_reaches_recall() {
     let (dir, vault) = init();
-    for sub in ["recall", "eval"] {
-        let out = Command::new(env!("CARGO_BIN_EXE_lorectl"))
-            .args(["--json", "mem", sub, "--vault"])
-            .arg(&vault)
-            .current_dir(dir.path())
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("HOME", dir.path())
-            .env_remove("LORE_VAULT_DIR")
-            .output()
-            .unwrap();
-        assert_eq!(code(&out), 0, "{sub}: {}", stderr(&out));
-        let text = stdout(&out);
-        assert!(
-            serde_json::from_str::<serde_json::Value>(&text).is_ok(),
-            "`lorectl --json mem {sub}` printed: {text}"
-        );
-    }
+    let out = Command::new(env!("CARGO_BIN_EXE_lorectl"))
+        .args(["--json", "mem", "recall", "--vault"])
+        .arg(&vault)
+        .current_dir(dir.path())
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("HOME", dir.path())
+        .env_remove("LORE_VAULT_DIR")
+        .output()
+        .unwrap();
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        serde_json::from_str::<serde_json::Value>(&text).is_ok(),
+        "`lorectl --json mem recall` printed: {text}"
+    );
 }
 
 #[test]
@@ -704,11 +701,7 @@ fn mem_subcommands_accept_trailing_archive_flag() {
     drop(lore_core::storage::open(&archive.join(lore_core::paths::ARCHIVE_DB_FILENAME)).unwrap());
     let archive_str = archive.to_str().unwrap();
 
-    for sub in [
-        vec!["show", "worktrees-share-refs"],
-        vec!["eval"],
-        vec!["enforce-check"],
-    ] {
+    for sub in [vec!["show", "worktrees-share-refs"], vec!["enforce-check"]] {
         let mut args = sub.clone();
         args.extend(["--archive", archive_str]);
         let out = lorectl(&vault, &args);

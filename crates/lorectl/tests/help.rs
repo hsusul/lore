@@ -282,6 +282,37 @@ fn help_mem_is_still_the_memory_section_of_the_full_help() {
 }
 
 #[test]
+fn retired_memory_policy_commands_are_absent_from_help_and_dispatch() {
+    let page = help_text(&["mem", "--help"]);
+    let commands: Vec<_> = page
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    for retained in ["enforce-check", "recall"] {
+        assert!(commands.contains(&retained));
+    }
+    let fixture = tempfile::tempdir().unwrap();
+    let vault = fixture.path().join("vault");
+    let archive = fixture.path().join("archive");
+    for retired in ["auto", "eval"] {
+        assert!(!commands.contains(&retired));
+        for args in [&["mem", retired][..], &["mem", retired, "--help"]] {
+            let output = Command::new(env!("CARGO_BIN_EXE_lorectl"))
+                .args(args)
+                .env("LORE_VAULT_DIR", &vault)
+                .env("LORE_ARCHIVE_DIR", &archive)
+                .output()
+                .expect("spawn lorectl");
+            assert_eq!(output.status.code(), Some(1), "{args:?}");
+            assert!(String::from_utf8_lossy(&output.stderr)
+                .contains(&format!("unknown mem subcommand `{retired}`")));
+        }
+    }
+    assert!(!vault.exists());
+    assert!(!archive.exists());
+}
+
+#[test]
 fn the_cli_reports_its_workspace_version() {
     let version = env!("CARGO_PKG_VERSION");
     assert!(!version.is_empty() && version != "0.0.0", "{version}");
