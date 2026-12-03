@@ -23,11 +23,8 @@ use crate::exit::CliError;
 pub enum Command {
     /// First run: the vault, a scan of recent sessions, and their lessons.
     Init,
-    /// Ingest new agent sessions into the archive.
-    Scan,
     /// Learn from a completed native transcript in the current repository.
     Learn,
-    MigrateV1,
     Pause,
     Resume,
     Undo,
@@ -54,9 +51,7 @@ pub enum Command {
 /// Every command, in the order `--help` lists them.
 pub const COMMANDS: &[Command] = &[
     Command::Init,
-    Command::Scan,
     Command::Learn,
-    Command::MigrateV1,
     Command::Pause,
     Command::Resume,
     Command::Undo,
@@ -82,7 +77,6 @@ const VAULT_COMMANDS: &[Command] = &[
     Command::Resume,
     Command::Undo,
     Command::Sync,
-    Command::MigrateV1,
 ];
 
 impl Command {
@@ -91,9 +85,7 @@ impl Command {
     pub fn name(self) -> &'static str {
         match self {
             Command::Init => "init",
-            Command::Scan => "scan",
             Command::Learn => "learn",
-            Command::MigrateV1 => "migrate-v1",
             Command::Pause => "pause",
             Command::Resume => "resume",
             Command::Undo => "undo",
@@ -115,11 +107,7 @@ impl Command {
     pub fn summary(self) -> &'static str {
         match self {
             Command::Init => "Create or reuse the Markdown vault",
-            Command::Scan => "Ingest new agent sessions into the archive",
             Command::Learn => "Learn repository notes from one completed agent transcript",
-            Command::MigrateV1 => {
-                "Migrate a v1 vault and its pending proposals, or restore the original vault"
-            }
             Command::Pause => "Pause learning for this vault while continuing recall",
             Command::Resume => "Resume learning and skip turns recorded during the pause",
             Command::Undo => "Reverse a learned change and suppress its source receipt",
@@ -144,9 +132,7 @@ impl Command {
     pub fn is_implemented(self) -> bool {
         match self {
             Command::Init
-            | Command::Scan
             | Command::Learn
-            | Command::MigrateV1
             | Command::Pause
             | Command::Resume
             | Command::Undo
@@ -176,11 +162,9 @@ impl Command {
             Command::Skills => Some("SUBCOMMAND"),
             Command::Mem => Some("SUBCOMMAND"),
             Command::Init
-            | Command::Scan
             | Command::Pause
             | Command::Resume
             | Command::Undo
-            | Command::MigrateV1
             | Command::Report
             | Command::Log
             | Command::Mcp
@@ -223,10 +207,8 @@ pub struct Invocation {
     pub vault: Option<PathBuf>,
     /// `--json`. Machine-readable output where the command supports it.
     pub json: bool,
-    /// `--since <DURATION>`, as given. Only `scan` takes it.
+    /// `--since <DURATION>`, as given. Only `report` takes it.
     pub since: Option<String>,
-    /// `--no-compact`. Only `scan` takes it: skip compacting after the scan.
-    pub no_compact: bool,
     /// `--file <PATH>`. Native transcript to check with `doctor`.
     pub file: Option<PathBuf>,
     /// `--catch-up`. Discover missed sessions for `learn`.
@@ -257,7 +239,7 @@ impl Invocation {
 /// Parse an argument list that does **not** include the binary name.
 ///
 /// Global flags are accepted on either side of the command (`lorectl --json
-/// scan` and `lorectl scan --json` both work), because both orders are what
+/// log` and `lorectl log --json` both work), because both orders are what
 /// people actually type and a parser that rejects one is a papercut forever.
 pub fn parse<I>(args: I) -> Result<Invocation, CliError>
 where
@@ -269,7 +251,6 @@ where
     let mut vault = None;
     let mut json = false;
     let mut since = None;
-    let mut no_compact = false;
     let mut file = None;
     let mut catch_up = false;
     let mut apply = false;
@@ -299,9 +280,6 @@ where
                 );
             }
             Short('V') | Long("version") => version = true,
-            Long("rollback") if command == Some(Command::MigrateV1) && rest.is_empty() => {
-                rest.push("--rollback".to_string());
-            }
             Long("remote") if command == Some(Command::Sync) && rest.is_empty() => {
                 rest.push(
                     parser
@@ -312,7 +290,6 @@ where
                 );
             }
             Long("json") => json = true,
-            Long("no-compact") => no_compact = true,
             Long("catch-up") => catch_up = true,
             Long("apply") => apply = true,
             Long("dry-run") => dry_run = true,
@@ -391,19 +368,14 @@ where
                     }
                     _ => {}
                 }
-                if since.is_some() && !matches!(command, Command::Scan | Command::Report) {
+                if since.is_some() && command != Command::Report {
                     return Err(CliError::Usage(
-                        "--since works only with `lorectl scan` and `lorectl report`".into(),
+                        "--since works only with `lorectl report`".into(),
                     ));
                 }
                 if archive.is_some() && command == Command::Init {
                     return Err(CliError::Usage(
                         "`lorectl init` does not take --archive".into(),
-                    ));
-                }
-                if no_compact && command != Command::Scan {
-                    return Err(CliError::Usage(
-                        "--no-compact works only with `lorectl scan`".into(),
                     ));
                 }
                 if vault.is_some() && !VAULT_COMMANDS.contains(&command) {
@@ -431,11 +403,7 @@ where
                     ));
                 }
                 if command == Command::Install
-                    && (vault.is_some()
-                        || archive.is_some()
-                        || json
-                        || since.is_some()
-                        || no_compact)
+                    && (vault.is_some() || archive.is_some() || json || since.is_some())
                 {
                     return Err(CliError::Usage("lore install takes no options; set LORE_VAULT_DIR for a custom vault in both Lore and the agent environment".into()));
                 }
@@ -443,11 +411,6 @@ where
                     return Err(CliError::Usage(
                         "--apply works only with `lorectl connect`".into(),
                     ));
-                }
-                if command == Command::MigrateV1
-                    && (vault.is_none() || archive.is_some() != rest.is_empty() || json)
-                {
-                    return Err(CliError::Usage(crate::migration::USAGE.into()));
                 }
                 Action::Run(command)
             }
@@ -460,7 +423,6 @@ where
         vault,
         json,
         since,
-        no_compact,
         file,
         catch_up,
         apply,
@@ -512,8 +474,8 @@ mod tests {
         // Asking what something does must never run it.
         assert_eq!(parsed(&["--help", "--version"]).action, Action::Help(None));
         assert_eq!(
-            parsed(&["scan", "--help"]).action,
-            Action::Help(Some(Command::Scan))
+            parsed(&["log", "--help"]).action,
+            Action::Help(Some(Command::Log))
         );
         assert_eq!(
             parsed(&["help", "mem"]).action,
@@ -527,7 +489,7 @@ mod tests {
             exit::exit_code(&parse(["help", "frob"]).unwrap_err()),
             USAGE
         );
-        assert_eq!(parsed(&["--version", "scan"]).action, Action::Version);
+        assert_eq!(parsed(&["--version", "log"]).action, Action::Version);
     }
 
     #[test]
@@ -541,23 +503,8 @@ mod tests {
         assert_eq!(
             implemented,
             [
-                "init",
-                "scan",
-                "learn",
-                "migrate-v1",
-                "pause",
-                "resume",
-                "undo",
-                "hook",
-                "mcp",
-                "skills",
-                "mem",
-                "connect",
-                "install",
-                "doctor",
-                "sync",
-                "report",
-                "log"
+                "init", "learn", "pause", "resume", "undo", "hook", "mcp", "skills", "mem",
+                "connect", "install", "doctor", "sync", "report", "log"
             ]
         );
     }
@@ -567,9 +514,6 @@ mod tests {
         for command in COMMANDS {
             let args: Vec<&str> = match command.operand() {
                 Some(_) => vec![command.name(), "operand"],
-                None if *command == Command::MigrateV1 => {
-                    vec![command.name(), "--rollback", "--vault", "/vault"]
-                }
                 None => vec![command.name()],
             };
             assert_eq!(
@@ -592,7 +536,7 @@ mod tests {
 
     #[test]
     fn a_command_that_takes_no_operand_refuses_a_stray_one() {
-        // Ignoring it would let `lorectl scan something` look like it worked.
+        // Ignoring it would let `lorectl doctor something` look like it worked.
         // `report` handles its own arguments (tests/report.rs).
         let own_flags = |c: &&Command| matches!(**c, Command::Report | Command::Undo);
         for command in COMMANDS
@@ -623,11 +567,11 @@ mod tests {
 
     #[test]
     fn global_flags_work_on_either_side_of_the_command() {
-        let before = parsed(&["--json", "--archive", "/tmp/a", "scan"]);
-        let after = parsed(&["scan", "--json", "--archive", "/tmp/a"]);
+        let before = parsed(&["--json", "--archive", "/tmp/a", "doctor"]);
+        let after = parsed(&["doctor", "--json", "--archive", "/tmp/a"]);
         assert_eq!(before, after);
         assert!(before.json);
-        assert_eq!(before.action, Action::Run(Command::Scan));
+        assert_eq!(before.action, Action::Run(Command::Doctor));
     }
 
     #[test]
@@ -657,11 +601,11 @@ mod tests {
         assert_eq!(between_mem.rest, ["query"]);
         assert_eq!(between_mem.action, Action::Run(Command::Mem));
 
-        let err = parse(["--vault", "/tmp/v", "scan"]).unwrap_err();
+        let err = parse(["--vault", "/tmp/v", "doctor"]).unwrap_err();
         assert_eq!(exit::exit_code(&err), USAGE);
         assert_eq!(
             err.to_string(),
-            "--vault works only with `lorectl init`, `lorectl mem`, `lorectl learn`, `lorectl report`, `lorectl log`, `lorectl pause`, `lorectl resume`, `lorectl undo`, `lorectl sync`, `lorectl migrate-v1`"
+            "--vault works only with `lorectl init`, `lorectl mem`, `lorectl learn`, `lorectl report`, `lorectl log`, `lorectl pause`, `lorectl resume`, `lorectl undo`, `lorectl sync`"
         );
     }
 
@@ -669,7 +613,7 @@ mod tests {
     fn an_absolute_archive_is_stored_exactly_as_given() {
         // Not joined with the database filename here: `paths` owns that, so the
         // CLI and the desktop shell cannot drift onto different files.
-        let invocation = parsed(&["--archive", "/tmp/lore-archive", "scan"]);
+        let invocation = parsed(&["--archive", "/tmp/lore-archive", "doctor"]);
         assert_eq!(
             invocation.archive.as_deref(),
             Some(Path::new("/tmp/lore-archive"))
@@ -688,7 +632,7 @@ mod tests {
 
     #[test]
     fn a_relative_archive_is_a_usage_error_not_a_working_directory_guess() {
-        let invocation = parsed(&["--archive", "relative/archive", "scan"]);
+        let invocation = parsed(&["--archive", "relative/archive", "doctor"]);
         // It parses — the flag was well-formed — and fails on resolution.
         let error = invocation.archive_dir().unwrap_err();
         assert!(matches!(error, CliError::Path(PathError::RelativeOverride)));
@@ -726,9 +670,9 @@ mod tests {
     fn json_does_not_change_which_command_was_asked_for() {
         // The flag exists so the commands that will honour it need no parser
         // change; today it must not alter dispatch.
-        let with = parsed(&["--json", "scan"]);
+        let with = parsed(&["--json", "doctor"]);
         assert!(with.json);
-        assert_eq!(with.action, Action::Run(Command::Scan));
+        assert_eq!(with.action, Action::Run(Command::Doctor));
     }
 
     #[test]

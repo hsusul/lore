@@ -140,16 +140,28 @@ fn archive_query_commands_and_patch_option_are_retired() {
 }
 
 #[test]
-fn migration_help_requires_writers_to_stop_for_cutover_and_rollback() {
-    assert_topic_page(
-        "migrate-v1",
-        "Usage: lorectl migrate-v1 --vault DIR --archive DIR",
-        &[
-            "migrate-v1 --rollback --vault DIR",
-            "Before migration or rollback, stop all agents and other writers to the vault and archive.",
-            "Keep them stopped until the command finishes.",
-        ],
-    );
+fn scan_and_v1_migration_are_absent_from_help_and_dispatch() {
+    let help = help_text(&["--help"]);
+    assert!(!help
+        .lines()
+        .any(|line| matches!(line.split_whitespace().next(), Some("scan" | "migrate-v1"))));
+    assert!(!help.contains("--no-compact"));
+
+    let fixture = tempfile::tempdir().unwrap();
+    let archive = fixture.path().join("archive");
+    for name in ["scan", "migrate-v1"] {
+        for args in [&[name][..], &["help", name], &[name, "--help"]] {
+            let output = Command::new(env!("CARGO_BIN_EXE_lorectl"))
+                .args(args)
+                .env("LORE_ARCHIVE_DIR", &archive)
+                .output()
+                .expect("spawn lorectl");
+            assert_eq!(output.status.code(), Some(1), "{args:?}");
+            assert!(String::from_utf8_lossy(&output.stderr)
+                .contains(&format!("unknown command `{name}`")));
+        }
+    }
+    assert!(!archive.exists());
 }
 
 /// The usage line of the full `--help`, which no topic page may repeat.
@@ -324,7 +336,15 @@ fn retired_memory_policy_commands_are_absent_from_help_and_dispatch() {
     let fixture = tempfile::tempdir().unwrap();
     let vault = fixture.path().join("vault");
     let archive = fixture.path().join("archive");
-    for retired in ["auto", "eval"] {
+    for retired in [
+        "auto",
+        "eval",
+        "log",
+        "undo",
+        "policy-store",
+        "allow-refiling",
+        "retire",
+    ] {
         assert!(!commands.contains(&retired));
         for args in [&["mem", retired][..], &["mem", retired, "--help"]] {
             let output = Command::new(env!("CARGO_BIN_EXE_lorectl"))

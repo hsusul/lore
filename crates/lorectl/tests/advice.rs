@@ -18,39 +18,6 @@ fn lorectl(home: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
-fn relative_archive_override_advice() {
-    let dir = tempfile::tempdir().unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_lorectl"))
-        .args(["--archive", "relative/path", "scan"])
-        .env("HOME", dir.path())
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(1));
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("lorectl: archive path override must be absolute\n  give an absolute path starting with `/`"),
-        "stderr was: {stderr}"
-    );
-}
-
-#[test]
-fn relative_env_override_advice() {
-    let dir = tempfile::tempdir().unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_lorectl"))
-        .args(["scan"])
-        .env("HOME", dir.path())
-        .env("LORE_ARCHIVE_DIR", "relative/dir")
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(1));
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("lorectl: LORE_ARCHIVE_DIR must be an absolute path\n  set LORE_ARCHIVE_DIR to an absolute path starting with `/`"),
-        "stderr was: {stderr}"
-    );
-}
-
-#[test]
 fn note_not_found_advice_ascii_and_non_ascii() {
     let dir = tempfile::tempdir().unwrap();
     let init = lorectl(dir.path(), &["mem", "init"]);

@@ -189,6 +189,24 @@ impl Summary {
     }
 }
 
+fn window(given: &str) -> Result<std::time::SystemTime, CliError> {
+    let bad = || CliError::Usage(format!("--since `{given}` must be like 30d, 12h, or 90m"));
+    let unit = match given.chars().last() {
+        Some('d') => 86_400,
+        Some('h') => 3_600,
+        Some('m') => 60,
+        _ => return Err(bad()),
+    };
+    let count: u64 = given[..given.len() - 1].parse().map_err(|_| bad())?;
+    if count == 0 {
+        return Err(bad());
+    }
+    let back = std::time::Duration::from_secs(count.checked_mul(unit).ok_or_else(bad)?);
+    std::time::SystemTime::now()
+        .checked_sub(back)
+        .ok_or_else(bad)
+}
+
 pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
     let args = parse(invocation)?;
     if args.help {
@@ -202,7 +220,7 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
     let start = if let Ok(day) = NoteDate::parse(window) {
         day
     } else {
-        let (_, at) = crate::scan::window(window)?;
+        let at = self::window(window)?;
         let start_ms = at
             .duration_since(std::time::UNIX_EPOCH)
             .ok()
@@ -279,4 +297,17 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
         println!("Repeat-mistake rate unavailable. The journal records neither scheduled opportunities nor judged outcomes.");
     }
     Ok(exit::OK)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_requires_positive_count() {
+        assert!(window("0d").is_err());
+        assert!(window("0h").is_err());
+        assert!(window("0m").is_err());
+        assert!(window("30d").is_ok());
+    }
 }

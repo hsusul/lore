@@ -27,13 +27,9 @@ mod learn;
 mod log;
 mod mcp;
 mod mem;
-mod migration;
 mod pause;
-mod policy_history;
 mod receipt;
 mod report;
-mod review;
-mod scan;
 mod skills;
 mod sync;
 mod undo;
@@ -81,8 +77,6 @@ fn run() -> Result<u8, CliError> {
             Err(CliError::NotImplemented(command.name()))
         }
         Action::Run(cli::Command::Init) => init::run(&invocation),
-        Action::Run(cli::Command::Scan) => scan::run(&invocation),
-        Action::Run(cli::Command::MigrateV1) => migration::run(&invocation),
         Action::Run(cli::Command::Learn) => {
             let vault = lore_memory::vault::resolve_dir(invocation.vault.as_deref())?;
             if invocation.catch_up {
@@ -208,7 +202,7 @@ mod tests {
 
     #[test]
     fn a_not_implemented_error_names_the_command_the_user_typed() {
-        let error = CliError::NotImplemented(Command::Scan.name());
-        assert!(error.to_string().contains("lorectl scan"), "{error}");
+        let error = CliError::NotImplemented(Command::Learn.name());
+        assert!(error.to_string().contains("lorectl learn"), "{error}");
     }
 }

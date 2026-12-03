@@ -23,7 +23,6 @@ pub fn usage_for(topic: Option<Command>) -> String {
         Some(Command::Hook) => HOOK_USAGE.to_string(),
         Some(Command::Install) => "lore install\nConnect detected Claude Code and Codex profiles to Lore hooks and MCP. Changed configuration files are backed up beside the original. Review new Codex hooks with /hooks.\n".into(),
         Some(Command::Doctor) => "Usage: lorectl doctor [--file TRANSCRIPT]\nCheck native agent configuration and hook approvals. Optionally check a native transcript for format errors. Exits 1 when a check needs attention.\n".into(),
-        Some(Command::MigrateV1) => crate::migration::USAGE.into(),
         Some(Command::Learn) => "Usage: lorectl learn TRANSCRIPT [--vault DIR]\n       lorectl learn --catch-up [--vault DIR]\nRead one native transcript or catch up on missed Claude Code and Codex sessions in their original repositories.\n".to_owned(),
         Some(Command::Pause) => "Usage: lorectl pause [--vault DIR]\nPause learning for this vault. Recall remains available.\n".into(),
         Some(Command::Resume) => "Usage: lorectl resume [--vault DIR]\nResume learning. Turns recorded during the pause stay excluded.\n".into(),
@@ -184,15 +183,9 @@ Options:
     --json            Machine-readable output where a command supports it.
     --file <PATH>     With `doctor`, check the format of a native transcript.
     --catch-up        With `learn`, discover and learn from missed native sessions.
-    --since <DUR>     With `scan`: only sources modified in the last DUR,
-                      such as 30d, 12h, or 90m, newest first. With `report`: the
-                      window or a start date, default 7d.
-    --no-compact      With `scan`: skip compacting the archive afterwards.
-                      Otherwise a scan that finished stores old attachment
-                      and tool rows once and compresses message bodies
-                      (zstd), after a backup, and runs the one-time VACUUM
-                      when there is room for it.
-    --vault <DIR>     Vault directory for `init`, `mem`, `learn`, `report`, `log`, `pause`, `resume`, `undo`, `sync`, and `migrate-v1`.
+    --since <DUR>     With `report`: the window, such as 30d, 12h, or 90m, or a
+                      start date, default 7d.
+    --vault <DIR>     Vault directory for `init`, `mem`, `learn`, `report`, `log`, `pause`, `resume`, `undo`, and `sync`.
     -h, --help        Print this help.
     -V, --version     Print the version.
 
@@ -215,18 +208,14 @@ Environment:
 
 Exit codes:
     {ok}  ok
-    {usage}  usage: unknown flag or command, a relative --archive, a command
-       this build does not implement, or a terminal-only command run without a terminal
-    {no_archive}  no archive at that location (run `lorectl scan`); for
-       `mem`, no vault there (run `lorectl mem init`)
+    {usage}  usage: unknown flag or command, a relative --archive, or a command
+       this build does not implement
+    {no_archive}  no vault at that location (run `lorectl mem init`)
     {not_a_repo}  not inside a Git repository
-    {unreadable}  archive present but unreadable: not a Lore archive, a schema
-       from a newer or older build, an inconsistent migration ledger, or an
-       I/O failure; for `mem`, a vault file, the index, or git failed and the
-       message says which
-    {busy}  another Lore process is writing to this archive or vault; the one
-       failure worth retrying unchanged
-    {scan_failed}  the scan did not complete (the archive itself is fine)
+    {unreadable}  a vault file, the index, or git failed and the message says which
+    {busy}  another Lore process is writing to this vault; the one failure
+       worth retrying unchanged
+    {scan_failed}  learning did not complete
     {refused}  `mem` refused a note, path, date, or id in use and wrote nothing, or
        `mem reindex` found one id in two files
     8-9  reserved

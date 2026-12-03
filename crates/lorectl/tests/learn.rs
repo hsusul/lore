@@ -1,8 +1,5 @@
 #![allow(clippy::unwrap_used)]
 
-#[path = "common/migration_archive.rs"]
-mod migration_archive;
-
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::symlink;
@@ -336,8 +333,8 @@ fn session_end_learns_without_changing_a_populated_archive() {
     let f = Fixture::new("claude");
     let archive = f.home.join("archive");
     fs::create_dir(&archive).unwrap();
-    migration_archive::write_archive(&archive).unwrap();
     let database = archive.join("lore.db");
+    fs::write(&database, include_bytes!("fixtures/v1-archive.db")).unwrap();
     let before = fs::read(&database).unwrap();
 
     let rule = "Keep release notes in sentence case.";
