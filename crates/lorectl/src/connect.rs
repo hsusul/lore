@@ -36,8 +36,9 @@ pub(crate) mod install;
 
 use std::path::{Path, PathBuf};
 
-use lore_core::paths::env_dir;
 use serde_json::Value;
+
+use crate::paths::env_dir;
 
 /// A piece's status, and how to add it when it is not connected.
 type Piece = (String, Option<String>);

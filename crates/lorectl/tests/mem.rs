@@ -698,7 +698,6 @@ fn mem_subcommands_accept_trailing_archive_flag() {
 
     let archive = dir.path().join("archive");
     std::fs::create_dir_all(&archive).unwrap();
-    drop(lore_core::storage::open(&archive.join(lore_core::paths::ARCHIVE_DB_FILENAME)).unwrap());
     let archive_str = archive.to_str().unwrap();
 
     for sub in [vec!["show", "worktrees-share-refs"], vec!["enforce-check"]] {

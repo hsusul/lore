@@ -11,9 +11,9 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use lexopt::prelude::*;
-use lore_core::paths;
 
 use crate::exit::CliError;
+use crate::paths;
 
 /// A command name `lorectl` recognizes.
 ///
@@ -199,9 +199,8 @@ pub enum Action {
 /// A parsed command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Invocation {
-    /// `--archive`, exactly as given. Stored raw: turning a directory into a
-    /// database path is `lore_core::paths`' job, and duplicating that join here
-    /// is precisely how two surfaces end up opening different files.
+    /// `--archive`, exactly as given. Stored raw: resolving it is
+    /// [`paths::archive_dir`]'s job.
     pub archive: Option<PathBuf>,
     /// `--vault <DIR>`, as given. Only `init` and `mem` take it.
     pub vault: Option<PathBuf>,
@@ -447,7 +446,7 @@ pub fn parse_env() -> Result<Invocation, CliError> {
 mod tests {
     use super::*;
     use crate::exit::{self, USAGE};
-    use lore_core::paths::{PathError, ARCHIVE_DB_FILENAME};
+    use crate::paths::PathError;
     use std::path::Path;
 
     fn parsed(args: &[&str]) -> Invocation {
@@ -611,8 +610,6 @@ mod tests {
 
     #[test]
     fn an_absolute_archive_is_stored_exactly_as_given() {
-        // Not joined with the database filename here: `paths` owns that, so the
-        // CLI and the desktop shell cannot drift onto different files.
         let invocation = parsed(&["--archive", "/tmp/lore-archive", "doctor"]);
         assert_eq!(
             invocation.archive.as_deref(),
@@ -621,12 +618,6 @@ mod tests {
         assert_eq!(
             invocation.archive_dir().expect("absolute resolves"),
             PathBuf::from("/tmp/lore-archive")
-        );
-        // The database filename is derived by `paths`, from the directory the
-        // CLI passed through untouched — never joined on by the CLI itself.
-        assert_eq!(
-            paths::archive_db_path(invocation.archive.as_deref()).expect("absolute resolves"),
-            PathBuf::from("/tmp/lore-archive").join(ARCHIVE_DB_FILENAME)
         );
     }
 

@@ -1725,9 +1725,9 @@ dependencies = [
 name = "lorectl"
 version = "0.2.7"
 dependencies = [
+ "dirs",
  "jsonc-parser",
  "lexopt",
- "lore-core",
  "lore-memory",
  "lore-skills",
  "lore-transcripts",

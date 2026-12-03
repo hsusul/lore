@@ -1,17 +1,10 @@
-//! `lorectl` — the command-line surface over a Lore archive.
+//! `lorectl` — the command-line surface over a Lore vault of memory notes.
 //!
-//! A second binary, installable without the desktop app, over the same
-//! `lore-core` and the same archive directory (`lore_core::paths`). It is
-//! subject to the same guarantees as the archive it reads: no network
-//! capability (`tests/no_network_in_lorectl.rs`, `scripts/egress-check.sh`) and
-//! read-only on agent files.
-//!
-//! This build implements `scan` — the CLI's only writer, and the first surface
-//! other than the desktop app that writes to the archive at all. It runs
-//! synchronously under an advisory writer lock ([`lore_core::lock`]) and stamps
-//! when it finished. A command the parser knows but this build does not
-//! implement is refused with a usage error, and `--help` marks it, so the
-//! listing cannot flatter the binary. Every command is implemented today.
+//! It has no network capability (`tests/no_network_in_lorectl.rs`,
+//! `scripts/egress-check.sh`) and is read-only on agent transcripts. A command
+//! the parser knows but this build does not implement is refused with a usage
+//! error, and `--help` marks it, so the listing cannot flatter the binary.
+//! Every command is implemented today.
 
 mod cli;
 mod connect;
@@ -27,6 +20,7 @@ mod learn;
 mod log;
 mod mcp;
 mod mem;
+mod paths;
 mod pause;
 mod receipt;
 mod report;

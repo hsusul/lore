@@ -16,7 +16,7 @@ fn help_banner_describes_memory_and_skills() {
     assert_eq!(
         banner,
         [
-            format!("lorectl {}", lore_core::version()).as_str(),
+            concat!("lorectl ", env!("CARGO_PKG_VERSION")),
             "",
             "Lore learns from your Claude Code and Codex sessions and keeps notes in a local vault.",
             "It gives coding agents long-term memory and checks the skills they load.",

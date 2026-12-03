@@ -22,7 +22,7 @@ recall-experiment = ["lore-memory/recall-experiment"]
 [dependencies]
 lore-transcripts = { path = "../lore-transcripts" }
 serde = { version = "1", features = ["derive"] }
-lore-core = { path = "../lore-core" }
+dirs = "6"
 # `skills ls` and `skills doctor`. Read-only on every skill folder, and covered
 # by the same egress audit as this crate.
 lore-skills = { path = "../lore-skills" }
@@ -35,9 +35,8 @@ lore-memory = { path = "../lore-memory" }
 # `--help`, which is paid in `help.rs`.
 lexopt = "0.3"
 thiserror = "1"
-# `--json` output only. Already in the graph via lore-core; used here so a
-# caller-supplied archive path is escaped correctly rather than formatted by
-# hand into something that is not valid JSON.
+# `--json` output only, so a caller-supplied archive path is escaped correctly
+# rather than formatted by hand into something that is not valid JSON.
 serde_json = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
 # A proposal's `proposed_at`, the type `lore-memory` names. Already in the graph.
@@ -50,8 +49,8 @@ toml = { version = "1", default-features = false, features = ["parse", "serde", 
 sha2 = "0.10"
 # `ingest` flushes a queued transcript path with a plain fsync(2). std's
 # `sync_all` is F_FULLFSYNC on macOS, about 20 ms a call on an external SSD,
-# which a session-end hook cannot afford twice. Already in the graph through
-# lore-core at this version. The learner kills timed-out provider process groups.
+# which a session-end hook cannot afford twice. The learner kills timed-out
+# provider process groups.
 rustix = { version = "1", features = ["fs", "process"] }
 
 tempfile = "3"
