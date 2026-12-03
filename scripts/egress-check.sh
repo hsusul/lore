@@ -1,19 +1,16 @@
 #!/usr/bin/env bash
 # OS-level & dependency egress guard for the network-incapable packages.
 #
-# The archive must have no network capability (AGENTS.md; SECURITY.md §7), and
-# so must every surface built on it. Static call-site guards already assert the
-# sources reference no networking APIs (`no_network_in_archive` in lore-core,
-# `no_network_in_memory` in lore-memory, `no_network_in_skills` in lore-skills,
-# `no_network_in_lorectl` in lorectl,
-# plus `no_egress`). This adds the two
-# checks those cannot make, for each package:
+# lorectl and the crates it ships must have no network capability. Static
+# call-site guards already assert the sources reference no networking APIs
+# (`no_network_in_memory` in lore-memory, `no_network_in_skills` in lore-skills,
+# `no_network_in_lorectl` in lorectl). This adds the two checks those cannot
+# make, for each package:
 #   1. Dependency graph — no networking crate is present in the package's normal
 #      dependency tree, so a transitive dependency cannot phone home.
 #   2. Runtime — the package's test binaries run to completion with OS-level
 #      network access denied, proving they need and attempt zero outbound
-#      connections. For lore-core that is the whole archive workflow (discover,
-#      scan, ingest, search, export, forget); for lorectl it is the CLI surface.
+#      connections. For lorectl that is the CLI surface.
 #
 # Runs on macOS (sandbox-exec) and Linux (unshare or bwrap / CI). Exit non-zero on
 # any violation.
@@ -32,7 +29,7 @@ export CLAUDE_CONFIG_DIR="$LORE_EGRESS_HOMES/claude"
 export CODEX_HOME="$LORE_EGRESS_HOMES/codex"
 
 # Every package that must be network-incapable. Both checks run for each.
-PACKAGES=(lore-transcripts lore-core lore-memory lore-skills lorectl)
+PACKAGES=(lore-transcripts lore-memory lore-skills lorectl)
 
 # Crates that can open an outbound connection and have no local-only purpose:
 # HTTP/WebSocket clients and servers, TLS-for-transport, DNS resolvers, QUIC.
@@ -56,12 +53,10 @@ echo "== egress check 2: test suites run with network denied =="
 # cargo for every test executable, then run each with the network taken away.
 #
 # This must cover the INTEGRATION binaries, not just the lib unit tests: the
-# workflow SECURITY.md §1.5 promises to exercise (discover, scan, ingest,
-# search, export, forget) lives in crates/lore-core/tests/*.rs, and each of
-# those is a separate binary. Covering only --lib would leave the claim
-# unsupported by the check that is supposed to prove it. The same applies to
-# lorectl, whose argument parsing and exit-code mapping are unit tests inside
-# the bin target.
+# end-to-end workflows live in each crate's tests/*.rs, and each of those is a
+# separate binary. Covering only --lib would leave the claim unsupported by the
+# check that is supposed to prove it. lorectl's argument parsing and exit-code
+# mapping are unit tests inside the bin target, which this covers too.
 # Read into an array with a while-loop rather than `mapfile`, which needs bash 4
 # (macOS still ships bash 3.2 as /bin/bash).
 bins=()

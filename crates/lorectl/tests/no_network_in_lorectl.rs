@@ -1,10 +1,10 @@
 //! Network-boundary guard (call-site check) for the CLI surface.
 //!
-//! `lorectl` is a second surface over the archive and inherits the archive's
-//! guarantee: it MUST have no network capability. This is the sibling of
-//! `lore-core/tests/no_network_in_archive.rs`, which scans only its own crate's
-//! `src/`. The scanner is duplicated rather than shared because a workspace
-//! crate existing only to hold forty lines of `read_dir` would cost more to
+//! `lorectl` MUST have no network capability. This is the sibling of
+//! `lore-memory/tests/no_network_in_memory.rs` and
+//! `lore-skills/tests/no_network_in_skills.rs`, each of which scans only its
+//! own crate's `src/`. The scanner is duplicated rather than shared because a
+//! workspace crate existing only to hold forty lines of `read_dir` would cost more to
 //! carry than the duplication does — and because a guard that each crate owns
 //! outright cannot be weakened for one crate by a change made for another.
 //!
@@ -16,7 +16,7 @@ use std::fs;
 use std::path::Path;
 
 /// Networking symbols that must never appear in this crate's source.
-/// Kept identical to the archive's list on purpose: one promise, one wording.
+/// Kept identical to the other crates' lists on purpose: one promise, one wording.
 const FORBIDDEN: &[&str] = &[
     "std::net",
     "tokio::net",
@@ -65,7 +65,7 @@ fn cli_source_has_no_network_apis() {
     scan_dir(&src, &mut violations);
     assert!(
         violations.is_empty(),
-        "lorectl (a surface over the archive) must not reference networking APIs:\n{}",
+        "lorectl must not reference networking APIs:\n{}",
         violations.join("\n")
     );
 }

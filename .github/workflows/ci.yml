@@ -5,9 +5,6 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-  # The heavy scale lane below runs only on these two triggers.
-  schedule:
-    - cron: "0 6 * * 1" # Mondays 06:00 UTC
   workflow_dispatch: {}
 
 env:
@@ -37,16 +34,15 @@ jobs:
       - name: Format
         run: cargo fmt --all -- --check
       - name: Clippy (deny warnings)
-        run: cargo clippy --locked -p lore-transcripts -p lore-core -p lore-ipc -p lore-memory -p lore-replay -p lore-skills -p lorectl --all-targets --all-features -- -D warnings
+        run: cargo clippy --locked -p lore-transcripts -p lore-memory -p lore-replay -p lore-skills -p lorectl --all-targets --all-features -- -D warnings
       - name: Test (locked)
         env:
           LORE_TEST_SECOND_VAULT_ROOT: /dev/shm
-        run: cargo test --locked -p lore-transcripts -p lore-core -p lore-ipc -p lore-memory -p lore-replay -p lore-skills -p lorectl --all-targets
+        run: cargo test --locked -p lore-transcripts -p lore-memory -p lore-replay -p lore-skills -p lorectl --all-targets
       - name: Network-boundary guard (call-site)
         # One per network-incapable package: each crate owns its own scanner, so
         # a change made for one cannot weaken the guarantee for the other.
         run: |
-          cargo test -p lore-core --test no_network_in_archive
           cargo test -p lore-memory --test no_network_in_memory
           cargo test -p lore-skills --test no_network_in_skills
           cargo test -p lorectl --test no_network_in_lorectl
@@ -71,19 +67,3 @@ jobs:
           if grep -E 'socket\(AF_INET6?[,)]|connect\(.*(systemd/resolve|nscd/socket|mDNSResponder)' "$trace"; then
             exit 1
           fi
-
-  scale:
-    # The ~1M-message search benchmark. Heavy (minutes), hardware-sensitive, and
-    # not a per-PR gate — it exists to catch a super-linear regression, so it
-    # runs weekly and on demand. The committed reference figures live in
-    # docs/development/PERFORMANCE.md; the in-test assertion is only a generous
-    # p95 < 1s sanity ceiling so this lane never goes flaky over hardware.
-    name: Scale — FTS latency at ~1M messages
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.97.1 # pinned; keep in sync with rust-toolchain.toml
-      - uses: Swatinem/rust-cache@v2
-      - name: Search scale harness
-        run: cargo test -p lore-core --release --test search_scale -- --ignored --nocapture

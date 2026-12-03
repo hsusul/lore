@@ -172,8 +172,8 @@ impl Roots {
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())?;
-        // Empty counts as unset, as in `lore_core::paths::env_dir`, which this
-        // crate does not depend on.
+        // Empty counts as unset, as in lorectl's `paths::env_dir`. lorectl
+        // depends on this crate, so the helper cannot be shared.
         let dir = |name: &str| {
             std::env::var_os(name)
                 .filter(|value| !value.is_empty())

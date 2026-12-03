@@ -6,8 +6,8 @@
 //! launches Claude Code (`claude -p`) or Codex (`codex exec`), whichever
 //! recorded the case, which sends the session prefix and the prompt to the
 //! agent's provider (Anthropic or OpenAI) under the person's own login, and
-//! is billed to it. Unlike lore-core, lore-memory, and lorectl, this crate is not
-//! network-incapable by design, and nothing in the archive depends on it. It
+//! is billed to it. Unlike lore-memory and lorectl, this crate is not
+//! network-incapable by design, and nothing in lorectl depends on it. It
 //! holds no networking code itself; the agent it starts does.
 //!
 //! `cases` reads candidate replies from the agents' native session files. `label` and `grade` ask a model judge through `claude -p`
