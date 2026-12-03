@@ -1,4 +1,4 @@
-use lore_core::secrets;
+use crate::secrets;
 
 /// Mask detected secrets, propagating any scanner failure.
 pub fn redact(text: &str) -> secrets::Result<String> {
