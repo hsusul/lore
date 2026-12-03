@@ -1675,6 +1675,7 @@ dependencies = [
  "blake3",
  "dirs",
  "gix",
+ "libc",
  "lore-core",
  "regex",
  "rusqlite",

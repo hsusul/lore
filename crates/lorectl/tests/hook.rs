@@ -1014,6 +1014,155 @@ fn prompt_skips_a_note_the_session_was_already_shown() {
     }
 }
 
+#[test]
+fn prompt_receipt_keeps_capped_and_already_shown_matches_separate() {
+    use lore_memory::shown::{self, Shown};
+    use lore_memory::usage::Observation;
+    use lore_memory::vault::Vault;
+    use std::time::SystemTime;
+
+    let (home, vault, repo) = memory_home();
+    let notes: Vec<_> = ["atlas", "birch", "cedar", "maple"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| titled(20 + i, &format!("Deploy {name} server"), false))
+        .collect();
+    let notes: Vec<_> = notes.iter().map(String::as_str).collect();
+    add_notes(home.path(), &vault, &repo, &notes);
+    let input = prompt_json(&repo, "s-1", "deploy atlas birch cedar maple server");
+    let out = hook("prompt", &repo, home.path(), &vault, &input);
+    let expected: Vec<_> = (20..24).map(|n| format!("01JD{n:022}")).collect();
+    let opened = Vault::open(&vault).unwrap();
+    let shown = Shown::open(&opened, Some("s-1"));
+    assert_eq!(expected.iter().filter(|id| shown.contains(id)).count(), 3);
+    assert_eq!(code(&out), 0);
+
+    Observation::collect(&opened, SystemTime::now()).unwrap();
+    let published: std::collections::HashSet<_> = shown::records(&opened)
+        .into_iter()
+        .flat_map(|(_, ids)| ids)
+        .collect();
+    assert_eq!(published.len(), 3);
+    let state = rusqlite::Connection::open(vault.join(".lore/usage.db")).unwrap();
+    for id in &expected {
+        let (matched, shown): (Option<u64>, Option<u64>) = state
+            .query_row(
+                "SELECT matched, shown FROM note_observation WHERE id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert!(matched.is_some(), "{id}");
+        assert_eq!(shown.is_some(), published.contains(id), "{id}");
+    }
+    let _ = hook("prompt", &repo, home.path(), &vault, &input);
+    let out = hook("prompt", &repo, home.path(), &vault, &input);
+    assert!(out.stdout.is_empty());
+    let receipt = std::fs::read_to_string(
+        std::fs::read_dir(vault.join(".lore/shown"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path(),
+    )
+    .unwrap();
+    let last = receipt.lines().last().unwrap();
+    let columns: Vec<_> = last.split('\t').collect();
+    assert_eq!(columns[2].split_whitespace().count(), 4);
+    assert!(columns[3].is_empty());
+}
+
+#[test]
+fn full_lexical_page_marks_unobserved_matches_ineligible_for_age_retirement() {
+    use lore_memory::{note::NoteId, usage::Observation, vault::Vault};
+    use std::time::{Duration, SystemTime};
+
+    let (home, vault, repo) = memory_home();
+    let names = ["alder", "birch", "cedar", "maple"];
+    let notes: Vec<_> = (0..11)
+        .map(|i| {
+            titled(
+                i + 20,
+                &format!("Deploy {} server {i}", names[i % names.len()]),
+                false,
+            )
+        })
+        .collect();
+    add_notes(
+        home.path(),
+        &vault,
+        &repo,
+        &notes.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    let opened = Vault::open(&vault).unwrap();
+    std::fs::create_dir_all(vault.join(".lore/shown")).unwrap();
+    let before = SystemTime::now();
+    let boundary = before - Duration::from_secs(90 * 86400);
+    for days in (1..=97).rev().step_by(6) {
+        lore_memory::usage::collect(&opened, before - Duration::from_secs(days * 86400)).unwrap();
+    }
+    let control = NoteId::parse("01JD0000000000000000000030").unwrap();
+    assert!(Observation::collect(&opened, before)
+        .unwrap()
+        .unused_since(&control, boundary));
+    let query = format!("deploy {} server", names.join(" "));
+    let input = prompt_json(&repo, "s-1", &query);
+    let out = hook("prompt", &repo, home.path(), &vault, &input);
+    assert!(stdout(&out).contains("Deploy"));
+    let path = vault.join(".lore/usage-gap");
+    assert!(path.is_file());
+    let now = SystemTime::now();
+    let obs = Observation::collect(&opened, now).unwrap();
+    for i in 20..31 {
+        let id = NoteId::parse(&format!("01JD{i:022}")).unwrap();
+        assert!(!obs.unused_since(&id, boundary));
+    }
+}
+
+#[test]
+fn capped_multi_path_edit_abstains_on_unread_anchors() {
+    let (home, vault, repo) = memory_home();
+    std::fs::write(repo.join("src/b.rs"), "fn b() {}\n").unwrap();
+    let notes: Vec<_> = (1..=6)
+        .map(|n| {
+            RETRY
+                .replace("01JD0000000000000000000001", &format!("01JD{n:022}"))
+                .replace("Retry the migration", &format!("Anchor {n}"))
+                .replace("src/a.rs", if n == 6 { "src/b.rs" } else { "src/a.rs" })
+        })
+        .collect();
+    add_notes(
+        home.path(),
+        &vault,
+        &repo,
+        &notes.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    let patch = "*** Begin Patch\n*** Update File: src/a.rs\n@@\n-a\n+b\n*** Update File: src/b.rs\n@@\n-b\n+c\n*** End Patch\n";
+    let out = hook(
+        "pre-edit",
+        &repo,
+        home.path(),
+        &vault,
+        &patch_json(&repo, patch),
+    );
+    assert!(stdout(&out).contains("Anchor 1"));
+    assert!(!stdout(&out).contains("Anchor 6"));
+    assert!(vault.join(".lore/usage-gap").is_file());
+}
+
+#[test]
+fn unwritable_receipt_marks_gap_without_suppressing_prompt_delivery() {
+    let (home, vault, repo) = memory_home();
+    add_notes(home.path(), &vault, &repo, &[RETRY]);
+    std::fs::write(vault.join(".lore/shown"), "path is not a directory").unwrap();
+    let input = prompt_json(&repo, "s-1", "retry migration");
+    let out = hook("prompt", &repo, home.path(), &vault, &input);
+    assert_eq!(code(&out), 0);
+    assert_eq!(stdout(&out), prompt_reply(RETRY_FOR_PROMPT));
+    assert!(vault.join(".lore/usage-gap").is_file());
+}
+
 /// Codex's PreToolUse hook JSON for an `apply_patch` of `patch`.
 fn patch_json(cwd: &Path, patch: &str) -> String {
     serde_json::json!({

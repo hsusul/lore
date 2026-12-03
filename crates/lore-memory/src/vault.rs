@@ -432,9 +432,8 @@ impl Vault {
 
     /// Refresh the prompt index from a detached worker while readers keep
     /// access to the last published snapshot.
-    pub fn refresh_prompt_index(&self) -> Result<(), VaultError> {
-        self.index_with_timeout(LOCK_WAIT, IndexRefresh::Snapshot)?;
-        Ok(())
+    pub fn refresh_prompt_index(&self) -> Result<Index, VaultError> {
+        self.index_with_timeout(LOCK_WAIT, IndexRefresh::Snapshot)
     }
 
     /// The existing index for the prompt hook. Refresh belongs to its detached worker.

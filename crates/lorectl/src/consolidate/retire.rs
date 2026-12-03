@@ -88,6 +88,11 @@ pub(super) fn run_due(vault: &Vault) -> Result<(), String> {
     )
 }
 
+const NO_USE_AFTER_DELETION: &str =
+    "SELECT EXISTS(SELECT 1 FROM coverage WHERE since <= ?2 AND through >= ?2)
+             AND NOT EXISTS(SELECT 1 FROM note_use WHERE id = ?1 AND last_seen >= ?2)
+             AND NOT EXISTS(SELECT 1 FROM possible_match WHERE id = ?1 AND through >= ?2)";
+
 fn run(vault: &Vault, root: &Path, key: RepoKey) -> Result<(), String> {
     {
         let lock = vault.lock().map_err(|e| e.to_string())?;
@@ -144,8 +149,7 @@ fn run(vault: &Vault, root: &Path, key: RepoKey) -> Result<(), String> {
         };
         let safe: bool = db
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM coverage WHERE since <= ?2 AND through >= ?2)
-             AND NOT EXISTS(SELECT 1 FROM note_use WHERE id = ?1 AND last_seen >= ?2)",
+                NO_USE_AFTER_DELETION,
                 rusqlite::params![note.id.as_str(), latest],
                 |row| row.get(0),
             )
@@ -172,6 +176,28 @@ mod tests {
     use super::*;
     use lore_memory::note::RelPath;
     use std::fs;
+
+    #[test]
+    fn a_possible_repeat_after_deletion_vetoes_retirement() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE coverage(since INTEGER, through INTEGER);
+            CREATE TABLE note_use(id TEXT, last_seen INTEGER);
+            CREATE TABLE possible_match(id TEXT, through INTEGER);
+            INSERT INTO coverage VALUES(0, 1000);
+            INSERT INTO note_use VALUES('a', 100);
+            INSERT INTO possible_match VALUES('a', 160);",
+        )
+        .unwrap();
+        let eligible = |at| {
+            db.query_row(NO_USE_AFTER_DELETION, rusqlite::params!["a", at], |r| {
+                r.get::<_, bool>(0)
+            })
+            .unwrap()
+        };
+        assert!(!eligible(160));
+        assert!(eligible(161));
+    }
 
     #[test]
     fn only_a_committed_deletion_in_pinned_history_counts() {

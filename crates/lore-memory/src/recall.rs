@@ -359,10 +359,32 @@ pub fn hybrid_candidates(
     potion_candidates(index, text, repo, limit, excluded, DenseEvidence::All)
 }
 
-#[derive(Clone, Copy)]
-enum DenseEvidence {
+enum DenseEvidence<'a> {
     All,
-    Prompt,
+    Prompt(Option<&'a mut PromptMatches>),
+}
+
+impl DenseEvidence<'_> {
+    fn prompt(&self) -> bool {
+        matches!(self, Self::Prompt(_))
+    }
+
+    fn matches(&mut self) -> Option<&mut PromptMatches> {
+        match self {
+            Self::Prompt(matches) => matches.as_deref_mut(),
+            Self::All => None,
+        }
+    }
+}
+
+// Keep receipts bounded even when a large vault expands the lexical search
+// past many notes that were already shown.
+const MAX_RECEIPT_MATCHES: usize = 256;
+
+#[derive(Default)]
+struct PromptMatches {
+    ids: HashSet<String>,
+    incomplete: bool,
 }
 
 fn potion_candidates(
@@ -371,7 +393,7 @@ fn potion_candidates(
     repo: Option<&RepoKey>,
     limit: usize,
     excluded: impl Fn(&str) -> bool,
-    evidence: DenseEvidence,
+    evidence: DenseEvidence<'_>,
 ) -> Result<Vec<HybridCandidate>, IndexError> {
     candidates_with(index, text, repo, limit, excluded, evidence, || {
         crate::encoder::Potion::bundled().map(|model| {
@@ -382,6 +404,17 @@ fn potion_candidates(
     })
 }
 
+/// A single prompt recall separates the ranked notes available for delivery
+/// from matches observed before the session's exclusions and output cap.
+#[derive(Default)]
+pub struct PromptRecall {
+    /// Fingerprint of the index used to select candidates before detached refresh.
+    pub fingerprint: Option<String>,
+    pub notes: Vec<(Note, Freshness)>,
+    pub matched: HashSet<String>,
+    pub incomplete: bool,
+}
+
 /// Prompt-time notes in freshness and fused rank order. A dense-only match
 /// needs a clear lead and enough evidence to interrupt an agent.
 pub fn for_prompt(
@@ -390,46 +423,60 @@ pub fn for_prompt(
     context: &RepoContext,
     limit: usize,
     excluded: impl Fn(&str) -> bool,
-) -> Result<Vec<(Note, Freshness)>, VaultError> {
+) -> Result<PromptRecall, VaultError> {
     if related_words(text).is_empty() {
-        return Ok(Vec::new());
+        return Ok(PromptRecall::default());
     }
     let index = vault.cached_index()?;
+    let fingerprint = index.fingerprint()?;
     #[cfg(feature = "recall-experiment")]
     if std::env::var_os("LORE_RECALL_EXPERIMENT").is_some() {
-        return Ok(recall_by(
+        let found = recall_by(
             vault,
             Search::Related(text),
             context.clone(),
             limit,
             Vault::cached_index,
-        )?
-        .notes
-        .into_iter()
-        .filter(|hit| {
-            !excluded(hit.note.id.as_str())
-                && vault
-                    .indexed_file_is_current(&index, &hit.path)
-                    .unwrap_or(false)
-        })
-        .map(|hit| (hit.note, hit.freshness))
-        .collect());
+        )?;
+        let mut incomplete = !found.skipped.is_empty() || found.notes.len() >= limit;
+        let mut notes = Vec::new();
+        let mut matched = HashSet::new();
+        for hit in found.notes {
+            if !vault.indexed_file_is_current(&index, &hit.path)? {
+                incomplete = true;
+                continue;
+            }
+            matched.insert(hit.note.id.as_str().to_owned());
+            if !excluded(hit.note.id.as_str()) {
+                notes.push((hit.note, hit.freshness));
+            }
+        }
+        return Ok(PromptRecall {
+            matched,
+            notes,
+            incomplete: incomplete || fingerprint.is_none(),
+            fingerprint,
+        });
     }
+    let mut matched = PromptMatches::default();
     let hits = potion_candidates(
         &index,
         text,
         context.key(),
         limit,
         excluded,
-        DenseEvidence::Prompt,
+        DenseEvidence::Prompt(Some(&mut matched)),
     )?;
     let tree = context.root().map(WorkTree::new);
     let mut notes = Vec::new();
     for hit in hits {
         if !vault.indexed_file_is_current(&index, &hit.path)? {
+            matched.incomplete = true;
+            matched.ids.remove(&hit.id);
             continue;
         }
         let Some(Ok(note)) = parse_file(vault, &hit.path)? else {
+            matched.incomplete = true;
             continue;
         };
         if note.id.as_str() != hit.id
@@ -437,13 +484,19 @@ pub fn for_prompt(
             || matches!(&note.scope, Scope::Repo(key) if Some(key) != context.key())
             || note.contested_in(context.key())
         {
+            matched.incomplete = true;
             continue;
         }
         let (_, freshness) = check_note(&note, context, tree.as_ref());
         notes.push((note, freshness));
     }
     notes.sort_by_key(|(_, freshness)| tier(*freshness));
-    Ok(notes)
+    Ok(PromptRecall {
+        notes,
+        matched: matched.ids,
+        incomplete: matched.incomplete || fingerprint.is_none(),
+        fingerprint,
+    })
 }
 
 fn candidates_with<F: Fn(&str) -> Embedding>(
@@ -452,7 +505,7 @@ fn candidates_with<F: Fn(&str) -> Embedding>(
     repo: Option<&RepoKey>,
     limit: usize,
     excluded: impl Fn(&str) -> bool,
-    evidence: DenseEvidence,
+    mut evidence: DenseEvidence<'_>,
     encoder: impl FnOnce() -> Option<(&'static str, F)>,
 ) -> Result<Vec<HybridCandidate>, IndexError> {
     if limit == 0 || text.trim().is_empty() {
@@ -464,6 +517,14 @@ fn candidates_with<F: Fn(&str) -> Embedding>(
     let lexical = loop {
         let hits = index.search_active_related(text, scope, window)?;
         let exhausted = hits.len() < window || window == usize::MAX;
+        if let Some(matched) = evidence.matches() {
+            matched.incomplete |= hits.len() > MAX_RECEIPT_MATCHES;
+            matched.ids.extend(
+                hits.iter()
+                    .take(MAX_RECEIPT_MATCHES)
+                    .map(|hit| hit.id.clone()),
+            );
+        }
         let mut ids = HashSet::new();
         let usable: Vec<_> = hits
             .into_iter()
@@ -471,16 +532,35 @@ fn candidates_with<F: Fn(&str) -> Embedding>(
             .take(limit)
             .collect();
         if usable.len() == limit || exhausted {
+            if let Some(matched) = evidence.matches() {
+                matched.incomplete |= !exhausted;
+            }
             break usable;
         }
         window = window.saturating_mul(2);
     };
 
-    let dense = encoder()
-        .and_then(|(revision, encode)| {
-            cosine_candidates(index, text, scope, revision, encode, excluded)
+    let observe = evidence.matches().is_some();
+    let dense = encoder().and_then(|(revision, encode)| {
+        cosine_candidates(index, text, scope, revision, encode, |id| {
+            !observe && excluded(id)
         })
-        .unwrap_or_default();
+    });
+    let eligible_text = evidence.prompt() && related_words(text).len() >= 3;
+    let mut dense = if let Some(dense) = dense {
+        dense
+    } else {
+        if let Some(matched) = evidence.matches() {
+            matched.incomplete = true;
+        }
+        Vec::new()
+    };
+    if let Some(matched) = evidence.matches() {
+        if let Some(best) = dense_winner(&dense).filter(|_| eligible_text) {
+            matched.ids.insert(best.id.clone());
+        }
+        dense.retain(|(note, _)| !excluded(&note.id));
+    }
 
     let vote = |rank: usize| 1. / (61. + rank as f64);
     let mut found = HashMap::new();
@@ -496,15 +576,8 @@ fn candidates_with<F: Fn(&str) -> Embedding>(
             },
         );
     }
-    let dense_winner = dense.first().is_some_and(|(best, score)| {
-        *score > 0.47
-            && dense
-                .iter()
-                .find(|(other, _)| other.id != best.id)
-                .is_none_or(|(_, runner_up)| score - runner_up > 0.12)
-    });
-    let allow_semantic =
-        matches!(evidence, DenseEvidence::Prompt) && dense_winner && related_words(text).len() >= 3;
+    let allow_semantic = eligible_text && dense_winner(&dense).is_some();
+    let prompt = evidence.prompt();
     let mut ids = HashSet::new();
     for (rank, (note, cosine)) in dense
         .into_iter()
@@ -512,11 +585,11 @@ fn candidates_with<F: Fn(&str) -> Embedding>(
         .take(limit)
         .enumerate()
     {
-        if matches!(evidence, DenseEvidence::Prompt)
-            && !found.contains_key(&note.id)
-            && !(rank == 0 && allow_semantic)
-        {
+        if prompt && !found.contains_key(&note.id) && !(rank == 0 && allow_semantic) {
             continue;
+        }
+        if let Some(matched) = evidence.matches() {
+            matched.ids.insert(note.id.clone());
         }
         let candidate = found
             .entry(note.id.clone())
@@ -534,6 +607,16 @@ fn candidates_with<F: Fn(&str) -> Embedding>(
     ranked.sort_unstable_by(|a, b| b.rrf.total_cmp(&a.rrf).then(a.path.cmp(&b.path)));
     ranked.truncate(limit);
     Ok(ranked)
+}
+
+fn dense_winner(ranked: &[(NoteVector, f32)]) -> Option<&NoteVector> {
+    let (best, score) = ranked.first()?;
+    (*score > 0.47
+        && ranked
+            .iter()
+            .find(|(other, _)| other.id != best.id)
+            .is_none_or(|(_, runner_up)| score - runner_up > 0.12))
+    .then_some(best)
 }
 
 fn cosine_candidates(
@@ -654,7 +737,7 @@ mod hybrid_tests {
                 None,
                 3,
                 |_| false,
-                DenseEvidence::Prompt,
+                DenseEvidence::Prompt(None),
                 || {
                     Some((revision, |text: &str| {
                         let mut vector = [0.; 64];
@@ -672,6 +755,33 @@ mod hybrid_tests {
             assert_eq!(hits.first().map(|hit| hit.path.as_str()), expected);
             assert!(hits.len() <= 1);
         }
+    }
+
+    #[test]
+    fn observation_keeps_the_already_shown_semantic_winner_only() {
+        let train = note("global", "Rail guidance");
+        let bread = note("global", "Bread techniques");
+        let index = Index::in_memory([("train.md", &train), ("bread.md", &bread)]).unwrap();
+        let mut matches = PromptMatches::default();
+        let hits = candidates_with(
+            &index,
+            "transport delayed ticket",
+            None,
+            3,
+            |id| id == train.id.as_str(),
+            DenseEvidence::Prompt(Some(&mut matches)),
+            || {
+                Some(("observed", |text: &str| {
+                    let mut vector = [0.; 64];
+                    vector[usize::from(text.contains("Bread"))] = 1.;
+                    vector
+                }))
+            },
+        )
+        .unwrap();
+        assert!(hits.is_empty());
+        assert!(!matches.incomplete);
+        assert_eq!(matches.ids, HashSet::from([train.id.as_str().to_owned()]));
     }
 
     #[test]

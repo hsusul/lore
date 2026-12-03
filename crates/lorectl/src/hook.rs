@@ -86,6 +86,7 @@ use lore_memory::prompt_text::persons_words;
 use lore_memory::recall;
 use lore_memory::session_start::{self, line};
 use lore_memory::shown::Shown;
+use lore_memory::usage;
 use lore_memory::vault::{self, Vault};
 
 use crate::cli::Invocation;
@@ -103,7 +104,9 @@ const PRE_TOOL: &str = "pre-tool";
 const PROMPT: &str = "prompt";
 const REFRESH_PROMPT_INDEX: &str = "refresh-prompt-index";
 const PROMPT_REFRESH_WORKER: &str = "LORE_PROMPT_REFRESH_WORKER";
-const PENDING_REFRESH: &str = "prompt-refresh.pending";
+const DEFERRED_MATCH: &str = "LORE_PROMPT_DEFERRED_MATCH";
+const WAIT_FOR_COLLECTOR: &str = "LORE_PROMPT_REFRESH_COLLECTOR";
+use lore_memory::usage::PENDING_REFRESH;
 
 /// At most this many notes before an edit, in at most this many bytes.
 const EDIT_NOTE_CAP: usize = 5;
@@ -201,42 +204,32 @@ pub fn run(invocation: &Invocation) -> Result<u8, CliError> {
             );
         }
     } else if event == PRE_EDIT {
-        if let Some(text) = anchored_notes(&hook_input()) {
-            reply("PreToolUse", &text);
-        }
+        let _ = write_anchored_notes(&hook_input());
     } else if event == PRE_TOOL {
         let json = stdin_json().unwrap_or_default();
         if crate::mcp::receipt_binding::remember_hook(&json) {
             return Ok(exit::OK);
         }
         let input = read_input(&json);
-        if let Some(reason) = denial(&json, &input) {
-            let reply = serde_json::json!({ "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": reason } });
-            let _ = writeln!(std::io::stdout().lock(), "{reply}");
-        } else if let Some(text) = anchored_notes(&input) {
-            reply("PreToolUse", &text);
+        if write_denial(&json, &input).is_none() {
+            let _ = write_anchored_notes(&input);
         }
     } else if event == REFRESH_PROMPT_INDEX {
         if std::env::var_os(PROMPT_REFRESH_WORKER).is_some() {
             run_prompt_refresh();
         }
     } else if event == PROMPT {
-        if let Some(text) = prompt_notes(&hook_input()) {
-            reply("UserPromptSubmit", &text);
-        }
+        let _ = write_prompt_notes(&hook_input());
     }
     Ok(exit::OK)
 }
 
 /// Print `text` as the `additionalContext` of a hook reply for `event`.
 /// Plain stdout before a tool call reaches no model; this field does.
-fn reply(event: &str, text: &str) {
+fn reply(event: &str, text: &str) -> bool {
     let reply = serde_json::json!({ "hookSpecificOutput": {
         "hookEventName": event, "additionalContext": text } });
-    let _ = writeln!(std::io::stdout().lock(), "{reply}");
+    writeln!(std::io::stdout().lock(), "{reply}").is_ok()
 }
 
 /// What an agent's hook JSON on stdin says, as far as this hook uses it.
@@ -252,16 +245,21 @@ struct HookInput {
     prompt: Option<String>,
 }
 
-/// The reason the first `enforce` rule in scope that matches the tool call in
-/// `json` gives, or `None` when none does or the vault cannot be read.
-fn denial(json: &serde_json::Value, input: &HookInput) -> Option<String> {
+/// Write the denial for the first matching enforce rule, if there is one.
+fn write_denial(json: &serde_json::Value, input: &HookInput) -> Option<()> {
     let name = json.get("tool_name").and_then(serde_json::Value::as_str)?;
     let tool_input = json.get("tool_input").cloned().unwrap_or_default();
     if ToolCall::from_tool(name, &tool_input).is_empty() {
         return None;
     }
     let vault = Vault::open(&vault::resolve_dir(None).ok()?).ok()?;
-    let rules = Rules::load(&vault).ok()?;
+    let rules = match Rules::load(&vault) {
+        Ok(rules) => rules,
+        Err(_) => {
+            usage::record_gap(&vault);
+            return None;
+        }
+    };
     if rules.rules.is_empty() {
         return None;
     }
@@ -286,6 +284,7 @@ fn denial(json: &serde_json::Value, input: &HookInput) -> Option<String> {
     let repo_rules = (rules.rules.iter())
         .any(|rule| !matches!(rule.scope, Scope::Global) || !rule.contested_scopes.is_empty());
     let in_scope = if repo_rules && worktree::discover(&cwd, WORKTREE_LIMIT).is_err() {
+        usage::record_gap(&vault);
         let global = rules.rules.iter();
         global
             .filter(|rule| matches!(rule.scope, Scope::Global) && rule.contested_scopes.is_empty())
@@ -294,8 +293,18 @@ fn denial(json: &serde_json::Value, input: &HookInput) -> Option<String> {
         rules.in_scope(&cwd)
     };
     let (rule, found) = enforce::first_denial(&in_scope, &call)?;
-    Shown::open(&vault, input.session_id.as_deref()).record([rule.id.as_str()]);
-    Some(enforce::deny_reason(rule, found))
+    let reply = serde_json::json!({ "hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": enforce::deny_reason(rule, found) } });
+    let delivered = writeln!(std::io::stdout().lock(), "{reply}").is_ok();
+    let id = rule.id.as_str();
+    Shown::open(&vault, input.session_id.as_deref()).record_usage(
+        &vault,
+        [id],
+        delivered.then_some(id),
+    );
+    Some(())
 }
 
 /// The hook JSON on stdin. Anything unreadable reads as empty.
@@ -382,46 +391,99 @@ fn memory_notes(
     out: &mut impl Write,
 ) -> Option<()> {
     let vault = Vault::open(&vault::resolve_dir(None).ok()?).ok()?;
-    let found = session_start::session_start(&vault, cwd?).ok()??;
-    let shown = found.notes.iter().take(found.shown);
-    Shown::open(&vault, session_id).record(shown.map(|r| r.note.id.as_str()));
+    let Some(cwd) = cwd else {
+        usage::record_gap(&vault);
+        return None;
+    };
+    let found = match session_start::session_start(&vault, cwd) {
+        Ok(found) => found?,
+        Err(_) => {
+            usage::record_gap(&vault);
+            return None;
+        }
+    };
     out.write_all(found.text.as_bytes()).ok()?;
+    let shown = found.notes.iter().take(found.shown);
+    Shown::open(&vault, session_id).record_usage(&vault, [], shown.map(|r| r.note.id.as_str()));
     crate::log::write_notices(&vault, &found.context, client, session_id, out)
 }
 
-/// The notes that match what the person just sent and the session has not
-/// been shown, or `None` when there are none. See [`PROMPT_NOTE_CAP`].
-fn prompt_notes(input: &HookInput) -> Option<String> {
+/// Deliver fresh notes that match what the person just sent.
+fn write_prompt_notes(input: &HookInput) -> Option<()> {
     let prompt = persons_words(input.prompt.as_deref()?)?;
     let vault = Vault::open(&vault::resolve_dir(None).ok()?).ok()?;
     prompt_notes_in(&vault, input, &prompt)
 }
 
-fn prompt_notes_in(vault: &Vault, input: &HookInput, prompt: &str) -> Option<String> {
-    let notes = if vault
+fn prompt_notes_in(vault: &Vault, input: &HookInput, prompt: &str) -> Option<()> {
+    let lease = usage::begin_prompt(vault);
+    let mut deferred = None;
+    let fingerprint = if vault
         .lore_dir()
         .join(lore_memory::index::INDEX_FILE)
         .is_file()
     {
-        cached_prompt_notes(vault, input, prompt)
+        cached_prompt_notes(
+            vault,
+            input,
+            prompt,
+            matches!(lease, Some((_, true))),
+            &mut deferred,
+        )
     } else {
+        usage::record_gap(vault);
         None
     };
-    wake_prompt_index(vault);
-    notes
+    if let Some((lock, owned)) = lease {
+        if wake_prompt_index(
+            vault,
+            fingerprint.as_deref(),
+            lock,
+            owned,
+            deferred.as_ref(),
+        )
+        .is_none()
+        {
+            if let Some(observation) = deferred {
+                let _ = observation.persist(vault);
+            }
+            usage::record_gap(vault);
+        }
+    }
+    fingerprint.map(|_| ())
 }
 
-fn cached_prompt_notes(vault: &Vault, input: &HookInput, prompt: &str) -> Option<String> {
+fn cached_prompt_notes(
+    vault: &Vault,
+    input: &HookInput,
+    prompt: &str,
+    can_defer: bool,
+    deferred: &mut Option<lore_memory::shown::DeferredMatch>,
+) -> Option<String> {
     let cwd = input.cwd.clone().or_else(|| std::env::current_dir().ok())?;
-    let context = worktree::discover(&cwd, WORKTREE_LIMIT).ok()?;
-    let mut shown = Shown::open(vault, input.session_id.as_deref());
-    let notes = recall::for_prompt(vault, prompt, &context, PROMPT_CANDIDATES, |id| {
+    let context = match worktree::discover(&cwd, WORKTREE_LIMIT) {
+        Ok(context) => context,
+        Err(_) => {
+            usage::record_gap(vault);
+            return None;
+        }
+    };
+    let shown = Shown::open(vault, input.session_id.as_deref());
+    let found = match recall::for_prompt(vault, prompt, &context, PROMPT_CANDIDATES, |id| {
         shown.contains(id)
-    })
-    .ok()?;
+    }) {
+        Ok(found) => found,
+        Err(_) => {
+            usage::record_gap(vault);
+            return None;
+        }
+    };
+    if found.incomplete {
+        usage::record_gap(vault);
+    }
     let mut out = String::from("Lore notes for this request:\n");
     let mut ids = Vec::new();
-    for (note, freshness) in notes.iter().take(PROMPT_NOTE_CAP) {
+    for (note, freshness) in found.notes.iter().take(PROMPT_NOTE_CAP) {
         let line = session_start::note_line(note, *freshness);
         if out.len() + line.len() + 1 > PROMPT_CHAR_CAP {
             break;
@@ -430,11 +492,21 @@ fn cached_prompt_notes(vault: &Vault, input: &HookInput, prompt: &str) -> Option
         out.push('\n');
         ids.push(note.id.as_str());
     }
-    if ids.is_empty() {
-        return None;
+    let delivered = !ids.is_empty() && reply("UserPromptSubmit", &out);
+    if can_defer && ids.is_empty() && !found.incomplete {
+        *deferred = shown.defer_repeat(
+            found.matched.iter().map(String::as_str),
+            std::time::SystemTime::now(),
+        );
     }
-    shown.record(ids);
-    Some(out)
+    if deferred.is_none() {
+        shown.record_usage(
+            vault,
+            found.matched.iter().map(String::as_str),
+            ids.into_iter().filter(|_| delivered),
+        );
+    }
+    found.fingerprint
 }
 
 /// Only one worker per vault scans Markdown. Passing the lock as stdin keeps
@@ -443,36 +515,44 @@ fn cached_prompt_notes(vault: &Vault, input: &HookInput, prompt: &str) -> Option
     clippy::zombie_processes,
     reason = "the detached worker outlives the hook"
 )]
-fn wake_prompt_index(vault: &Vault) -> Option<()> {
-    use std::fs::{self, OpenOptions};
+fn wake_prompt_index(
+    vault: &Vault,
+    fingerprint: Option<&str>,
+    lock: std::fs::File,
+    owned: bool,
+    deferred: Option<&lore_memory::shown::DeferredMatch>,
+) -> Option<()> {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
 
-    let dir = vault.lore_dir();
-    let mut options = OpenOptions::new();
-    options.create(true).truncate(false).write(true);
-    let lock = match options.open(dir.join("prompt-refresh.lock")) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            fs::create_dir_all(&dir).ok()?;
-            options.open(dir.join("prompt-refresh.lock")).ok()?
+    let (lease, wait) = if owned {
+        (lock, false)
+    } else {
+        let pending = usage::request_another_refresh(vault).ok()?;
+        match lock.try_lock() {
+            Ok(()) => (lock, false),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                // An exclusive owner already wakes a worker. A shared age
+                // collector does not, so elect one waiter on the pending file.
+                if lock.try_lock_shared().is_err() || pending.try_lock().is_err() {
+                    return Some(());
+                }
+                (pending, true)
+            }
+            Err(std::fs::TryLockError::Error(_)) => return None,
         }
-        result => result.ok()?,
     };
-    match lock.try_lock() {
-        Ok(()) => {}
-        Err(fs::TryLockError::WouldBlock) => {
-            // The current scan may have already passed an edit. Ask it to scan
-            // again, or take over if it just released the lock to exit.
-            options.open(dir.join(PENDING_REFRESH)).ok()?;
-            lock.try_lock().ok()?;
-        }
-        Err(fs::TryLockError::Error(_)) => return None,
+    let mut command = Command::new(std::env::current_exe().ok()?);
+    command.env_remove(DEFERRED_MATCH);
+    if let Some(observation) = deferred {
+        command.env(DEFERRED_MATCH, serde_json::to_string(observation).ok()?);
     }
-    Command::new(std::env::current_exe().ok()?)
+    command
         .args(["hook", REFRESH_PROMPT_INDEX])
         .env(vault::VAULT_ENV, vault.root())
-        .env(PROMPT_REFRESH_WORKER, "1")
-        .stdin(Stdio::from(lock))
+        .env(PROMPT_REFRESH_WORKER, fingerprint.unwrap_or_default())
+        .env(WAIT_FOR_COLLECTOR, if wait { "1" } else { "0" })
+        .stdin(Stdio::from(lease))
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0)
@@ -485,13 +565,46 @@ fn run_prompt_refresh() -> Option<()> {
     use std::os::fd::AsFd;
 
     let vault = Vault::open(&vault::resolve_dir(None).ok()?).ok()?;
-    let lock = std::fs::File::from(std::io::stdin().as_fd().try_clone_to_owned().ok()?);
+    let lease = std::fs::File::from(std::io::stdin().as_fd().try_clone_to_owned().ok()?);
     let pending = vault.lore_dir().join(PENDING_REFRESH);
+    let lock = if std::env::var(WAIT_FOR_COLLECTOR).as_deref() == Ok("1") {
+        let lock = usage::prompt_refresh_lock(&vault).ok()?;
+        lock.lock().ok()?;
+        drop(lease);
+        if !pending.exists() {
+            return Some(());
+        }
+        lock
+    } else {
+        lease
+    };
+    if let Ok(payload) = std::env::var(DEFERRED_MATCH) {
+        let observation = serde_json::from_str::<lore_memory::shown::DeferredMatch>(&payload);
+        if observation
+            .ok()
+            .is_none_or(|record| record.persist(&vault).is_err())
+        {
+            usage::record_gap(&vault);
+        }
+    }
+    let observed = std::env::var(PROMPT_REFRESH_WORKER).ok()?;
     loop {
-        let _ = std::fs::remove_file(&pending);
-        let _ = vault.refresh_prompt_index();
+        usage::fold_pending_gap(&vault).ok()?;
+        let after = vault
+            .refresh_prompt_index()
+            .ok()
+            .and_then(|index| index.fingerprint().ok().flatten());
+        if after.is_none() || (!observed.is_empty() && after.as_deref() != Some(&observed)) {
+            usage::record_gap(&vault);
+        }
         lock.unlock().ok()?;
-        if !pending.exists() || lock.try_lock().is_err() {
+        if !pending.exists() {
+            return Some(());
+        }
+        // Only this detached worker waits, and a competing worker may
+        // already have consumed the request by the time it acquires the lock.
+        lock.lock().ok()?;
+        if !pending.exists() {
             return Some(());
         }
     }
@@ -500,26 +613,38 @@ fn run_prompt_refresh() -> Option<()> {
 /// The notes anchored to the files the hook JSON says a tool will change, a
 /// heading per file, or `None` when there are none. A relative path is
 /// relative to `cwd`. A note anchored to several of the files is listed once.
-fn anchored_notes(input: &HookInput) -> Option<String> {
+fn write_anchored_notes(input: &HookInput) -> Option<()> {
     let cwd = input.cwd.clone().or_else(|| std::env::current_dir().ok())?;
     if input.file_paths.is_empty() {
         return None;
     }
-    let context = worktree::discover(&cwd, WORKTREE_LIMIT).ok()?;
-    let root = context.root()?.to_path_buf();
     let vault = Vault::open(&vault::resolve_dir(None).ok()?).ok()?;
+    let context = match worktree::discover(&cwd, WORKTREE_LIMIT) {
+        Ok(context) => context,
+        Err(_) => {
+            usage::record_gap(&vault);
+            return None;
+        }
+    };
+    let root = context.root()?.to_path_buf();
     // Look no further once the files read so far fill the cap.
     let (mut notes, mut count) = (Vec::new(), 0);
     for file in &input.file_paths {
         if count >= EDIT_NOTE_CAP {
+            usage::record_gap(&vault);
             break;
         }
         let Some(rel) = repo_relative(&root, &cwd.join(file)) else {
             continue;
         };
-        let Ok(found) = recall::anchored_to(&vault, &cwd, &rel, EDIT_NOTE_CAP) else {
+        let Ok(mut found) = recall::anchored_to(&vault, &cwd, &rel, EDIT_NOTE_CAP + 1) else {
+            usage::record_gap(&vault);
             continue;
         };
+        if found.len() > EDIT_NOTE_CAP {
+            usage::record_gap(&vault);
+            found.truncate(EDIT_NOTE_CAP);
+        }
         count += found.len();
         notes.push((rel, found));
     }
@@ -550,11 +675,17 @@ fn anchored_notes(input: &HookInput) -> Option<String> {
             out.push_str(&block);
         }
     }
-    if ids.is_empty() {
-        return None;
-    }
-    Shown::open(&vault, input.session_id.as_deref()).record(ids);
-    Some(out)
+    let delivered = !ids.is_empty() && reply("PreToolUse", &out);
+    let matched = notes
+        .iter()
+        .flat_map(|(_, notes)| notes.iter())
+        .map(|r| r.note.id.as_str());
+    Shown::open(&vault, input.session_id.as_deref()).record_usage(
+        &vault,
+        matched,
+        ids.into_iter().filter(|_| delivered),
+    );
+    Some(())
 }
 
 /// `file` relative to `root`, comparing real paths when the two are spelled
@@ -584,7 +715,7 @@ mod tests {
         let (vault, _) = Vault::init(&home.path().join("vault")).unwrap();
         let dir = vault.lore_dir();
         // Hold the worker lease so each refresh request leaves a pending marker.
-        let lease = std::fs::File::create(dir.join("prompt-refresh.lock")).unwrap();
+        let lease = std::fs::File::create(dir.join(usage::PROMPT_REFRESH_LOCK)).unwrap();
         lease.lock().unwrap();
         let (release, wait) = std::sync::mpsc::channel::<()>();
         let (started, entered) = std::sync::mpsc::channel();
