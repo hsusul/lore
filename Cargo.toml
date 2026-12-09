@@ -4,7 +4,7 @@ resolver = "2"
 members = ["crates/lore-transcripts", "crates/lore-memory", "crates/lore-replay", "crates/lore-skills", "crates/lorectl"]
 
 [workspace.package]
-version = "0.2.7"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.90"
 license = "Apache-2.0"
