@@ -13,6 +13,8 @@
 
 Lore reads your Claude Code and Codex sessions after they end and keeps the rules and project facts you gave the agents as Markdown notes. Each note quotes what you said to the agent. Lore files notes without asking you to approve them, and you can see and undo every change. On each prompt it gives the agent the few notes that match what you asked, by keywords and by meaning. Notes stay on your machine in a git vault, which you can sync to a remote of your own.
 
+Lore is in maintenance mode. It gets fixes, and no new features are planned.
+
 ## Get started
 
 Lore v2 is not in a release yet. Build it from the repository root with Git and Rust installed. Rustup selects the version in `rust-toolchain.toml`. The installer puts `lore` in your bin directory, with `lorectl` as an alias.
