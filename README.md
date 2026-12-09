@@ -15,7 +15,16 @@ Lore reads your Claude Code and Codex sessions after they end and keeps the rule
 
 ## Get started
 
-Lore v2 is not in a release yet. Build it from the repository root with Git and Rust installed. Rustup selects the version in `rust-toolchain.toml`. The installer puts `lore` in your bin directory, with `lorectl` as an alias.
+Install the latest release into `~/.local/bin`. The script picks the build for your machine (macOS on Apple Silicon or Intel, or Linux on x86-64) and checks its SHA-256 before it installs `lore`, with `lorectl` as an alias.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/hsusul/lore/main/scripts/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+Set `LORE_VERSION` to a release tag to install that version, or `LORE_BIN_DIR` to install into another directory.
+
+To build from source, run this from the repository root with Git and Rust installed. Rustup selects the version in `rust-toolchain.toml`.
 
 ```sh
 cargo build --release --locked -p lorectl &&
